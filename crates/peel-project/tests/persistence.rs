@@ -774,3 +774,43 @@ fn launch_settings_round_trip_and_raise_the_schema() {
     p.schema = manifest.schema;
     assert_eq!(load(&path).unwrap().project, p);
 }
+
+#[test]
+fn audio_markers_round_trip_and_raise_the_schema_only_when_present() {
+    let dir = tempdir().unwrap();
+    let (mut p, path) = project_with_media(dir.path());
+    save(&p, &path).unwrap();
+    let plain = read_manifest(&path).unwrap();
+    assert!(plain.schema < peel_document::AUDIO_MARKERS_SCHEMA);
+    assert!(
+        !plain
+            .required_capabilities
+            .iter()
+            .any(|c| c == "audio_markers")
+    );
+    p.assets[0].markers = vec![
+        peel_document::AudioMarker {
+            id: peel_document::Id::new(),
+            name: "Verse".into(),
+            start: 0.25,
+            end: Some(0.75),
+        },
+        peel_document::AudioMarker {
+            id: peel_document::Id::new(),
+            name: "Hit".into(),
+            start: 0.5,
+            end: None,
+        },
+    ];
+    save(&p, &path).unwrap();
+    let manifest = read_manifest(&path).unwrap();
+    assert_eq!(manifest.schema, peel_document::AUDIO_MARKERS_SCHEMA);
+    assert!(
+        manifest
+            .required_capabilities
+            .iter()
+            .any(|c| c == "audio_markers")
+    );
+    p.schema = manifest.schema;
+    assert_eq!(load(&path).unwrap().project, p);
+}

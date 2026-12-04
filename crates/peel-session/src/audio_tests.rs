@@ -1250,6 +1250,27 @@ fn markers_and_regions_save_follow_edits_and_become_clips() {
         s.add_audio_marker(a, 0.5, Some(0.5)).is_err(),
         "an empty region"
     );
+    // After a removal the next name is not a repeat.
+    let gone = s.add_audio_marker(a, 0.1, None).unwrap();
+    s.remove_audio_marker(a, m);
+    let next = s.add_audio_marker(a, 0.3, None).unwrap();
+    let name = |s: &Session, id| {
+        s.project()
+            .asset(a)
+            .unwrap()
+            .markers
+            .iter()
+            .find(|m| m.id == id)
+            .unwrap()
+            .name
+            .clone()
+    };
+    assert_eq!(
+        (name(&s, gone), name(&s, next)),
+        ("Marker 2".to_string(), "Marker 3".to_string())
+    );
+    s.remove_audio_marker(a, gone);
+    let m = next;
     s.rename_audio_marker(a, m, "Downbeat");
     let names: Vec<String> = s
         .project()
@@ -1307,10 +1328,22 @@ fn markers_and_regions_save_follow_edits_and_become_clips() {
     );
     let mut t = session();
     t.open(&saved).expect("reopen");
-    let back = t
-        .project()
-        .assets
-        .iter()
-        .find(|x| !x.markers.is_empty() && x.markers.len() == 2);
-    assert!(back.is_some(), "markers reopen");
+    // Both files come back with exactly their own markers.
+    let sig = |s: &Session| {
+        let mut v: Vec<Vec<(String, f64, Option<f64>)>> = s
+            .project()
+            .assets
+            .iter()
+            .map(|a| {
+                a.markers
+                    .iter()
+                    .map(|m| (m.name.clone(), m.start, m.end))
+                    .collect()
+            })
+            .collect();
+        v.sort_by_key(|m| m.len());
+        v
+    };
+    assert_eq!(sig(&t), sig(&s));
+    assert_eq!(sig(&t).iter().map(Vec::len).collect::<Vec<_>>(), [2, 3]);
 }

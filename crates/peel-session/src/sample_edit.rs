@@ -767,17 +767,18 @@ impl Session {
         if !start.is_finite() || start < 0.0 {
             return Err("That is outside the file".into());
         }
-        let n = a
+        // The next number of its kind not already in use.
+        let kind = if end.is_some() { "Region" } else { "Marker" };
+        let mut n = a
             .markers
             .iter()
             .filter(|m| m.end.is_some() == end.is_some())
             .count()
             + 1;
-        let name = if end.is_some() {
-            format!("Region {n}")
-        } else {
-            format!("Marker {n}")
-        };
+        while a.markers.iter().any(|m| m.name == format!("{kind} {n}")) {
+            n += 1;
+        }
+        let name = format!("{kind} {n}");
         let id = Id::new();
         let label = if end.is_some() {
             "Add region"
