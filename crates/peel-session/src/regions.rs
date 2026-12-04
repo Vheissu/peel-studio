@@ -125,7 +125,41 @@ fn write_regions(
     Ok(out)
 }
 
+/// The hits in frames `a..b` of `buf`, as frames from `a`. Sound in the
+/// first few milliseconds counts as a hit at the start: a loop that starts
+/// on a hit has nothing before it to jump from.
+fn hits_in(buf: &peel_media::SampleBuffer, a: usize, b: usize) -> Vec<usize> {
+    let rate = f64::from(buf.sample_rate);
+    let part: Vec<Vec<f32>> = buf.channels.iter().map(|c| c[a..b].to_vec()).collect();
+    let mut hits = peel_dsp::stretch::onsets(&part, b - a, buf.sample_rate);
+    let head = ((rate * 0.004) as usize).max(16).min(b - a);
+    let floor = 10f32.powf(crate::SILENCE_DBFS / 20.0);
+    let min_gap = (rate * 0.06) as usize;
+    if part
+        .iter()
+        .any(|c| c[..head].iter().any(|v| v.abs() > floor))
+        && hits.first().is_none_or(|&h| h >= min_gap)
+    {
+        hits.insert(0, 0);
+    }
+    hits
+}
+
 impl Session {
+    /// Where the hits in `asset`'s file are, in seconds, once it has
+    /// loaded: what a dragged region edge snaps to.
+    pub fn audio_hits(&self, asset: Id) -> Option<Vec<f64>> {
+        let buf = self.samples.cached(asset)?;
+        let frames = buf.channels.first().map_or(0, Vec::len);
+        let rate = f64::from(buf.sample_rate);
+        Some(
+            hits_in(&buf, 0, frames)
+                .into_iter()
+                .map(|f| f as f64 / rate)
+                .collect(),
+        )
+    }
+
     /// Writes each region of `asset` as a WAV file in `dir`. The files
     /// arrive in the background; a notice says when they are written.
     pub fn export_regions(&mut self, asset: Id, dir: &Path) -> Result<(), String> {
@@ -272,20 +306,7 @@ impl Session {
         if b <= a {
             return Err("Select the audio to slice first".into());
         }
-        let part: Vec<Vec<f32>> = buf.channels.iter().map(|c| c[a..b].to_vec()).collect();
-        let mut hits = peel_dsp::stretch::onsets(&part, b - a, buf.sample_rate);
-        // A loop that starts on a hit has nothing before it to jump from:
-        // sound in the first few milliseconds counts as a hit at the start.
-        let head = ((rate * 0.004) as usize).max(16).min(b - a);
-        let floor = 10f32.powf(crate::SILENCE_DBFS / 20.0);
-        let min_gap = (rate * 0.06) as usize;
-        if part
-            .iter()
-            .any(|c| c[..head].iter().any(|v| v.abs() > floor))
-            && hits.first().is_none_or(|&h| h >= min_gap)
-        {
-            hits.insert(0, 0);
-        }
+        let hits = hits_in(&buf, a, b);
         if hits.is_empty() {
             return Err("No hits found to slice at".into());
         }

@@ -5755,5 +5755,34 @@ fn the_audio_editor_menu_swaps_channels_and_trims_silence() {
     h.click(regions.with(("item", 1usize)));
     assert_eq!(h.session().doc.undo_label(), Some("Slice at transients"));
     assert!(marks(&h).iter().any(|m| m.name == "Slice 1"));
+    // A dragged edge lands on a hit within a few pixels of it; with Alt
+    // it goes where the pointer is.
+    h.studio.session.doc.undo();
+    let asset = asset_of(&h);
+    let hit = *h.session().audio_hits(asset).unwrap().last().unwrap();
+    let region = h
+        .studio
+        .session
+        .add_audio_marker(asset, hit + 0.05, Some(hit + 0.1))
+        .unwrap();
+    h.frame();
+    let grip = W::new(("sample-mark-edge", region, 0u8));
+    let start = |h: &Harness| marks(h).into_iter().find(|m| m.id == region).unwrap().start;
+    // Pixels per second, from the two edges' grips.
+    let end_x = h.rect(W::new(("sample-mark-edge", region, 1u8))).center().x;
+    let from = h.rect(grip).center();
+    let px_per_s = (end_x - from.x) / 0.05;
+    let near = vec2(from.x - 0.05 * px_per_s + 4.0, from.y);
+    h.drag(from, near, 4);
+    h.frame();
+    assert_eq!(start(&h), hit, "snapped to the hit");
+    h.studio.session.doc.undo();
+    h.frame();
+    h.ui.input.modifiers.alt = true;
+    h.drag(from, near, 4);
+    h.ui.input.modifiers.alt = false;
+    h.frame();
+    let free = start(&h);
+    assert!(free > hit + 1.0 / f64::from(px_per_s), "{free} vs {hit}");
     let _ = std::fs::remove_dir_all(&dir);
 }

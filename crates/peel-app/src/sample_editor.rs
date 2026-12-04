@@ -37,6 +37,9 @@ pub struct SampleState {
     /// went down (x, pixels), how far the grabbed point is from what it
     /// moves (seconds), and whether it has moved far enough to drag.
     mark_press: Option<(W, f32, f64, bool)>,
+    /// The hits in a file, in seconds, found the first time one of its
+    /// markers is grabbed: what a drag snaps to.
+    hits: Option<(Id, Vec<f64>)>,
     /// The stretch of the file in view, in seconds; the whole file when
     /// `None`.
     pub view: Option<(f64, f64)>,
@@ -44,6 +47,9 @@ pub struct SampleState {
     /// time).
     pub audition: Option<(f64, f64, f64)>,
 }
+
+/// How close a dragged edge comes to a hit before landing on it, in pixels.
+const SNAP_PX: f32 = 6.0;
 
 /// The narrowest view, in seconds: a few hundred samples across.
 const MIN_VIEW_S: f64 = 0.005;
@@ -720,6 +726,9 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
                 };
                 if r.pressed {
                     st.mark_press = Some((id, p.x, sec_of(p.x) - at, false));
+                    if st.hits.as_ref().is_none_or(|(a, _)| *a != asset) {
+                        st.hits = s.audio_hits(asset).map(|h| (asset, h));
+                    }
                 }
                 let Some((pid, x, grab, moving)) = st.mark_press else {
                     return;
@@ -735,7 +744,20 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
                 if edge == MarkerEdge::Whole {
                     ui.set_cursor(CursorIcon::Grabbing);
                 }
-                s.drag_audio_marker(asset, m.id, edge, sec_of(p.x) - grab, gesture);
+                // Within a few pixels of a hit, the edge lands on it;
+                // Alt drags freely.
+                let raw = sec_of(p.x) - grab;
+                let snapped = st
+                    .hits
+                    .as_ref()
+                    .filter(|(a, _)| *a == asset && !ui.input.modifiers.alt)
+                    .and_then(|(_, hits)| {
+                        hits.iter()
+                            .copied()
+                            .filter(|&h| (x_of(h) - x_of(raw)).abs() <= SNAP_PX)
+                            .min_by(|a, b| (a - raw).abs().total_cmp(&(b - raw).abs()))
+                    });
+                s.drag_audio_marker(asset, m.id, edge, snapped.unwrap_or(raw), gesture);
                 // A selection of the region follows it.
                 if let (Some(old_end), Some(sel)) = (span.1, st.selection)
                     && sel == (span.0, old_end)
@@ -782,6 +804,20 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
             if resp.secondary_clicked {
                 ws.sample.mark_menu = Some((i, hit));
                 ui.open_popup(mark_menu, hit);
+            }
+        }
+        // While a marker moves, ticks show the hits it can land on.
+        if ws.sample.mark_press.is_some_and(|(.., moving)| moving)
+            && !ui.input.modifiers.alt
+            && let Some((a, hits)) = &ws.sample.hits
+            && *a == asset
+        {
+            for &h in hits {
+                let x = x_of(h);
+                if x >= plot.x && x <= plot.right() {
+                    ui.scene
+                        .vline(x.round(), plot.y, plot.y + 10.0, t.accent.alpha(0.8));
+                }
             }
         }
         if let Some((i, at)) = ws.sample.mark_menu
