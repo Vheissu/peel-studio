@@ -388,8 +388,9 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
                 }
             }
             Some(5) => {
-                if let Err(e) = s.regions_to_pattern(clip_id) {
-                    s.notify(e, true);
+                match s.regions_to_pattern(clip_id) {
+                    Ok(_) => s.notify("Added a sliced Sampler and a pattern that plays it", false),
+                    Err(e) => s.notify(e, true),
                 }
             }
             Some(6) => {

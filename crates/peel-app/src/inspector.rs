@@ -912,7 +912,65 @@ fn sample_view(ui: &mut Ui, body: &mut Rect, dev: &DeviceInstance, s: &mut Sessi
             t.accent.alpha(0.85),
         );
     }
-    let label = format!("{name}  ·  {:.2} s", buf.duration_seconds());
+    // Slice mode: a line where each slice starts, numbered where there is
+    // room. Slices are the file's regions, in order, from C1 up.
+    let slicing = dev.params.get("sample.slice").is_some_and(|&v| v >= 0.5);
+    let mut regions: Vec<(f64, f64)> = if slicing {
+        s.project()
+            .asset(asset_id)
+            .map(|a| {
+                a.markers
+                    .iter()
+                    .filter_map(|m| Some((m.start, m.end?)))
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    regions.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let dur = (buf.duration_seconds() as f64).max(1e-9);
+    let mut last_label = f32::NEG_INFINITY;
+    for (i, &(a, b)) in regions.iter().enumerate() {
+        let x0 = r.x + r.w * (a / dur) as f32;
+        let x1 = r.x + r.w * (b / dur) as f32;
+        ui.scene.rect(
+            Rect {
+                x: x0.round(),
+                y: r.y + 22.0,
+                w: 1.0,
+                h: r.h - 22.0,
+            },
+            0.0,
+            t.text.alpha(0.55),
+        );
+        let n = (i + 1).to_string();
+        let nw = ui.measure(&n, t.caption).x;
+        if x1 - x0 >= nw + 6.0 && x0 >= last_label {
+            ui.text(
+                Rect {
+                    x: x0 + 3.0,
+                    y: r.bottom() - 16.0,
+                    w: nw + 2.0,
+                    h: 14.0,
+                },
+                &n,
+                t.caption,
+                t.text_dim,
+                Align::Start,
+            );
+            last_label = x0 + nw + 6.0;
+        }
+    }
+    let label = if slicing {
+        match regions.len() {
+            0 => format!("{name}  ·  no regions to slice"),
+            1 => format!("{name}  ·  1 slice on C1"),
+            n => format!("{name}  ·  {n} slices from C1"),
+        }
+    } else {
+        format!("{name}  ·  {:.2} s", buf.duration_seconds())
+    };
     ui.text(
         Rect {
             x: r.x + 8.0,

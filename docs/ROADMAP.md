@@ -47,7 +47,8 @@ and auditioning, and cuts work on reversed and tempo-following clips; still to c
 there: cuts on takes, spectral repair, an operation record, and mapping regions to zones of
 one multi-sample instrument. Markers and regions on audio files are
 done, with slicing at transients; regions export as files and become
-clips, Sampler channels or a pattern that plays them back. Also still to come: dedicated Core
+clips, Sampler channels, or a Sampler in slice mode with a pattern that
+plays them back. Also still to come: dedicated Core
 Audio / WASAPI / ASIO backends, engine process isolation.
 
 ## Phase 3: plugins

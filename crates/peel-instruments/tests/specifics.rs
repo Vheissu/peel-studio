@@ -68,6 +68,60 @@ fn sampler_with(sample: Arc<SampleBuffer>) -> Box<dyn Device> {
 // ---------------------------------------------------------------- sampler
 
 #[test]
+fn sampler_slice_mode_plays_one_slice_per_key_from_c1() {
+    // Three steps of different levels, a tenth of a second each.
+    let n = (SR * 0.1) as usize;
+    let ch: Vec<f32> = [0.2f32, 0.5, 0.9]
+        .iter()
+        .flat_map(|&v| std::iter::repeat_n(v, n))
+        .collect();
+    let mut buf = SampleBuffer::new("steps", SR, vec![ch.clone(), ch]);
+    buf.root_key = 60;
+    let mut d = sampler_with(Arc::new(buf));
+    let slices: peel_dsp::Slices = vec![(0, n), (n, 2 * n), (2 * n, 3 * n)].into();
+    assert!(d.set_slices(Some(slices)).is_none());
+    set(d.as_mut(), "sample.slice", 1.0);
+    let play = |d: &mut Box<dyn Device>, key: u8| {
+        d.reset();
+        render(d.as_mut(), &[note_on(0, key, 1.0, 1)], 4 * n, 256).0
+    };
+    let level = |out: &[f32]| rms(&out[n / 4..n * 3 / 4]);
+    let (a, b, c) = (play(&mut d, 36), play(&mut d, 37), play(&mut d, 38));
+    // Each key plays its own slice: the levels step as the source does.
+    assert!(
+        (level(&b) / level(&a) - 2.5).abs() < 0.1,
+        "{} {}",
+        level(&a),
+        level(&b)
+    );
+    assert!(
+        (level(&c) / level(&a) - 4.5).abs() < 0.15,
+        "{} {}",
+        level(&a),
+        level(&c)
+    );
+    // ...and stops at the slice's end, at the sample's own speed.
+    for out in [&a, &b, &c] {
+        assert!(rms(&out[n + 64..]) < 1e-4, "plays past its slice");
+    }
+    // Keys below C1 and past the last slice are silent.
+    assert!(peak(&play(&mut d, 39)) < 1e-6);
+    assert!(peak(&play(&mut d, 35)) < 1e-6);
+    // Reverse plays the slice backwards, still within it.
+    set(d.as_mut(), "sample.reverse", 1.0);
+    let r = play(&mut d, 37);
+    assert!((level(&r) / level(&a) - 2.5).abs() < 0.1);
+    assert!(rms(&r[n + 64..]) < 1e-4);
+    set(d.as_mut(), "sample.reverse", 0.0);
+    // With slice mode off the key plays the whole sample again.
+    set(d.as_mut(), "sample.slice", 0.0);
+    let whole = play(&mut d, 60);
+    assert!(rms(&whole[2 * n + n / 4..2 * n + n * 3 / 4]) > 0.3);
+    // The previous slices come back for release.
+    assert!(d.set_slices(None).is_some());
+}
+
+#[test]
 fn sampler_is_silent_without_a_sample() {
     let mut d = peel_instruments::create("peel.sampler").unwrap();
     d.prepare(SR, 256);

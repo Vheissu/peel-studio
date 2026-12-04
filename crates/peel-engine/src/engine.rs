@@ -590,6 +590,15 @@ impl Engine {
                     }
                 }
             },
+            EngineCommand::SetSlices { slot, slices } => {
+                let old = match self.slots.get_mut(slot as usize) {
+                    Some(Some(dev)) => dev.set_slices(slices),
+                    _ => slices,
+                };
+                if let Some(old) = old {
+                    self.retirer.retire(Retired::Slices(old));
+                }
+            }
             EngineCommand::SetBypass { slot, bypass } => {
                 if let Some(b) = self.bypass.get_mut(slot as usize) {
                     if b.bypassed != bypass && self.telemetry.analysis.is_selected(slot) {

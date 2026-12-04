@@ -350,6 +350,10 @@ pub fn render_with(
             && let Some(buf) = samples.get(&asset)
         {
             let _ = device.set_sample(Some(buf.clone()));
+            let _ = device.set_slices(crate::slices_for(
+                &crate::asset_regions(project, Some(asset)),
+                buf,
+            ));
         }
         let slot = i as Slot;
         engine.send(EngineCommand::InstallDevice { slot, device });

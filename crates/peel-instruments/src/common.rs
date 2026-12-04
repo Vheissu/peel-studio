@@ -58,6 +58,10 @@ pub(crate) trait Synth: Send + 'static {
     fn set_sample(&mut self, sample: Option<Arc<SampleBuffer>>) -> Option<Arc<SampleBuffer>> {
         sample
     }
+
+    fn set_slices(&mut self, slices: Option<peel_dsp::Slices>) -> Option<peel_dsp::Slices> {
+        slices
+    }
 }
 
 /// Adapts a [`Synth`] to the `Device` trait.
@@ -272,6 +276,10 @@ impl<S: Synth> Device for Instrument<S> {
 
     fn set_sample(&mut self, sample: Option<Arc<SampleBuffer>>) -> Option<Arc<SampleBuffer>> {
         self.synth.set_sample(sample)
+    }
+
+    fn set_slices(&mut self, slices: Option<peel_dsp::Slices>) -> Option<peel_dsp::Slices> {
+        self.synth.set_slices(slices)
     }
 }
 

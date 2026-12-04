@@ -1,3 +1,11 @@
+/// Slice points into a sample, in frames (start inclusive, end exclusive),
+/// sorted by start. Like a sample, handed back from
+/// [`crate::Device::set_slices`] so the audio thread never frees them.
+pub type Slices = std::sync::Arc<[(usize, usize)]>;
+
+/// The key that plays the first slice in a sampler's slice mode (C1).
+pub const SLICE_BASE_KEY: u8 = 36;
+
 /// Decoded audio held in memory, planar 32-bit float.
 ///
 /// Created and released on control threads only. Devices hold it through an

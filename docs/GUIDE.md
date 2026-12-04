@@ -175,14 +175,22 @@ ruler: click one to go to it (a region selects itself), right-click to
 rename or remove it. **Slice at
 transients** finds the hits in the selection (or the whole file) and adds
 a region from each to the next; slicing again replaces the slices made
-before. **Regions to pattern** then adds a Sampler channel per region
-and a pattern that plays each one where it sounds in the clip (on the
-clip's beats when it follows the song's tempo), so the loop plays back
-from its slices and can be rearranged, re-pitched or processed hit by
-hit. It uses every region, so remove any you don't want played first;
-each run adds a new set of channels. A reversed clip's pattern still
-plays the slices forwards, in file order. **Regions to
-clips** makes a clip of each region along the lane, **Regions to
+before. **Regions to pattern** then adds one Sampler channel playing the
+file in slice mode, and a pattern that plays each region where it sounds
+in the clip (on the clip's beats when it follows the song's tempo), so
+the loop plays back from its slices and can be rearranged hit by hit in
+the Piano Roll. No files are written.
+
+In slice mode (the Sampler's **Slice** switch) each key from C1 up
+plays one of the file's regions, in order, at the sample's own pitch:
+C1 the first, C#1 the second, and so on. The Sampler's waveform shows
+where each slice starts. The slices are the regions, so adding,
+removing or moving a region in the audio editor changes what the keys
+play, and the keys after it shift. Tune, Reverse, Loop, the envelope
+and the filter work on each slice; Start begins that far into it. A
+reversed clip's pattern still plays the slices forwards, in file order.
+
+**Regions to clips** makes a clip of each region along the lane, **Regions to
 samplers** adds a Sampler channel playing each one, and **Export
 regions…** writes each as a WAV file (at the file's own rate, 32-bit
 float, named after the file and the region) in a folder you choose,

@@ -35,4 +35,4 @@ pub mod reverb;
 pub use device::{Device, DeviceDescriptor, DeviceEvent, DeviceKind, EventKind, ProcessContext};
 pub use param::{ParamDescriptor, ParamId, Taper, Unit};
 pub use preset::Preset;
-pub use sample::SampleBuffer;
+pub use sample::{SLICE_BASE_KEY, SampleBuffer, Slices};

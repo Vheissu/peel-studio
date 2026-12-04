@@ -56,6 +56,11 @@ pub enum EngineCommand {
         slot: Slot,
         sample: Option<Arc<SampleBuffer>>,
     },
+    /// Replace a sampler's slice points; the previous ones are retired.
+    SetSlices {
+        slot: Slot,
+        slices: Option<peel_dsp::Slices>,
+    },
     /// Bypass an insert effect (instruments ignore this).
     SetBypass {
         slot: Slot,
@@ -149,6 +154,7 @@ pub enum Retired {
         device: Box<dyn Device>,
     },
     Sample(Arc<SampleBuffer>),
+    Slices(peel_dsp::Slices),
     Monitor(Box<MonitorReceiver>),
     OutputRoutes(Box<crate::output::OutputTaps>),
 }

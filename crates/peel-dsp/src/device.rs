@@ -189,6 +189,13 @@ pub trait Device: Send {
     fn set_sample(&mut self, sample: Option<Arc<SampleBuffer>>) -> Option<Arc<SampleBuffer>> {
         sample
     }
+
+    /// Replaces the slice points into the sample (samplers in slice mode).
+    /// Returns the previous ones for release off the audio thread, like
+    /// [`set_sample`](Device::set_sample).
+    fn set_slices(&mut self, slices: Option<crate::Slices>) -> Option<crate::Slices> {
+        slices
+    }
 }
 
 /// Applies every descriptor default to a freshly created device.

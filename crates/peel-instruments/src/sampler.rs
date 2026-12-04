@@ -3,7 +3,9 @@
 //! Plays the `SampleBuffer` installed with `set_sample` relative to its root
 //! key, with cubic Hermite interpolation, a start offset, reverse playback,
 //! forward or ping-pong looping over the buffer's `loop_range`, an ADSR, a
-//! low-pass filter, and gate or one-shot behavior. Sixteen voices. With no
+//! low-pass filter, and gate or one-shot behavior. In slice mode each key
+//! from C1 (36) up plays one of the slices installed with `set_slices`, at
+//! the sample's own pitch. Sixteen voices. With no
 //! sample loaded it outputs silence. The previous sample is always handed
 //! back from `set_sample`, never dropped on the audio thread.
 
@@ -15,7 +17,7 @@ use peel_dsp::param::{ParamDescriptor, Unit};
 use peel_dsp::util::{db_to_gain, pan_gains};
 use peel_dsp::voice::StealPolicy;
 use peel_dsp::{
-    Device, DeviceDescriptor, DeviceKind, ParamId, Preset, ProcessContext, SampleBuffer,
+    Device, DeviceDescriptor, DeviceKind, ParamId, Preset, ProcessContext, SampleBuffer, Slices,
 };
 
 use crate::common::{
@@ -34,6 +36,9 @@ const LOOP: ParamId = 4;
 const TUNE: ParamId = 5;
 const FINE: ParamId = 6;
 const KEYTRACK: ParamId = 7;
+const SLICE: ParamId = 8;
+
+use peel_dsp::SLICE_BASE_KEY;
 const ATTACK: ParamId = 10;
 const DECAY: ParamId = 11;
 const SUSTAIN: ParamId = 12;
@@ -44,7 +49,7 @@ const GAIN: ParamId = 30;
 const PAN: ParamId = 31;
 const VELOCITY: ParamId = 32;
 
-static PARAMS: [ParamDescriptor; 16] = [
+static PARAMS: [ParamDescriptor; 17] = [
     ParamDescriptor::linear(
         START,
         "sample.start",
@@ -93,6 +98,7 @@ static PARAMS: [ParamDescriptor; 16] = [
         Unit::Cents,
     ),
     ParamDescriptor::toggle(KEYTRACK, "sample.keytrack", "Key Track", "Sample", true),
+    ParamDescriptor::toggle(SLICE, "sample.slice", "Slice", "Sample", false),
     ParamDescriptor::log(
         ATTACK,
         "amp.attack",
@@ -197,6 +203,7 @@ pub static PRESETS: [Preset; 6] = [
             ("sample.tune", 0.0),
             ("sample.fine", 0.0),
             ("sample.keytrack", 1.0),
+            ("sample.slice", 0.0),
             ("amp.attack", 0.001),
             ("amp.decay", 0.3),
             ("amp.sustain", 1.0),
@@ -297,6 +304,9 @@ struct SamplerVoice {
     loop_mode: LoopMode,
     loop_start: usize,
     loop_end: usize,
+    /// Where a non-looping voice ends (the whole sample, or its slice).
+    lo: f64,
+    hi: f64,
     honors_off: bool,
     env: Adsr,
     filter_l: Svf,
@@ -325,6 +335,8 @@ impl SamplerVoice {
             loop_mode: LoopMode::Off,
             loop_start: 0,
             loop_end: 0,
+            lo: 0.0,
+            hi: 0.0,
             honors_off: true,
             env: Adsr::new(sr),
             filter_l: Svf::new(),
@@ -380,10 +392,9 @@ impl SamplerVoice {
 
         // Advance and handle the end of the sample or loop.
         self.pos += self.step;
-        let frames = left.len() as f64;
         match self.loop_mode {
             LoopMode::Off => {
-                if self.pos >= frames || self.pos < 0.0 {
+                if self.pos >= self.hi || self.pos < self.lo {
                     self.active = false;
                 }
             }
@@ -410,9 +421,9 @@ impl SamplerVoice {
         let mut tail = 1.0;
         if self.loop_mode == LoopMode::Off && self.active {
             let remaining = if self.step > 0.0 {
-                frames - self.pos
+                self.hi - self.pos
             } else {
-                self.pos
+                self.pos - self.lo
             };
             tail = (remaining as f32 / self.tail_fade).clamp(0.0, 1.0);
         }
@@ -458,7 +469,9 @@ pub(crate) struct Sampler {
     ctrl: usize,
     pool: Pool<SamplerVoice>,
     sample: Option<Arc<SampleBuffer>>,
+    slices: Option<Slices>,
     // Unsmoothed settings.
+    slice_mode: bool,
     start: f32,
     reverse: bool,
     gate_mode: bool,
@@ -493,6 +506,8 @@ impl Sampler {
                 SamplerVoice::new(48_000.0)
             }),
             sample: None,
+            slices: None,
+            slice_mode: false,
             start: 0.0,
             reverse: false,
             gate_mode: false,
@@ -587,6 +602,7 @@ impl Synth for Sampler {
             TUNE => self.tune = v,
             FINE => self.fine = v,
             KEYTRACK => self.keytrack = v >= 0.5,
+            SLICE => self.slice_mode = v >= 0.5,
             ATTACK => {
                 self.adsr[0] = v;
                 self.apply_envelopes();
@@ -626,9 +642,22 @@ impl Synth for Sampler {
             self.pool.voices[slot].active = false;
             return;
         }
+        // In slice mode the key picks a slice, played at the sample's pitch.
+        let bounds = if self.slice_mode {
+            let i = key.checked_sub(SLICE_BASE_KEY).map(usize::from);
+            match i.and_then(|i| self.slices.as_deref()?.get(i)) {
+                Some(&(a, b)) if b > a + 1 && b <= frames => (a, b),
+                _ => {
+                    self.pool.voices[slot].active = false;
+                    return;
+                }
+            }
+        } else {
+            (0, frames)
+        };
         let semis = self.tune
             + self.fine * 0.01
-            + if self.keytrack {
+            + if self.keytrack && !self.slice_mode {
                 key as f32 - sample.root_key as f32
             } else {
                 0.0
@@ -639,10 +668,12 @@ impl Synth for Sampler {
             return;
         }
         let (ls, le) = match sample.loop_range {
+            _ if self.slice_mode => bounds,
             Some((a, b)) if b > a + 1 && b <= frames => (a, b),
             _ => (0, frames),
         };
-        let offset = (self.start as f64 * frames as f64).min(frames as f64 - 2.0);
+        let (lo, hi) = (bounds.0 as f64, bounds.1 as f64);
+        let offset = (self.start as f64 * (hi - lo)).min(hi - lo - 2.0);
         let vel = vel_gain(velocity, self.vel_sens) * 0.9;
         let loop_mode = self.loop_mode;
         let reverse = self.reverse;
@@ -663,10 +694,12 @@ impl Synth for Sampler {
         v.step = if reverse { -ratio } else { ratio };
         v.retune(bend_ratio);
         v.pos = if reverse {
-            frames as f64 - 1.0 - offset
+            hi - 1.0 - offset
         } else {
-            offset
+            lo + offset
         };
+        v.lo = lo;
+        v.hi = hi;
         v.loop_mode = loop_mode;
         v.loop_start = ls;
         v.loop_end = le;
@@ -752,5 +785,13 @@ impl Synth for Sampler {
         // Voices read the old buffer, so stop them before swapping.
         self.pool.kill_all();
         std::mem::replace(&mut self.sample, sample)
+    }
+
+    fn set_slices(&mut self, slices: Option<Slices>) -> Option<Slices> {
+        // Voices play within the old slices, so stop them before swapping.
+        if self.slice_mode {
+            self.pool.kill_all();
+        }
+        std::mem::replace(&mut self.slices, slices)
     }
 }

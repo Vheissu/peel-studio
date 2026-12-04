@@ -1501,28 +1501,56 @@ fn slicing_at_transients_makes_a_region_per_hit() {
     assert_eq!(s.slice_at_transients(a, None), Ok(4));
     let channels = s.project().channels.len();
     let clip = first_clip(&s).id;
-    s.regions_to_pattern(clip).unwrap();
-    wait(&mut s, "slices", |s| !s.region_job_busy());
+    let pid = s.regions_to_pattern(clip).unwrap();
+    assert_eq!(s.selected_pattern(), pid);
     assert_eq!(s.doc.undo_label(), Some("Regions to pattern"));
     let p = s.project();
-    assert_eq!(p.channels.len(), channels + 4);
-    let pat = p.pattern(s.selected_pattern()).unwrap();
+    // One Sampler, in slice mode, playing the clip's own file.
+    assert_eq!(p.channels.len(), channels + 1);
+    let sampler = p.channels.last().unwrap();
+    assert_eq!(sampler.name, "hits slices");
+    assert_eq!(sampler.device.sample, Some(a));
+    assert_eq!(sampler.device.params.get("sample.slice"), Some(&1.0));
+    let pat = p.pattern(pid).unwrap();
     assert_eq!(pat.name, "hits slices");
     assert_eq!(pat.length, Time::beats(4));
     let starts: Vec<f64> = pat.notes.iter().map(|n| n.start.as_f64()).collect();
     for (got, want) in starts.iter().zip([0.0, 1.0, 2.0, 3.0]) {
         assert!((got - want).abs() < 0.02, "{starts:?}");
     }
-    let new_channels: Vec<Id> = p.channels[channels..].iter().map(|c| c.id).collect();
-    assert!(
-        pat.notes
-            .iter()
-            .all(|n| new_channels.contains(&n.channel) && n.key == 60)
-    );
+    let keys: Vec<u8> = pat.notes.iter().map(|n| n.key).collect();
+    assert_eq!(keys, [36, 37, 38, 39]);
+    assert!(pat.notes.iter().all(|n| n.channel == sampler.id));
+    // Live, too, the slices follow the file's regions: the last key sounds,
+    // stops sounding once its region is removed, and sounds after undo.
+    let ch = sampler.id;
+    let hears = |s: &mut Session, key: u8| {
+        // Let the last one-shot ring out first.
+        wait(s, "silence", |s| {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            s.take_channel_activity(ch) < 1e-4
+        });
+        s.live_note(ch, key, 1.0, true);
+        let t0 = Instant::now();
+        let mut heard = 0.0f32;
+        while t0.elapsed() < std::time::Duration::from_millis(150) {
+            s.tick();
+            heard = heard.max(s.take_channel_activity(ch));
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        s.live_note(ch, key, 0.0, false);
+        heard > 0.01
+    };
+    assert!(hears(&mut s, 39), "the fourth slice plays");
+    assert!(!hears(&mut s, 40), "no fifth slice");
+    let last = s.project().asset(a).unwrap().markers.last().unwrap().id;
+    s.remove_audio_marker(a, last);
+    assert!(!hears(&mut s, 39), "its region is gone");
+    s.doc.undo();
+    assert!(hears(&mut s, 39), "and back");
     // Played from the Playlist (the original clip muted), the hits come
     // back on their beats: the pattern at beat 2 puts them at 1.0, 1.5,
     // 2.0 and 2.5 s.
-    let pid = pat.id;
     let lane1 = lane(&s, 1);
     s.doc.edit("Place", |p| {
         let arr = p.arrangement_mut();
@@ -1539,12 +1567,6 @@ fn slicing_at_transients_makes_a_region_per_hit() {
             content: ClipContent::Pattern { pattern: pid },
         });
     });
-    for c in &new_channels {
-        wait(&mut s, "slice loads", |s| {
-            let dev = s.project().channel(*c).unwrap().device.sample.unwrap();
-            s.sample(dev).is_some()
-        });
-    }
     let out = read_wav(&export_to(&mut s, &dir.path("slices.wav"), 48_000).unwrap());
     let rms = |a: f64, b: f64| {
         let (i, j) = ((a * 48_000.0) as usize, (b * 48_000.0) as usize);
@@ -1558,6 +1580,16 @@ fn slicing_at_transients_makes_a_region_per_hit() {
         );
         assert!(rms(t, t + 0.04) > 0.2, "a hit at {t}: {}", rms(t, t + 0.04));
     }
+    // The slices are the file's regions: removing the last silences its key.
+    let last = s.project().asset(a).unwrap().markers.last().unwrap().id;
+    s.remove_audio_marker(a, last);
+    let out = read_wav(&export_to(&mut s, &dir.path("three.wav"), 48_000).unwrap());
+    let rms = |a: f64, b: f64| {
+        let (i, j) = ((a * 48_000.0) as usize, (b * 48_000.0) as usize);
+        (out[i..j].iter().map(|v| v * v).sum::<f32>() / (j - i) as f32).sqrt()
+    };
+    assert!(rms(2.0, 2.04) > 0.2 && rms(2.5, 2.54) < 0.01);
+    s.doc.undo();
     s.doc.undo();
     s.doc.undo();
     assert_eq!(s.project().channels.len(), channels);
@@ -1580,9 +1612,8 @@ fn slicing_at_transients_makes_a_region_per_hit() {
     for t in [1.05, 1.3, 1.55, 1.8] {
         assert!(loud(t + 0.005) && !loud(t - 0.03), "the clip's hit at {t}");
     }
-    s.regions_to_pattern(clip).unwrap();
-    wait(&mut s, "slices", |s| !s.region_job_busy());
-    let pat = s.project().pattern(s.selected_pattern()).unwrap().clone();
+    let pid = s.regions_to_pattern(clip).unwrap();
+    let pat = s.project().pattern(pid).unwrap().clone();
     let starts: Vec<f64> = pat.notes.iter().map(|n| n.start.as_f64()).collect();
     for (got, want) in starts.iter().zip([0.0, 0.5, 1.0, 1.5]) {
         assert!((got - want).abs() < 0.01, "{starts:?}");

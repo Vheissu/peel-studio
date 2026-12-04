@@ -91,7 +91,34 @@ struct DeviceSlot {
     type_id: String,
     params: BTreeMap<String, f32>,
     sample: Option<Id>,
+    /// The sample's regions as last sent, for slice mode.
+    regions: Vec<(f64, f64)>,
     state: Option<String>,
+}
+
+/// The regions of a sample, in file seconds, sorted by start: the slices a
+/// Sampler in slice mode plays.
+pub(crate) fn asset_regions(project: &Project, asset: Option<Id>) -> Vec<(f64, f64)> {
+    let Some(a) = asset.and_then(|id| project.asset(id)) else {
+        return Vec::new();
+    };
+    let mut r: Vec<(f64, f64)> = a
+        .markers
+        .iter()
+        .filter_map(|m| Some((m.start, m.end?)))
+        .collect();
+    r.sort_by(|a, b| a.0.total_cmp(&b.0));
+    r
+}
+
+/// Region seconds as frames into a decoded buffer.
+pub(crate) fn slices_for(regions: &[(f64, f64)], buf: &SampleBuffer) -> Option<peel_dsp::Slices> {
+    if regions.is_empty() {
+        return None;
+    }
+    let frames = buf.frames();
+    let at = |t: f64| ((t * buf.sample_rate as f64).round().max(0.0) as usize).min(frames);
+    Some(regions.iter().map(|&(a, b)| (at(a), at(b))).collect())
 }
 
 /// A short user-facing notice (save result, missing device, errors).
@@ -412,8 +439,22 @@ impl Session {
                     }
                     if slot.sample != inst.sample {
                         slot.sample = inst.sample;
+                        slot.regions = asset_regions(&project, inst.sample);
                         let s = slot.slot;
                         self.request_sample(inst.sample, s);
+                    } else if inst.sample.is_some() {
+                        let regions = asset_regions(&project, inst.sample);
+                        if slot.regions != regions {
+                            let s = slot.slot;
+                            let buf = inst.sample.and_then(|a| self.samples.cached(a));
+                            if let Some(buf) = buf {
+                                let slices = slices_for(&regions, &buf);
+                                let _ = self
+                                    .engine
+                                    .send(EngineCommand::SetSlices { slot: s, slices });
+                            }
+                            slot.regions = regions;
+                        }
                     }
                 }
                 _ => self.install_device(inst, &project),
@@ -562,6 +603,7 @@ impl Session {
                 type_id: inst.type_id.clone(),
                 params: inst.params.clone(),
                 sample: inst.sample,
+                regions: asset_regions(project, inst.sample),
                 state: inst.state.clone(),
             },
         );
@@ -580,10 +622,12 @@ impl Session {
             }
             Some(id) => {
                 if let Some(buf) = self.samples.cached(id) {
+                    let slices = slices_for(&asset_regions(self.doc.project(), asset), &buf);
                     let _ = self.engine.send(EngineCommand::SetSample {
                         slot,
                         sample: Some(buf),
                     });
+                    let _ = self.engine.send(EngineCommand::SetSlices { slot, slices });
                 } else if let Some(asset) = self.doc.project().asset(id).cloned() {
                     let path = self.asset_path(&asset);
                     self.samples.request(id, path, self.engine.sample_rate());
@@ -599,10 +643,15 @@ impl Session {
             .filter(|d| d.sample == Some(asset))
             .filter_map(|d| self.devices.get(&d.id).map(|s| s.slot))
             .collect();
+        let slices = slices_for(&asset_regions(p, Some(asset)), &buf);
         for slot in users {
             let _ = self.engine.send(EngineCommand::SetSample {
                 slot,
                 sample: Some(buf.clone()),
+            });
+            let _ = self.engine.send(EngineCommand::SetSlices {
+                slot,
+                slices: slices.clone(),
             });
         }
     }
