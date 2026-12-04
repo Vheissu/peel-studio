@@ -1551,6 +1551,25 @@ fn slicing_at_transients_makes_a_region_per_hit() {
     assert!(!hears(&mut s, 39), "its region is gone");
     s.doc.undo();
     assert!(hears(&mut s, 39), "and back");
+    // An edit gives the clip a new file; the sliced Sampler follows it.
+    // Deleting the first slice's span takes its hit and its region.
+    let first = s.project().asset(a).unwrap().markers[0].clone();
+    let span = (first.start, first.end.unwrap());
+    s.edit_audio(clip, Some(span), crate::AudioEdit::Delete)
+        .unwrap();
+    wait(&mut s, "edit", |s| !s.audio_edit_busy());
+    let edited = match first_clip(&s).content {
+        ClipContent::Audio { asset, .. } => asset,
+        _ => unreachable!(),
+    };
+    assert_ne!(edited, a);
+    assert_eq!(s.project().channel(ch).unwrap().device.sample, Some(edited));
+    assert_eq!(s.project().asset(edited).unwrap().markers.len(), 3);
+    assert!(hears(&mut s, 38), "the third slice of the edited file");
+    assert!(!hears(&mut s, 39), "and no fourth");
+    s.doc.undo();
+    assert_eq!(s.project().channel(ch).unwrap().device.sample, Some(a));
+    assert!(hears(&mut s, 39), "undo brings the four slices back");
     // Saved and reopened, the Sampler gets its slices once the file loads.
     let saved = s.save(Some(dir.path("sliced.peelproj"))).expect("save");
     let mut t = session();

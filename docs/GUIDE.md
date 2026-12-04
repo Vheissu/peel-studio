@@ -189,12 +189,12 @@ C2 the first, C#2 the second, and so on. The Sampler's waveform shows
 where each slice starts. The slices are the regions, so adding,
 removing or moving a region in the audio editor changes what the keys
 play, and the keys after it shift. An edit in the audio editor makes a
-new file for the clip, and the Sampler keeps playing the file it had, so
-region changes after an edit no longer reach it. Tune, Reverse, Loop,
-the envelope and the filter work on each slice, Start begins that far
-into it, and Key Track has no effect. Loading a preset keeps slice mode
-on. A
-reversed clip's pattern still plays the slices forwards, in file order.
+new file for the clip, and a sliced Sampler playing the old file moves
+to the new one with it, so a cut that removes a region removes its key.
+Tune, Reverse, Loop, the envelope and the filter work on each slice,
+Start begins that far into it, and Key Track has no effect. Loading a
+preset keeps slice mode on. A reversed clip's pattern still plays the
+slices forwards, in file order.
 
 **Regions to clips** makes a clip of each region along the lane, **Regions to
 samplers** adds a Sampler channel playing each one, and **Export

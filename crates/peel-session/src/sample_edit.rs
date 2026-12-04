@@ -1155,6 +1155,16 @@ impl Session {
         self.doc.edit(job.edit.label(), |p| {
             crate::credits::inherit_credit(p, &source_hash, &asset.hash);
             p.assets.push(asset);
+            // A sliced Sampler plays the file's regions, which move with the
+            // edit: it follows to the new file so it keeps playing them.
+            for ch in &mut p.channels {
+                let d = &mut ch.device;
+                if d.sample == Some(job.source)
+                    && d.params.get("sample.slice").is_some_and(|v| *v >= 0.5)
+                {
+                    d.sample = Some(asset_id);
+                }
+            }
             for c in &mut p.arrangement_mut().clips {
                 if !targets.contains(&c.id) {
                     continue;
