@@ -53,8 +53,8 @@ const AUTOSAVE_EVERY: f32 = 60.0;
 /// grab zone reaches a little past it.
 pub const GAP: f32 = 2.0;
 /// Top bar and status bar heights.
-pub const TOP_H: f32 = 40.0;
-pub const STATUS_H: f32 = 24.0;
+pub const TOP_H: f32 = 36.0;
+pub const STATUS_H: f32 = 22.0;
 
 impl Studio {
     pub fn new(session: Session) -> Studio {

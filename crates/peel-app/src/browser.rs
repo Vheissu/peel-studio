@@ -33,7 +33,7 @@ pub enum BrowserItem {
     },
 }
 
-const ROW_H: f32 = 24.0;
+const ROW_H: f32 = 22.0;
 
 #[derive(Default)]
 struct DirCache {

@@ -140,7 +140,7 @@ pub fn draw(ui: &mut Ui, r: Rect, s: &mut Session, ws: &mut Workspace) {
             ws.playlist.scroll_beats = 0.0;
             ws.playlist.scroll_y = 0.0;
             let n = arr.tracks.len().max(1) as f32;
-            ws.playlist.lane_h = (lanes_r.h / n).clamp(30.0, 52.0);
+            ws.playlist.lane_h = (lanes_r.h / n).clamp(28.0, 44.0);
         }
     }
 

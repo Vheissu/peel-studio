@@ -511,13 +511,7 @@ fn time(ui: &mut Ui, r: Rect, studio: &mut Studio, fit: Fit) {
         .first()
         .map_or(0.0, |s| beat * 60.0 / s.bpm);
     let time = format!("{}:{:04.1}", (secs / 60.0) as i64, secs % 60.0);
-    ui.text(
-        pr.cut_left(68.0),
-        &pos,
-        t.readout.size(18.0),
-        t.display,
-        Align::Start,
-    );
+    ui.text(pr.cut_left(68.0), &pos, t.readout, t.display, Align::Start);
     if fit.clock {
         ui.text(pr, &time, t.readout_small, t.text_faint, Align::End);
     }
@@ -554,7 +548,7 @@ fn time(ui: &mut Ui, r: Rect, studio: &mut Studio, fit: Fit) {
         20.0,
         400.0,
         0.2,
-        t.readout.size(18.0),
+        t.readout,
         t.display,
         |v| format!("{v:.1}"),
     );

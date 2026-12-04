@@ -14,15 +14,15 @@ use crate::studio::current_pattern;
 use crate::util::{SCROLLBAR, col, db_to_fader, fader_to_db, ink_on};
 use crate::workspace::{DockTab, Focus, RACK_STEPS, Workspace, rhythm_of};
 
-const ROW_H: f32 = 26.0;
+const ROW_H: f32 = 22.0;
 const ROW_GAP: f32 = 2.0;
 /// Channel volume and pan knobs.
-const KNOB: f32 = 22.0;
+const KNOB: f32 = 20.0;
 const GRAPH_H: f32 = 64.0;
 const RULER_H: f32 = 22.0;
 /// Width of the mute, name and knob column left of the steps.
 const LEAD: f32 = 20.0 + 4.0 + NAME_W + 6.0 + KNOB * 2.0 + 4.0 + 10.0;
-const NAME_W: f32 = 124.0;
+const NAME_W: f32 = 112.0;
 /// Steps never shrink below this: below it they stop being easy targets,
 /// and the grid scrolls instead.
 const STEP_MIN_W: f32 = 12.0;
@@ -247,8 +247,10 @@ pub fn draw(ui: &mut Ui, r: Rect, tools: Rect, s: &mut Session, ws: &mut Workspa
     let ruler = body.cut_top(RULER_H);
     // Steps scroll sideways under a fixed name column when they need more
     // room than the dock has.
-    let grid_x = body.x + LEAD;
-    let grid_w = (body.right() - grid_x - 8.0).max(80.0);
+    // Whole pixels, like the clip, so the last step is not shaved at the
+    // end of the scroll.
+    let grid_x = (body.x + LEAD).round();
+    let grid_w = (body.right() - grid_x - 8.0).floor().max(80.0);
     let layout_for = |step: Time| StepLayout::new(step, pattern.length, bar, grid_w);
     let old_step = ws.rack_step;
 
@@ -427,7 +429,7 @@ pub fn draw(ui: &mut Ui, r: Rect, tools: Rect, s: &mut Session, ws: &mut Workspa
         let mut cells = row;
         // Mute LED.
         let led_r = cells.cut_left(20.0);
-        let led = ui.led(W::new(("rack-led", ch.id)), led_r, !ch.muted, t.text_dim);
+        let led = ui.led(W::new(("rack-led", ch.id)), led_r, !ch.muted, t.text_faint);
         ui.tooltip(&led, if ch.muted { "Unmute" } else { "Mute" });
         if led.clicked {
             let cid = ch.id;
@@ -1009,7 +1011,9 @@ fn step_row(
         // An unlit key is a neutral cell with a trace of its beat's
         // color; a hit fills it, dimmer the softer it is played.
         let key = t.step_keys[l.key_color(i)];
-        let off_fill = t.raised.mix(key, if l.pulse_start(i) { 0.1 } else { 0.06 });
+        let off_fill = t
+            .raised
+            .mix(key, if l.pulse_start(i) { 0.08 } else { 0.045 });
         let hot = resp.hovered as i32 as f32;
         if let Some(n) = note {
             let fill = key

@@ -15,7 +15,7 @@ use crate::workspace::{Focus, Workspace};
 /// inspector lays out three 90 px columns: wide enough for names such as
 /// "Hammer Noise" without truncation. Longer names still fit-and-tooltip.
 pub(crate) const CELL_W: f32 = 76.0;
-pub(crate) const CELL_H: f32 = 60.0;
+pub(crate) const CELL_H: f32 = 54.0;
 
 #[derive(Default)]
 struct WaveCache {
@@ -819,7 +819,7 @@ pub(crate) fn knob_cell(
     let t = ui.theme.clone();
     let mut c = cell;
     let kr = c.cut_top(40.0);
-    let knob = Rect::from_center(kr.center(), 34.0, 34.0);
+    let knob = Rect::from_center(kr.center(), 30.0, 30.0);
     let resp = ui.knob(id, knob, norm, default, color, bipolar);
     ui.name(&resp, name);
     ui.value_text(&resp, value);
@@ -1207,7 +1207,7 @@ fn sends_section(ui: &mut Ui, body: &mut Rect, tr: &peel_document::MixerTrack, s
         let mut norm = peel_document::db_to_fader(sd.gain_db);
         let k = ui.knob(
             W::new(("send", id, i)),
-            Rect::from_center(knob_r.center(), 34.0, 34.0),
+            Rect::from_center(knob_r.center(), 30.0, 30.0),
             &mut norm,
             peel_document::db_to_fader(-6.0),
             t.accent,

@@ -117,17 +117,17 @@ impl Theme {
             radius_s: 1.0,
             radius_m: 2.0,
             radius_l: 4.0,
-            control_h: 24.0,
-            control_h_compact: 20.0,
-            rail_w: 36.0,
-            header_h: 32.0,
+            control_h: 22.0,
+            control_h_compact: 18.0,
+            rail_w: 32.0,
+            header_h: 28.0,
 
-            caption: TextStyle::ui(11.5),
-            body: TextStyle::ui(13.0),
-            label: TextStyle::ui(13.0),
-            heading: TextStyle::ui(14.0).weight(FontWeight::SemiBold),
-            readout: TextStyle::ui(19.0).tabular(),
-            readout_small: TextStyle::ui(12.0).weight(FontWeight::Medium).tabular(),
+            caption: TextStyle::ui(11.0),
+            body: TextStyle::ui(12.0),
+            label: TextStyle::ui(12.0),
+            heading: TextStyle::ui(13.0).weight(FontWeight::SemiBold),
+            readout: TextStyle::ui(16.0).tabular(),
+            readout_small: TextStyle::ui(11.5).weight(FontWeight::Medium).tabular(),
         }
     }
 

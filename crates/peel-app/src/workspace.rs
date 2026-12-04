@@ -302,7 +302,7 @@ impl Default for Workspace {
                 zoom_x: 22.0,
                 scroll_beats: 0.0,
                 scroll_y: 0.0,
-                lane_h: 52.0,
+                lane_h: 44.0,
                 snap: Time::beats(1),
                 tool: Tool::Draw,
                 selection: HashSet::new(),
