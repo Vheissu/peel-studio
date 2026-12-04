@@ -675,6 +675,7 @@ fn a_comp_join_between_takes_crossfades_without_a_dip() {
                     group,
                     number: n,
                     active: n == 2,
+                    comp: None,
                 });
             }
             arr.clips.push(c);

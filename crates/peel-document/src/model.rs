@@ -24,8 +24,9 @@ pub const TAKES_SCHEMA: u32 = 3;
 /// First schema that stores note-level pitch edits on audio clips. Older
 /// readers would drop them and play the clip uncorrected.
 pub const PITCH_SCHEMA: u32 = 4;
-/// First schema that stores Perform launch modes and follow actions. Older
-/// readers would drop them and every slot would launch as a trigger.
+/// First schema that stores Perform launch modes and follow actions, and
+/// comp ids on takes. Older readers would drop them: every slot would
+/// launch as a trigger and a comp's segments would come apart.
 pub const LAUNCH_SCHEMA: u32 = 5;
 /// Newest project schema this reader supports.
 pub const SCHEMA_VERSION: u32 = LAUNCH_SCHEMA;
@@ -514,29 +515,28 @@ impl Arrangement {
         true
     }
 
-    /// The take groups recorded together with `clip`, in time order: every
-    /// take group on its lane that plays the same audio. Comping splits one
-    /// recording into several groups, one per segment; this gathers them
-    /// back. Empty when `clip` is not a take.
+    /// The take groups of `clip`'s comp, in time order: comping splits one
+    /// recording into a group per segment, all sharing the take's `comp`
+    /// id. Just `clip`'s own group when it has not been comped; empty when
+    /// it is not a take.
     pub fn comp_family(&self, clip: Id) -> Vec<Id> {
         let Some(c) = self.clips.iter().find(|c| c.id == clip) else {
             return Vec::new();
         };
-        let (ClipContent::Audio { asset, .. }, Some(_)) = (&c.content, c.content.take()) else {
+        let Some(take) = c.content.take() else {
             return Vec::new();
         };
-        let (asset, lane) = (*asset, c.track);
+        let Some(comp) = take.comp else {
+            return vec![take.group];
+        };
+        let lane = c.track;
         let mut starts: BTreeMap<Id, Time> = BTreeMap::new();
         for x in &self.clips {
             if x.track != lane {
                 continue;
             }
-            if let ClipContent::Audio {
-                asset: a,
-                take: Some(t),
-                ..
-            } = &x.content
-                && *a == asset
+            if let ClipContent::Audio { take: Some(t), .. } = &x.content
+                && t.comp == Some(comp)
             {
                 starts
                     .entry(t.group)
@@ -612,6 +612,17 @@ impl Arrangement {
             return false;
         }
         let before = self.clips.clone();
+        // The first comp of a recording names it, so its segments stay
+        // together.
+        let comp = Id::new();
+        for c in &mut self.clips {
+            if let ClipContent::Audio { take: Some(t), .. } = &mut c.content
+                && family.contains(&t.group)
+                && t.comp.is_none()
+            {
+                t.comp = Some(comp);
+            }
+        }
         for g in family {
             if let Some(right) = self.split_take_group(g, from) {
                 self.split_take_group(right, to);
@@ -620,24 +631,11 @@ impl Arrangement {
             }
         }
         // Every segment now lies inside the range or outside it.
-        let anchor = self.clips.iter().find(|c| c.id == clip).cloned();
-        let Some(anchor) = anchor else {
-            return false;
-        };
-        let lane = anchor.track;
-        let asset = match &anchor.content {
-            ClipContent::Audio { asset, .. } => *asset,
-            _ => return false,
-        };
+        let family = self.comp_family(clip);
         let mut inside: BTreeMap<Id, Id> = BTreeMap::new();
         for c in &self.clips {
-            if let ClipContent::Audio {
-                asset: a,
-                take: Some(t),
-                ..
-            } = &c.content
-                && c.track == lane
-                && *a == asset
+            if let Some(t) = c.content.take()
+                && family.contains(&t.group)
                 && c.start >= from
                 && c.start + c.length <= to
             {
@@ -648,7 +646,21 @@ impl Arrangement {
             self.select_take(c, number);
         }
         self.merge_comp_joins(clip);
-        self.clips != before
+        // Naming the comp alone is not a change.
+        let bare = |clips: &[Clip]| {
+            let mut v = clips.to_vec();
+            for c in &mut v {
+                if let ClipContent::Audio { take: Some(t), .. } = &mut c.content {
+                    t.comp = None;
+                }
+            }
+            v
+        };
+        if bare(&self.clips) == bare(&before) {
+            self.clips = before;
+            return false;
+        }
+        true
     }
 
     /// Joins neighbouring segments of `clip`'s recording where the same
@@ -957,6 +969,11 @@ pub struct Take {
     pub number: u32,
     #[serde(default)]
     pub active: bool,
+    /// The comp this stack is a segment of. Comping splits one recording
+    /// into a stack per segment; they share this id so the recording still
+    /// moves and deletes as one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comp: Option<Id>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

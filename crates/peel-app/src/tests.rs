@@ -4867,6 +4867,7 @@ fn a_take_stack_clicks_as_its_shown_take_and_its_menu_picks_another() {
                     group,
                     number: n,
                     active: n == 3,
+                    comp: None,
                 });
             }
             peel_document::Clip {
@@ -4994,6 +4995,7 @@ fn the_comp_editor_swipes_a_take_into_a_range() {
                     group,
                     number: n,
                     active: n == 3,
+                    comp: None,
                 });
             }
             peel_document::Clip {

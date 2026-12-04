@@ -1105,6 +1105,7 @@ impl Session {
                             group,
                             number: first + i as u32,
                             active: i == chosen,
+                            comp: None,
                         }),
                     });
                 }

@@ -1067,11 +1067,12 @@ fn shown_clips(arr: &peel_document::Arrangement) -> Vec<Clip> {
 /// that act on a stack as one clip (move, delete, copy, duplicate).
 fn selected_stacks(s: &Session, ws: &Workspace) -> Vec<Clip> {
     let arr = s.project().arrangement();
+    // A comped recording acts as one: every segment's stack comes along.
     let groups: HashSet<Id> = arr
         .clips
         .iter()
         .filter(|c| ws.playlist.selection.contains(&c.id))
-        .filter_map(|c| c.content.take().map(|t| t.group))
+        .flat_map(|c| arr.comp_family(c.id))
         .collect();
     arr.clips
         .iter()
@@ -1085,9 +1086,18 @@ fn selected_stacks(s: &Session, ws: &Workspace) -> Vec<Clip> {
 
 /// The ids of `clip`'s take stack, or just `clip`.
 fn stack_ids(s: &Session, clip: Id) -> HashSet<Id> {
-    match s.project().arrangement().take_stack(clip) {
-        v if v.len() > 1 => v.iter().map(|c| c.id).collect(),
-        _ => [clip].into_iter().collect(),
+    let arr = s.project().arrangement();
+    let family = arr.comp_family(clip);
+    let ids: HashSet<Id> = arr
+        .clips
+        .iter()
+        .filter(|c| c.content.take().is_some_and(|t| family.contains(&t.group)))
+        .map(|c| c.id)
+        .collect();
+    if ids.len() > 1 {
+        ids
+    } else {
+        [clip].into_iter().collect()
     }
 }
 
@@ -1096,10 +1106,14 @@ fn fresh_take_groups(clips: &mut [Clip]) {
     let mut map: HashMap<Id, Id> = HashMap::new();
     for c in clips {
         if let ClipContent::Audio { take: Some(t), .. } = &mut c.content {
-            // Not `or_default`: a default Id is nil, and each stack needs a
-            // fresh one.
+            // Not `or_default`: a default Id is nil, and each stack (and
+            // comp) needs a fresh one.
             let fresh = Id::new();
             t.group = *map.entry(t.group).or_insert(fresh);
+            if let Some(comp) = t.comp {
+                let fresh = Id::new();
+                t.comp = Some(*map.entry(comp).or_insert(fresh));
+            }
         }
     }
 }
@@ -2891,6 +2905,10 @@ pub fn slice_clip(s: &mut Session, c: &Clip, at: Time) -> Option<Id> {
         _ => vec![c.clone()],
     };
     let right_group = Id::new();
+    // Slicing a comped recording splits the comp: what lies right of the
+    // cut becomes a comp of its own.
+    let old_comp = c.content.take().and_then(|t| t.comp);
+    let right_comp = old_comp.map(|_| Id::new());
     let mut lefts = Vec::new();
     let mut rights = Vec::new();
     let mut right_id = None;
@@ -2898,6 +2916,7 @@ pub fn slice_clip(s: &mut Session, c: &Clip, at: Time) -> Option<Id> {
         let regroup = |mut piece: Clip| {
             if let ClipContent::Audio { take: Some(t), .. } = &mut piece.content {
                 t.group = right_group;
+                t.comp = right_comp;
             }
             piece
         };
@@ -2923,6 +2942,19 @@ pub fn slice_clip(s: &mut Session, c: &Clip, at: Time) -> Option<Id> {
             }
         }
         arr.clips.extend(rights);
+        if let (Some(old), Some(new)) = (old_comp, right_comp) {
+            for x in arr
+                .clips
+                .iter_mut()
+                .filter(|x| x.track == c.track && x.start >= at)
+            {
+                if let ClipContent::Audio { take: Some(t), .. } = &mut x.content
+                    && t.comp == Some(old)
+                {
+                    t.comp = Some(new);
+                }
+            }
+        }
     });
     right_id
 }
@@ -3467,6 +3499,7 @@ mod take_tests {
                         group,
                         number: n,
                         active: n == 2,
+                        comp: None,
                     });
                 }
                 Clip {
@@ -3536,6 +3569,72 @@ mod take_tests {
         delete_selection(&mut s, &mut ws, "Delete");
         assert_eq!(s.project().arrangement().clips.len(), before);
         assert_eq!(stacks(&s).len(), 1);
+    }
+
+    /// What plays of the stack fixture, by start, after comping take 1
+    /// over beats 5..6.
+    fn comped() -> (Session, Workspace, Vec<Id>) {
+        let (mut s, ws, ids) = stacked();
+        s.doc.edit("Comp", |p| {
+            assert!(
+                p.arrangement_mut()
+                    .comp_take(ids[0], Time::beats(5), Time::beats(6), 1)
+            );
+        });
+        (s, ws, ids)
+    }
+
+    #[test]
+    fn a_comped_recording_deletes_and_copies_as_one() {
+        let (mut s, mut ws, ids) = comped();
+        assert_eq!(stacks(&s).len(), 3, "three segments");
+        // Any one segment selected brings the whole comp.
+        ws.playlist.selection = [ids[1]].into_iter().collect();
+        assert_eq!(selected_stacks(&s, &ws).len(), 9);
+        assert_eq!(stack_ids(&s, ids[1]).len(), 9);
+        // A copy is a comp of its own, not linked to the original.
+        duplicate_selection(&mut s, &mut ws);
+        let copy = *ws.playlist.selection.iter().next().unwrap();
+        assert_eq!(stack_ids(&s, copy).len(), 9);
+        assert!(stack_ids(&s, copy).is_disjoint(&stack_ids(&s, ids[1])));
+        delete_selection(&mut s, &mut ws, "Delete");
+        assert_eq!(
+            s.project()
+                .arrangement()
+                .clips
+                .iter()
+                .filter(|c| c.content.take().is_some())
+                .count(),
+            9
+        );
+        ws.playlist.selection = [ids[1]].into_iter().collect();
+        delete_selection(&mut s, &mut ws, "Delete");
+        assert!(
+            s.project()
+                .arrangement()
+                .clips
+                .iter()
+                .all(|c| c.content.take().is_none())
+        );
+    }
+
+    #[test]
+    fn slicing_a_comp_splits_it_in_two() {
+        let (mut s, _, ids) = comped();
+        // Slice the last segment (beats 6..8) at 7.
+        let arr = s.project().arrangement();
+        let hidden = arr.hidden_takes();
+        let last = arr
+            .clips
+            .iter()
+            .find(|c| !hidden.contains(&c.id) && c.start == Time::beats(6))
+            .unwrap()
+            .clone();
+        let right = slice_clip(&mut s, &last, Time::beats(7)).unwrap();
+        let (left_comp, right_comp) = (stack_ids(&s, ids[1]), stack_ids(&s, right));
+        assert_eq!(left_comp.len(), 9, "4..5, 5..6, 6..7 stay together");
+        assert_eq!(right_comp.len(), 3, "7..8 is on its own");
+        assert!(left_comp.is_disjoint(&right_comp));
     }
 
     #[test]

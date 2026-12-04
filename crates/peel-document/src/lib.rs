@@ -329,6 +329,7 @@ mod take_tests {
                         group,
                         number: n,
                         active: active == Some(n),
+                        comp: None,
                     });
                 }
                 Clip {
@@ -430,6 +431,7 @@ mod comp_tests {
                         group,
                         number: n,
                         active: n == 3,
+                        comp: None,
                     });
                 }
                 Clip {

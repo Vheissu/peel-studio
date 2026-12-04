@@ -404,7 +404,9 @@ changes and the two takes crossfade there: the outgoing take plays on
 briefly past the cut while the next fades in. Where the same take plays
 on both sides of an old cut, the pieces join up again. Every take
 stays whole underneath, so a later swipe can widen, narrow or undo any
-choice. After comping, each segment is its own stack in the playlist.
+choice. A comped recording still moves, copies and deletes as one in
+the playlist; slicing it splits it into two comps, one each side of the
+cut.
 In Pattern mode, Record captures accepted hardware, computer-keyboard,
 mouse-piano and scripted notes through the same performance feed. Pitch
 bend, channel/polyphonic aftertouch and MPE slide are saved with each note,

@@ -696,6 +696,7 @@ fn takes_raise_the_schema_so_older_readers_cannot_drop_them() {
                 group,
                 number: i as u32 + 1,
                 active: tagged == 0,
+                comp: None,
             });
             tagged += 1;
         }

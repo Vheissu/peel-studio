@@ -133,17 +133,19 @@ pub fn save_with(project: &Project, path: &Path, opts: &SaveOptions) -> Result<S
         // Older readers discard unknown fields. Raising the minimum schema
         // keeps them from opening or overwriting recorded expression or
         // loop-recording takes.
-        schema: project.schema.max(if has_launch_settings(project) {
-            peel_document::LAUNCH_SCHEMA
-        } else if has_pitch_edits(project) {
-            peel_document::PITCH_SCHEMA
-        } else if has_takes(project) {
-            peel_document::TAKES_SCHEMA
-        } else if project.patterns.iter().any(|p| !p.expression.is_empty()) {
-            peel_document::NOTE_EXPRESSION_SCHEMA
-        } else {
-            peel_document::BASE_SCHEMA_VERSION
-        }),
+        schema: project
+            .schema
+            .max(if has_launch_settings(project) || has_comps(project) {
+                peel_document::LAUNCH_SCHEMA
+            } else if has_pitch_edits(project) {
+                peel_document::PITCH_SCHEMA
+            } else if has_takes(project) {
+                peel_document::TAKES_SCHEMA
+            } else if project.patterns.iter().any(|p| !p.expression.is_empty()) {
+                peel_document::NOTE_EXPRESSION_SCHEMA
+            } else {
+                peel_document::BASE_SCHEMA_VERSION
+            }),
         project_id: project.id,
         revision: project.revision,
         title: project.meta.title.clone(),
@@ -250,6 +252,9 @@ pub fn required_capabilities(project: &Project) -> Vec<String> {
     if has_launch_settings(project) {
         ids.push("launch_settings".to_string());
     }
+    if has_comps(project) {
+        ids.push("comps".to_string());
+    }
     ids.sort();
     ids.dedup();
     ids
@@ -264,6 +269,14 @@ fn has_takes(project: &Project) -> bool {
 
 fn has_launch_settings(project: &Project) -> bool {
     project.arrangements.iter().any(|a| !a.launch.is_empty())
+}
+
+fn has_comps(project: &Project) -> bool {
+    project.arrangements.iter().any(|a| {
+        a.clips
+            .iter()
+            .any(|c| c.content.take().is_some_and(|t| t.comp.is_some()))
+    })
 }
 
 fn has_pitch_edits(project: &Project) -> bool {
