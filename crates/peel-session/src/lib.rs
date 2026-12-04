@@ -131,8 +131,13 @@ pub(crate) fn asset_slices(project: &Project, asset: Option<Id>) -> Vec<SliceSpa
     r
 }
 
-/// Region seconds as frames into a decoded buffer.
-pub(crate) fn slices_for(regions: &[SliceSpan], buf: &SampleBuffer) -> Option<peel_dsp::Slices> {
+/// Region seconds as frames into a decoded buffer. `level` gives a pitched
+/// region's peak (velocity layers order by it); others need none.
+pub(crate) fn slices_for(
+    regions: &[SliceSpan],
+    buf: &SampleBuffer,
+    level: &mut dyn FnMut(usize, usize) -> f32,
+) -> Option<peel_dsp::Slices> {
     if regions.is_empty() {
         return None;
     }
@@ -143,20 +148,44 @@ pub(crate) fn slices_for(regions: &[SliceSpan], buf: &SampleBuffer) -> Option<pe
             .iter()
             .map(|&(a, b, pitch)| {
                 let (start, end) = (at(a), at(b));
-                let level = buf
-                    .channels
-                    .iter()
-                    .flat_map(|c| c.get(start..end).unwrap_or_default())
-                    .fold(0.0f32, |m, v| m.max(v.abs()));
                 peel_dsp::Slice {
                     start,
                     end,
                     pitch,
-                    level,
+                    level: if pitch.is_some() {
+                        level(start, end)
+                    } else {
+                        0.0
+                    },
                 }
             })
             .collect(),
     )
+}
+
+/// The loudest sample of any channel in frames `start..end`.
+pub(crate) fn peak(buf: &SampleBuffer, start: usize, end: usize) -> f32 {
+    buf.channels
+        .iter()
+        .flat_map(|c| c.get(start..end).unwrap_or_default())
+        .fold(0.0f32, |m, v| m.max(v.abs()))
+}
+
+/// Region peaks by (file, start, end), so dragging one region's edge
+/// measures only that region again.
+#[derive(Default)]
+pub(crate) struct LevelCache(HashMap<(Id, usize, usize), f32>);
+
+impl LevelCache {
+    fn get(&mut self, asset: Id, buf: &SampleBuffer, start: usize, end: usize) -> f32 {
+        if self.0.len() > 4096 {
+            self.0.clear();
+        }
+        *self
+            .0
+            .entry((asset, start, end))
+            .or_insert_with(|| peak(buf, start, end))
+    }
 }
 
 /// A short user-facing notice (save result, missing device, errors).
@@ -225,6 +254,7 @@ pub struct Session {
     /// A Sampler added once its regions' pitches were found, for the
     /// editor to select.
     new_instrument: Option<Id>,
+    levels: LevelCache,
     perform: Option<perform::Performance>,
     notice: Option<Notice>,
     compensation_notice: Option<String>,
@@ -336,6 +366,7 @@ impl Session {
             region_job: None,
             instrument_wait: None,
             new_instrument: None,
+            levels: LevelCache::default(),
             perform: None,
             notice: None,
             compensation_notice: None,
@@ -493,9 +524,12 @@ impl Session {
                         let regions = asset_slices(&project, inst.sample);
                         if slot.regions != regions {
                             let s = slot.slot;
-                            let buf = inst.sample.and_then(|a| self.samples.cached(a));
-                            if let Some(buf) = buf {
-                                let slices = slices_for(&regions, &buf);
+                            let asset = inst.sample.unwrap_or_default();
+                            if let Some(buf) = self.samples.cached(asset) {
+                                let levels = &mut self.levels;
+                                let slices = slices_for(&regions, &buf, &mut |a, b| {
+                                    levels.get(asset, &buf, a, b)
+                                });
                                 let _ = self
                                     .engine
                                     .send(EngineCommand::SetSlices { slot: s, slices });
@@ -669,7 +703,12 @@ impl Session {
             }
             Some(id) => {
                 if let Some(buf) = self.samples.cached(id) {
-                    let slices = slices_for(&asset_slices(self.doc.project(), asset), &buf);
+                    let levels = &mut self.levels;
+                    let slices = slices_for(
+                        &asset_slices(self.doc.project(), asset),
+                        &buf,
+                        &mut |a, b| levels.get(id, &buf, a, b),
+                    );
                     let _ = self.engine.send(EngineCommand::SetSample {
                         slot,
                         sample: Some(buf),
@@ -690,7 +729,10 @@ impl Session {
             .filter(|d| d.sample == Some(asset))
             .filter_map(|d| self.devices.get(&d.id).map(|s| s.slot))
             .collect();
-        let slices = slices_for(&asset_slices(p, Some(asset)), &buf);
+        let levels = &mut self.levels;
+        let slices = slices_for(&asset_slices(p, Some(asset)), &buf, &mut |a, b| {
+            levels.get(asset, &buf, a, b)
+        });
         for slot in users {
             let _ = self.engine.send(EngineCommand::SetSample {
                 slot,

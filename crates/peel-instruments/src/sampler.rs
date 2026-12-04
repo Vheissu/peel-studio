@@ -697,16 +697,24 @@ impl Synth for Sampler {
                 // first: the velocity picks one (no allocation here).
                 nearest.and_then(|note| {
                     let layer = |p: f32| (p - note).abs() <= LAYER_SEMITONES;
-                    let below = |s: &Slice| {
+                    // Ties (same level) go by place in the list, so every
+                    // rank exists.
+                    let layers = || {
                         pitched()
-                            .filter(|&(o, p)| layer(p) && (o.level, o.start) < (s.level, s.start))
+                            .enumerate()
+                            .filter(move |&(_, (_, p))| layer(p))
+                            .map(|(i, (s, _))| (i, s))
+                    };
+                    let below = |i: usize, s: &Slice| {
+                        layers()
+                            .filter(|&(j, o)| o.level < s.level || (o.level == s.level && j < i))
                             .count()
                     };
-                    let n = pitched().filter(|&(_, p)| layer(p)).count();
+                    let n = layers().count();
                     let rank = ((velocity.clamp(0.0, 1.0) * n as f32) as usize).min(n - 1);
-                    pitched()
-                        .find(|&(s, p)| layer(p) && below(&s) == rank)
-                        .map(|(s, _)| s)
+                    layers()
+                        .find(|&(i, s)| below(i, &s) == rank)
+                        .map(|(_, s)| s)
                 })
             }
         };

@@ -266,6 +266,12 @@ fn sampler_zone_mode_picks_velocity_layers_quietest_first() {
             "velocity {vel}: {f} Hz, expected {want}"
         );
     }
+    // Two identical layers (a region added twice) still both play.
+    let _ = d.set_slices(Some(vec![layer(1, 0.2), layer(1, 0.2)].into()));
+    for vel in [0.2f32, 1.0] {
+        let f = freq(&mut d, vel);
+        assert!((f / 220.0 - 1.0).abs() < 0.01, "velocity {vel}: {f} Hz");
+    }
 }
 
 #[test]

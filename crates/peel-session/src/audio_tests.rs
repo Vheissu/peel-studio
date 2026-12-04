@@ -2017,8 +2017,12 @@ fn slices_carry_each_regions_peak_for_velocity_layers() {
         .map(|i| if i < 24_000 { 0.0 } else { -0.75 })
         .collect();
     let buf = SampleBuffer::new("two", 48_000.0, vec![left, right]);
-    let slices =
-        crate::slices_for(&[(0.0, 0.5, Some(48.0)), (0.5, 1.0, Some(48.0))], &buf).unwrap();
+    let slices = crate::slices_for(
+        &[(0.0, 0.5, Some(48.0)), (0.5, 1.0, Some(48.0))],
+        &buf,
+        &mut |a, b| crate::peak(&buf, a, b),
+    )
+    .unwrap();
     assert_eq!(slices[0].level, 0.25);
     assert_eq!(slices[1].level, 0.75, "the loudest sample of any channel");
     assert_eq!((slices[1].start, slices[1].end), (24_000, 48_000));

@@ -353,6 +353,7 @@ pub fn render_with(
             let _ = device.set_slices(crate::slices_for(
                 &crate::asset_slices(project, Some(asset)),
                 buf,
+                &mut |a, b| crate::peak(buf, a, b),
             ));
         }
         let slot = i as Slot;
