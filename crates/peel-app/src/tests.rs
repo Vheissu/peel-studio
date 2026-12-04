@@ -5356,6 +5356,51 @@ fn the_audio_editor_silences_a_dragged_selection() {
     }
     assert_eq!(h.session().doc.undo_label(), Some("Paste audio"));
     assert!(length(&h) > before, "longer by the copy");
+    // Cmd+X copies and deletes; the Paste button puts it back over a
+    // selection, and the Copy button copies.
+    h.drag(
+        vec2(plot.x + plot.w * 0.4, y),
+        vec2(plot.x + plot.w * 0.5, y),
+        6,
+    );
+    let before = length(&h);
+    command_key(&mut h, "x", peel_ui::KeyCode::KeyX);
+    assert!(h.session().audio_edit_busy(), "Cut started");
+    let t0 = std::time::Instant::now();
+    while h.session().audio_edit_busy() {
+        assert!(t0.elapsed().as_secs() < 10, "cut never finished");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.frame();
+    }
+    assert_eq!(h.session().doc.undo_label(), Some("Delete audio"));
+    assert!(length(&h) < before, "the cut is gone");
+    let cut_len = h.session().audio_clipboard_seconds().unwrap();
+    assert!(
+        (cut_len - copied).abs() > 1e-3,
+        "the cut is what was copied"
+    );
+    h.drag(
+        vec2(plot.x + plot.w * 0.6, y),
+        vec2(plot.x + plot.w * 0.7, y),
+        6,
+    );
+    h.click(W::new(("sample-clip", 1)));
+    assert!(h.session().audio_edit_busy(), "the Paste button pastes");
+    let t0 = std::time::Instant::now();
+    while h.session().audio_edit_busy() {
+        assert!(t0.elapsed().as_secs() < 10, "paste never finished");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.frame();
+    }
+    assert_eq!(h.session().doc.undo_label(), Some("Paste audio"));
+    h.drag(
+        vec2(plot.x + plot.w * 0.1, y),
+        vec2(plot.x + plot.w * 0.15, y),
+        6,
+    );
+    h.click(W::new(("sample-clip", 0)));
+    let again = h.session().audio_clipboard_seconds().unwrap();
+    assert!((again - cut_len).abs() > 1e-3, "the Copy button copies");
     assert_eq!(
         h.session().project().pattern(pid).map(|p| p.notes.len()),
         notes_before,

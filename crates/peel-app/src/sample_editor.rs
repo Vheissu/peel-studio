@@ -257,24 +257,21 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
         if ws.sample.selection.is_none() {
             ui.scene.rect(copy_r, t.radius_m, t.panel.alpha(0.55));
         }
-        ui.tooltip(
-            &copy,
-            if ws.sample.selection.is_some() {
-                "Copy the selection (Cmd/Ctrl+C; Cmd/Ctrl+X cuts)"
-            } else {
-                "Select the audio to copy first"
-            },
-        );
+        let cmd = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
+        let copy_tip = if ws.sample.selection.is_some() {
+            format!("Copy the selection ({cmd}+C; {cmd}+X cuts)")
+        } else {
+            "Select the audio to copy first".to_string()
+        };
+        ui.tooltip(&copy, &copy_tip);
         let paste = ui.button(W::new(("sample-clip", 1)), paste_r, "Paste");
         if paste_refusal.is_some() {
             ui.scene.rect(paste_r, t.radius_m, t.panel.alpha(0.55));
         }
-        ui.tooltip(
-            &paste,
-            paste_refusal
-                .as_deref()
-                .unwrap_or("Paste over the selection, or in at the cursor (Cmd/Ctrl+V)"),
-        );
+        let paste_tip = paste_refusal.clone().unwrap_or_else(|| {
+            format!("Paste over the selection, or in at the cursor ({cmd}+V)")
+        });
+        ui.tooltip(&paste, &paste_tip);
         let keys = !busy && !ui.any_popup() && !ui.text_focus();
         let copy_key = keys && ui.input.take_command("c", false);
         let cut_key = keys && ui.input.take_command("x", false);

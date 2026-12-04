@@ -118,8 +118,9 @@ pub fn splice_frames(
                 if !join {
                     return;
                 }
-                for j in 0..ramp.min(at).min(out.len() - at) {
-                    let w = (j as f32 + 0.5) / ramp as f32;
+                let k = ramp.min(at).min(out.len() - at);
+                for j in 0..k {
+                    let w = (j as f32 + 0.5) / k as f32;
                     out[at - 1 - j] *= w;
                     out[at + j] *= w;
                 }
@@ -211,7 +212,18 @@ pub fn remap_cut_clip(
         _ if t < b => a,
         _ => t - (b - a) + inserted,
     };
-    let (n0, n1) = (map(w0), map(w1));
+    let (mut n0, mut n1) = (map(w0), map(w1));
+    if edit == AudioEdit::Paste {
+        // The clip keeps the pasted audio when its window reaches into the
+        // replaced stretch from either side, or touches an insert point.
+        const EPS: f64 = 1e-4;
+        if w0 > a + EPS && w0 < b - EPS {
+            n0 = a;
+        }
+        if w1 >= a - EPS && w1 <= b + EPS {
+            n1 = a + inserted;
+        }
+    }
     if n1 - n0 < 1e-4 {
         return None;
     }
@@ -1067,6 +1079,28 @@ mod tests {
             unreachable!()
         };
         assert!(pitch.is_empty());
+    }
+
+    #[test]
+    fn a_paste_reaching_the_clip_end_stays_in_the_clip() {
+        let tempo = tempo_120();
+        // Plays file 0..2 s.
+        let c = clip_at(4, Time::ZERO, 4);
+        let len =
+            |range, ins| remap_cut_clip(&c, &tempo, range, AudioEdit::Paste, ins).map(|x| x.length);
+        // Over the tail, up to or past the window's end.
+        assert_eq!(len((1.0, 2.0), 0.5), Some(Time::beats(3)));
+        assert_eq!(len((1.0, 2.5), 0.5), Some(Time::beats(3)));
+        // Over the whole part, snapped a little short of its end.
+        let whole = len((0.0, 1.99999), 0.5).unwrap();
+        assert!((whole.as_f64() - 1.0).abs() < 1e-3, "{whole:?}");
+        // In at the very end: the clip grows to take it.
+        assert_eq!(len((2.0, 2.0), 0.5), Some(Time::beats(5)));
+        // A stretch before the clip: the clip keeps its audio, now later.
+        let late = clip_at(4, Time::beats(2), 2);
+        let moved = remap_cut_clip(&late, &tempo, (0.25, 0.75), AudioEdit::Paste, 1.0).unwrap();
+        assert_eq!(moved.length, Time::beats(2));
+        assert_eq!(moved.offset, Time::beats(3), "1 s + the 0.5 s it grew");
     }
 
     #[test]

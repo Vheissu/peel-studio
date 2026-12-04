@@ -1098,3 +1098,40 @@ fn a_crop_and_a_delete_on_a_reversed_clip_keep_what_is_heard_in_place() {
     let c = first_clip(&s);
     assert_eq!((c.start, c.length), (Time::beats(2), Time::beats(3)));
 }
+
+#[test]
+fn a_paste_over_the_clips_whole_part_becomes_the_clip() {
+    let dir = Scratch::new();
+    let wav = dir.path("odd.wav");
+    // 44.1 kHz, an odd number of frames: not a whole number of beats.
+    write_ramp(&wav, 44_100, 88_201);
+    let mut s = session();
+    s.set_recordings_dir(Some(dir.path("edits")));
+    let l0 = lane(&s, 0);
+    let id = s.add_audio_clip(l0, Time::beats(2), &wav).unwrap();
+    wait(&mut s, "decode", |s| {
+        let a = match first_clip(s).content {
+            ClipContent::Audio { asset, .. } => asset,
+            _ => unreachable!(),
+        };
+        s.sample(a).is_some()
+    });
+    s.copy_audio(id, (0.5, 0.75)).unwrap();
+    let whole = (0.0, 88_201.0 / 44_100.0);
+    assert_eq!(s.cut_refusal(id, whole, crate::AudioEdit::Paste), None);
+    s.edit_audio(id, Some(whole), crate::AudioEdit::Paste)
+        .unwrap();
+    wait(&mut s, "paste", |s| !s.audio_edit_busy());
+    assert_eq!(s.doc.undo_label(), Some("Paste audio"));
+    let c = first_clip(&s);
+    assert_eq!(c.start, Time::beats(2));
+    // A quarter second at 120 bpm is half a beat; the clip also keeps the
+    // silence it ran on past the file's end (it was placed a whole number
+    // of quarter beats long).
+    let overhang = 17.0 / 4.0 - 2.0 * 88_201.0 / 44_100.0;
+    assert!(
+        (c.length.as_f64() - (0.5 + overhang)).abs() < 1e-3,
+        "{:?}",
+        c.length
+    );
+}

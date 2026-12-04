@@ -2160,10 +2160,12 @@ fn expression_lane(
             ..resp
         };
         ui.tooltip(&hover, &tip);
-        // Right-click or Delete removes the point.
+        // Right-click or Delete removes the point; an open sheet keeps the
+        // keys.
         let delete = resp.secondary_clicked
-            || ui.input.take_named(NamedKey::Delete)
-            || ui.input.take_named(NamedKey::Backspace);
+            || (!ws.sheet_open()
+                && (ui.input.take_named(NamedKey::Delete)
+                    || ui.input.take_named(NamedKey::Backspace)));
         if delete {
             let mut pts = focus_points.clone();
             pts.remove(i);
