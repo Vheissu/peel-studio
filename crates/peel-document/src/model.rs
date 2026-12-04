@@ -18,8 +18,11 @@ pub const FORMAT: &str = "peel-project";
 pub const BASE_SCHEMA_VERSION: u32 = 1;
 /// First schema that stores per-note expression without data loss in older readers.
 pub const NOTE_EXPRESSION_SCHEMA: u32 = 2;
+/// First schema that stores loop-recording takes. Older readers would drop
+/// the take tags on save and leave the stack as loose muted clips.
+pub const TAKES_SCHEMA: u32 = 3;
 /// Newest project schema this reader supports.
-pub const SCHEMA_VERSION: u32 = NOTE_EXPRESSION_SCHEMA;
+pub const SCHEMA_VERSION: u32 = TAKES_SCHEMA;
 
 /// Key used for a step that has not been given a pitch (C5 in Peel's
 /// convention, MIDI 60).
@@ -350,6 +353,88 @@ pub struct Arrangement {
 }
 
 impl Arrangement {
+    /// Takes that do not show: in each take group every clip but the active
+    /// one (or, if none is marked active, but the highest numbered).
+    pub fn hidden_takes(&self) -> std::collections::HashSet<Id> {
+        let mut shown: BTreeMap<Id, (bool, u32, Id)> = BTreeMap::new();
+        for c in &self.clips {
+            let Some(t) = c.content.take() else {
+                continue;
+            };
+            let candidate = (t.active, t.number, c.id);
+            shown
+                .entry(t.group)
+                .and_modify(|best| {
+                    if (candidate.0, candidate.1) > (best.0, best.1) {
+                        *best = candidate;
+                    }
+                })
+                .or_insert(candidate);
+        }
+        self.clips
+            .iter()
+            .filter(|c| {
+                c.content
+                    .take()
+                    .is_some_and(|t| shown.get(&t.group).is_some_and(|b| b.2 != c.id))
+            })
+            .map(|c| c.id)
+            .collect()
+    }
+
+    /// The clips of `clip`'s take group in take order, or just `clip`.
+    pub fn take_stack(&self, clip: Id) -> Vec<&Clip> {
+        let Some(c) = self.clips.iter().find(|c| c.id == clip) else {
+            return Vec::new();
+        };
+        let Some(group) = c.content.take().map(|t| t.group) else {
+            return vec![c];
+        };
+        let mut stack: Vec<&Clip> = self
+            .clips
+            .iter()
+            .filter(|c| c.content.take().is_some_and(|t| t.group == group))
+            .collect();
+        stack.sort_by_key(|c| c.content.take().map_or(0, |t| t.number));
+        stack
+    }
+
+    /// Makes take `number` of `clip`'s group the one that plays. The take
+    /// that played passes on its mute state; the others are muted. Returns
+    /// false if there is no such take.
+    pub fn select_take(&mut self, clip: Id, number: u32) -> bool {
+        let Some(group) = self
+            .clips
+            .iter()
+            .find(|c| c.id == clip)
+            .and_then(|c| c.content.take())
+            .map(|t| t.group)
+        else {
+            return false;
+        };
+        let in_group = |c: &Clip| c.content.take().is_some_and(|t| t.group == group);
+        if !self
+            .clips
+            .iter()
+            .any(|c| in_group(c) && c.content.take().is_some_and(|t| t.number == number))
+        {
+            return false;
+        }
+        let hidden = self.hidden_takes();
+        let user_muted = self
+            .clips
+            .iter()
+            .find(|c| in_group(c) && !hidden.contains(&c.id))
+            .is_some_and(|c| c.muted);
+        for c in self.clips.iter_mut().filter(|c| in_group(c)) {
+            if let ClipContent::Audio { take: Some(t), .. } = &mut c.content {
+                t.active = t.number == number;
+                c.muted = if t.active { user_muted } else { true };
+            }
+        }
+        true
+    }
+
     /// End of the last clip, or zero.
     pub fn end(&self) -> Time {
         self.clips
@@ -424,6 +509,10 @@ pub enum ClipContent {
         /// Tempo the audio was played at; when set, it follows the song.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         source_bpm: Option<f64>,
+        /// One pass of a loop recording, stacked with the others of its
+        /// group (see [`Take`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        take: Option<Take>,
     },
     /// An envelope that drives one parameter while the clip plays.
     Automation {
@@ -521,8 +610,30 @@ impl ClipContent {
             fade_in: Time::ZERO,
             fade_out: Time::ZERO,
             source_bpm: None,
+            take: None,
         }
     }
+
+    /// The take tag of an audio clip from a loop recording.
+    pub fn take(&self) -> Option<&Take> {
+        match self {
+            ClipContent::Audio { take, .. } => take.as_ref(),
+            _ => None,
+        }
+    }
+}
+
+/// A pass of a loop recording. The passes of one recording on one lane share
+/// a `group` and sit on top of each other; the `active` one is the take that
+/// plays and shows, and the rest are muted. Picking another take moves
+/// `active` and the mute with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Take {
+    pub group: Id,
+    /// 1 for the first pass.
+    pub number: u32,
+    #[serde(default)]
+    pub active: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -679,3 +679,32 @@ fn plain_projects_keep_the_legacy_schema_and_omit_expression_capability() {
     );
     assert_eq!(load(&path).unwrap().project, project);
 }
+
+#[test]
+fn takes_raise_the_schema_so_older_readers_cannot_drop_them() {
+    let dir = tempdir().unwrap();
+    let (mut p, path) = project_with_media(dir.path());
+    let group = peel_document::Id::new();
+    let mut tagged = 0;
+    let clips = p
+        .arrangements
+        .iter_mut()
+        .flat_map(|a| std::sync::Arc::make_mut(a).clips.iter_mut());
+    for (i, c) in clips.enumerate() {
+        if let peel_document::ClipContent::Audio { take, .. } = &mut c.content {
+            *take = Some(peel_document::Take {
+                group,
+                number: i as u32 + 1,
+                active: tagged == 0,
+            });
+            tagged += 1;
+        }
+    }
+    assert!(tagged > 0, "the fixture has audio clips");
+    save(&p, &path).unwrap();
+    let manifest = read_manifest(&path).unwrap();
+    assert_eq!(manifest.schema, peel_document::TAKES_SCHEMA);
+    assert!(manifest.required_capabilities.iter().any(|c| c == "takes"));
+    p.schema = manifest.schema;
+    assert_eq!(load(&path).unwrap().project, p);
+}

@@ -246,6 +246,7 @@ mod tests {
             fade_in: Time::new(1, 3),
             fade_out: Time::new(5, 4),
             source_bpm: None,
+            take: None,
         };
         let json = serde_json::to_string(&faded).unwrap();
         assert!(
@@ -285,6 +286,7 @@ mod tests {
                 fade_in,
                 fade_out: Time::ZERO,
                 source_bpm: None,
+                take: None,
             },
         };
         p.assets.push(asset.clone());
@@ -308,3 +310,87 @@ mod tests {
 
 #[cfg(test)]
 mod expression_tests;
+
+#[cfg(test)]
+mod take_tests {
+    use super::*;
+
+    fn stack(active: Option<u32>) -> (Arrangement, Vec<Id>, Id) {
+        let group = Id::new();
+        let (asset, track, lane) = (Id::new(), Id::new(), Id::new());
+        let clips: Vec<Clip> = (1..=3)
+            .map(|n| {
+                let mut content = ClipContent::audio(asset, track);
+                if let ClipContent::Audio { take, .. } = &mut content {
+                    *take = Some(Take {
+                        group,
+                        number: n,
+                        active: active == Some(n),
+                    });
+                }
+                Clip {
+                    id: Id::new(),
+                    track: lane,
+                    start: Time::beats(4),
+                    length: Time::beats(4),
+                    offset: Time::beats(4 * (n as i64 - 1)),
+                    muted: active != Some(n),
+                    content,
+                }
+            })
+            .collect();
+        let ids = clips.iter().map(|c| c.id).collect();
+        let plain = Clip {
+            id: Id::new(),
+            track: lane,
+            start: Time::ZERO,
+            length: Time::beats(1),
+            offset: Time::ZERO,
+            muted: false,
+            content: ClipContent::audio(asset, track),
+        };
+        let plain_id = plain.id;
+        let mut a = Arrangement {
+            id: Id::new(),
+            name: "A".into(),
+            tracks: Vec::new(),
+            clips,
+            markers: Vec::new(),
+            loop_range: None,
+        };
+        a.clips.push(plain);
+        (a, ids, plain_id)
+    }
+
+    #[test]
+    fn only_the_active_take_shows() {
+        let (a, ids, plain) = stack(Some(2));
+        let hidden = a.hidden_takes();
+        assert_eq!(hidden.len(), 2);
+        assert!(!hidden.contains(&ids[1]) && !hidden.contains(&plain));
+        // Without an active mark the newest pass shows, so a stack is never
+        // invisible.
+        let (a, ids, _) = stack(None);
+        let hidden = a.hidden_takes();
+        assert!(!hidden.contains(&ids[2]) && hidden.contains(&ids[0]));
+        assert_eq!(a.take_stack(ids[1]).len(), 3);
+        assert_eq!(a.take_stack(plain).len(), 0);
+    }
+
+    #[test]
+    fn picking_a_take_moves_the_mute_with_it() {
+        let (mut a, ids, plain) = stack(Some(3));
+        assert!(a.select_take(ids[0], 1));
+        let muted: Vec<bool> = a.clips[..3].iter().map(|c| c.muted).collect();
+        assert_eq!(muted, [false, true, true]);
+        assert!(a.hidden_takes().contains(&ids[2]));
+        // A user-muted stack stays muted on the new take.
+        a.clips[0].muted = true;
+        assert!(a.select_take(ids[2], 2));
+        let muted: Vec<bool> = a.clips[..3].iter().map(|c| c.muted).collect();
+        assert_eq!(muted, [true, true, true]);
+        assert_eq!(a.clips[1].content.take().map(|t| t.active), Some(true));
+        assert!(!a.select_take(ids[0], 9), "no such take");
+        assert!(!a.select_take(plain, 1), "not a take");
+    }
+}

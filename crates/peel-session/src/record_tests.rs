@@ -217,6 +217,94 @@ fn punch_offsets_follow_tempo_changes_and_keep_an_existing_offset() {
     assert_eq!(offset, Time::new(5, 2));
 }
 
+fn beats(n: i64) -> Time {
+    Time::beats(n)
+}
+
+#[test]
+fn a_loop_recording_becomes_one_take_per_pass() {
+    // 120 BPM: the loop 4..8 is two seconds.
+    let tempo = TempoMap::constant(120.0);
+    let (passes, chosen) = loop_passes(&tempo, 4.0, 6.3, (4.0, 8.0)).unwrap();
+    // Three full passes; the 0.3 s after the last wrap is a fragment.
+    assert_eq!(
+        passes,
+        [
+            (beats(4), beats(4), beats(0)),
+            (beats(4), beats(4), beats(4)),
+            (beats(4), beats(4), beats(8)),
+        ]
+    );
+    assert_eq!(chosen, 2, "the last complete pass plays");
+    // A trailing part pass that is long enough is kept but does not play.
+    let (passes, chosen) = loop_passes(&tempo, 4.0, 5.0, (4.0, 8.0)).unwrap();
+    assert_eq!(passes.len(), 3);
+    assert_eq!(passes[2], (beats(4), beats(2), beats(8)));
+    assert_eq!(chosen, 1);
+}
+
+#[test]
+fn loop_takes_trim_a_pre_roll_and_drop_a_late_fragment() {
+    let tempo = TempoMap::constant(120.0);
+    // Started at beat 2: the first take begins at the loop start with the
+    // pre-roll skipped, and the next pass starts 3 s into the file.
+    let (passes, chosen) = loop_passes(&tempo, 2.0, 5.0, (4.0, 8.0)).unwrap();
+    assert_eq!(
+        passes,
+        [
+            (beats(4), beats(4), beats(2)),
+            (beats(4), beats(4), beats(6))
+        ]
+    );
+    assert_eq!(chosen, 1);
+    // Started half a beat before the wrap: that sliver is not a take.
+    let (passes, _) = loop_passes(&tempo, 7.5, 4.25, (4.0, 8.0)).unwrap();
+    assert_eq!(passes.len(), 2);
+    assert_eq!(passes[0].2, Time::new(1, 2));
+    // Without a wrap, or with one pass left, it is an ordinary take.
+    assert_eq!(loop_passes(&tempo, 4.0, 1.9, (4.0, 8.0)), None);
+    assert_eq!(loop_passes(&tempo, 4.0, 2.2, (4.0, 8.0)), None);
+    // No complete pass: the longest plays.
+    let (passes, chosen) = loop_passes(&tempo, 6.0, 1.9, (4.0, 8.0)).unwrap();
+    assert_eq!(passes.len(), 2);
+    assert_eq!(chosen, 0);
+}
+
+#[test]
+fn loop_take_offsets_follow_a_tempo_change_before_the_loop() {
+    use peel_document::TempoSegment;
+    // 60 BPM to beat 4, then 120. From beat 2 the first wrap at beat 8 is
+    // 2 s + 2 s into the file.
+    let tempo = TempoMap::from_segments(&[
+        TempoSegment {
+            start: Time::ZERO,
+            bpm: 60.0,
+            ramp_to: None,
+        },
+        TempoSegment {
+            start: beats(4),
+            bpm: 120.0,
+            ramp_to: None,
+        },
+    ]);
+    let (passes, _) = loop_passes(&tempo, 2.0, 6.0, (4.0, 8.0)).unwrap();
+    assert_eq!(passes.len(), 2);
+    let source = |(start, length, offset): (Time, Time, Time)| {
+        let clip = peel_document::Clip {
+            id: Id::new(),
+            track: Id::new(),
+            start,
+            length,
+            offset,
+            muted: false,
+            content: ClipContent::Pattern { pattern: Id::new() },
+        };
+        crate::compile::clip_source_start_seconds(&tempo, &clip)
+    };
+    assert!((source(passes[0]) - 2.0).abs() < 1e-9, "pre-roll is 2 s");
+    assert!((source(passes[1]) - 4.0).abs() < 1e-9, "second pass at 4 s");
+}
+
 // ---------------------------------------------------------------------
 // The whole path
 // ---------------------------------------------------------------------
@@ -911,4 +999,67 @@ fn punch_without_a_loop_range_keeps_the_take_whole() {
     s.stop_recording();
     let clip = recorded_clips(&s).remove(0);
     assert!((clip.length.as_f64() - 2.0).abs() <= 1.0 / TIME_GRID as f64);
+}
+
+#[test]
+fn a_loop_recording_stacks_its_passes_on_the_lane() {
+    let dir = Scratch::new();
+    let (mut s, mut input, lane) = rig(&dir);
+    s.arm_lane(lane, true);
+    // Half a second per pass at 120 BPM.
+    s.doc.edit("Loop", |p| {
+        p.arrangement_mut().loop_range = Some((beats(8), beats(9)))
+    });
+    assert!(s.looping());
+    assert_eq!(s.loop_take_range(), Some((8.0, 9.0)));
+    s.seek(8.0);
+    s.start_recording().expect("start");
+    assert!(
+        s.plan.as_ref().unwrap().loop_range.is_some(),
+        "the plan loops"
+    );
+    wait(&mut s, "the transport", transport_running);
+    feed(&mut input, &ramp(96_000));
+    assert!(
+        s.position() < 9.0,
+        "the transport wrapped: {}",
+        s.position()
+    );
+    s.stop_recording();
+    let clips = recorded_clips(&s);
+    assert!(clips.len() >= 3, "{} takes", clips.len());
+    let group = clips[0].content.take().unwrap().group;
+    let mut playing = 0;
+    for (i, c) in clips.iter().enumerate() {
+        let take = c.content.take().expect("tagged");
+        assert_eq!((take.group, take.number), (group, i as u32 + 1));
+        assert_eq!(c.track, lane);
+        assert_eq!(c.muted, !take.active, "only the chosen take sounds");
+        playing += usize::from(take.active);
+        assert!(c.start >= beats(8) && c.end() <= beats(9));
+    }
+    assert_eq!(playing, 1);
+    assert_eq!(s.doc.undo_label(), Some("Record audio"));
+    // Afterwards the song loops as before.
+    assert!(s.plan.as_ref().unwrap().loop_range.is_some());
+}
+
+#[test]
+fn punch_wins_over_loop_takes() {
+    let dir = Scratch::new();
+    let (mut s, _, _) = rig(&dir);
+    s.doc.edit("Loop", |p| {
+        p.arrangement_mut().loop_range = Some((beats(8), beats(9)))
+    });
+    assert_eq!(s.loop_take_range(), Some((8.0, 9.0)));
+    s.set_punch(true);
+    assert_eq!(s.loop_take_range(), None);
+    assert_eq!(s.punch_range(), Some((8.0, 9.0)));
+    s.set_punch(false);
+    s.set_looping(false);
+    assert_eq!(
+        s.loop_take_range(),
+        None,
+        "Loop off records straight through"
+    );
 }

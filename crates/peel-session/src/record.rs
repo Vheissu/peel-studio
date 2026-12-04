@@ -40,11 +40,20 @@
 //! # Limits
 //!
 //! * Audio recording is a Song-mode feature.
-//! * A take is one linear recording. While it runs the transport ignores the
+//! * Without a loop range (or with Loop or Punch on and off as described
+//!   below) a take is one linear recording: the transport ignores the
 //!   arrangement's loop range and the end of the song (the plan is compiled
 //!   without them and restored when the take ends), so recording past the
-//!   last clip extends the song instead of wrapping. Loop takes with take
-//!   lanes are not implemented.
+//!   last clip extends the song instead of wrapping.
+//! * With Loop on and a loop range, the transport wraps and each pass
+//!   becomes a take stacked on the lane ([`peel_document::Take`]). The file
+//!   stays one recording; the takes are windows into it. The last complete
+//!   pass plays and the others are muted; passes shorter than a quarter of
+//!   the loop are dropped.
+//! * With Punch on, the loop range is the punch range instead: the take
+//!   records straight through and its clip keeps only that range.
+//! * Takes are whole-pass windows; comping ranges from several takes is not
+//!   implemented.
 //! * The input and output run on their own clocks; with two different devices
 //!   a long take can drift against the playback by a few milliseconds a
 //!   minute. Use one interface for both when that matters.
@@ -58,7 +67,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use peel_document::{AudioAsset, Id, Time};
+use peel_document::{AudioAsset, Id, Take, Time};
 use peel_engine::{
     InputChannels, InputDeviceInfo, InputInfo, InputInjector, InputRequest, InputShared,
     LatencyReport, list_input_devices, take_start_beat,
@@ -263,6 +272,9 @@ struct Active {
     lanes: Vec<Id>,
     /// The punch range in force when the take began.
     punch: Option<(f64, f64)>,
+    /// The loop range when this is a loop recording: each pass becomes a
+    /// take stacked on the lane.
+    loop_takes: Option<(f64, f64)>,
 }
 
 impl Active {
@@ -354,6 +366,88 @@ fn punch_window(
     let new_offset = Time::from_f64(seconds * tempo.bpm_at(new_start.as_f64()) / 60.0, TIME_GRID);
     let ticks = ((new_e - new_start.as_f64()) * TIME_GRID as f64).round() as i64;
     (ticks > 0).then(|| (new_start, Time::new(ticks, TIME_GRID), new_offset))
+}
+
+/// Where a clip sits and which part of its file it plays: `(start, length,
+/// offset)`.
+type Window = (Time, Time, Time);
+
+/// A pass shorter than this share of the loop is a fragment (usually the
+/// start of a pass that Stop cut off) and is not kept as a take.
+const MIN_PASS: f64 = 0.25;
+
+/// Splits a loop recording into one `(start, length, offset)` per pass over
+/// `[from, to)` and picks the take that plays: the last complete pass, or
+/// the longest if none is complete. `start_beat` is where the file's first
+/// frame belongs on the unwrapped timeline; the transport wraps at `to`
+/// back to `from`. `None` if the recording never wrapped or leaves fewer
+/// than two passes, so it is placed as one ordinary take.
+fn loop_passes(
+    tempo: &TempoMap,
+    start_beat: f64,
+    seconds: f64,
+    (from, to): (f64, f64),
+) -> Option<(Vec<Window>, usize)> {
+    if seconds.is_nan()
+        || seconds <= 0.0
+        || !start_beat.is_finite()
+        || start_beat >= to
+        || to <= from
+    {
+        return None;
+    }
+    let loop_s = tempo.beat_to_seconds(to) - tempo.beat_to_seconds(from);
+    let first_wrap = tempo.beat_to_seconds(to) - tempo.beat_to_seconds(start_beat);
+    if loop_s.is_nan() || loop_s <= 0.0 || seconds <= first_wrap {
+        return None;
+    }
+    let grid = TIME_GRID as f64;
+    let bpm = tempo.bpm_at(from);
+    // (placement, audible seconds, full)
+    let mut passes: Vec<((Time, Time, Time), f64, bool)> = Vec::new();
+    // The first pass: from the take start (or the loop start, trimming any
+    // pre-roll) to the first wrap.
+    if let Some(first) = placement_for_take(tempo, start_beat, first_wrap)
+        .and_then(|p| punch_window(tempo, p, (from, to)))
+    {
+        let audible = tempo.beat_to_seconds(to) - tempo.beat_to_seconds(first.0.as_f64());
+        passes.push((first, audible, audible >= loop_s - 1e-6));
+    }
+    let mut at = first_wrap;
+    // Each later pass starts at the loop start, `at` seconds into the file.
+    while at < seconds && passes.len() < 10_000 {
+        let audible = (seconds - at).min(loop_s);
+        let full = audible >= loop_s - 1e-6;
+        let length = if full {
+            Time::from_f64(to - from, TIME_GRID)
+        } else {
+            let end = tempo.seconds_to_beat(tempo.beat_to_seconds(from) + audible);
+            Time::new(
+                (((end - from) * grid - 1e-6).ceil() as i64).max(1),
+                TIME_GRID,
+            )
+        };
+        let offset = Time::from_f64(at * bpm / 60.0, TIME_GRID);
+        passes.push((
+            (Time::from_f64(from, TIME_GRID), length, offset),
+            audible,
+            full,
+        ));
+        at += loop_s;
+    }
+    let longest = passes.iter().map(|p| p.1).fold(0.0f64, f64::max);
+    passes.retain(|p| p.1 >= loop_s * MIN_PASS || p.1 >= longest);
+    if passes.len() < 2 {
+        return None;
+    }
+    let chosen = passes.iter().rposition(|p| p.2).unwrap_or_else(|| {
+        let (i, _) = passes
+            .iter()
+            .enumerate()
+            .fold((0, 0.0), |b, (i, p)| if p.1 > b.1 { (i, p.1) } else { b });
+        i
+    });
+    Some((passes.into_iter().map(|p| p.0).collect(), chosen))
 }
 
 /// BLAKE3 of a file, read in pieces.
@@ -766,6 +860,7 @@ impl Session {
         };
         let lanes = self.armed_lanes();
         let punch = self.punch_range();
+        let loop_takes = self.loop_take_range();
         if self.rec.punch && punch.is_none() {
             self.notify(
                 "Punch needs a loop range, so this take is kept whole",
@@ -781,6 +876,7 @@ impl Session {
             path,
             lanes,
             punch,
+            loop_takes,
         });
         // Compile the plan without the loop and the end before playing.
         self.synced = None;
@@ -856,7 +952,33 @@ impl Session {
     /// The plan must run straight through (no loop, no end): a take is in
     /// progress in Song mode.
     pub(crate) fn recording_free_runs(&self) -> bool {
-        self.rec.active.is_some() && self.mode == PlayMode::Song
+        self.rec
+            .active
+            .as_ref()
+            .is_some_and(|a| a.loop_takes.is_none())
+            && self.mode == PlayMode::Song
+    }
+
+    /// A loop recording runs: the transport wraps at the loop range and
+    /// never stops at the end of the arrangement.
+    pub(crate) fn recording_loops(&self) -> bool {
+        self.rec
+            .active
+            .as_ref()
+            .is_some_and(|a| a.loop_takes.is_some())
+            && self.mode == PlayMode::Song
+    }
+
+    /// The range a recording started now would stack takes over: Loop is
+    /// on, the arrangement has a loop range, and Punch is off (Punch uses
+    /// the range as its punch points instead).
+    pub fn loop_take_range(&self) -> Option<(f64, f64)> {
+        if self.rec.punch || !self.looping || self.mode != PlayMode::Song {
+            return None;
+        }
+        let (a, b) = self.doc.project().arrangement().loop_range?;
+        let (a, b) = (a.as_f64().max(0.0), b.as_f64());
+        (b > a).then_some((a, b))
     }
 
     /// Ends the take, if one runs. With `place`, adds the clips and queues
@@ -935,6 +1057,50 @@ impl Session {
             Some(start) => take_start_beat(&tempo, &start, f64::from(self.rec.offset_ms) / 1000.0),
             None => self.play_start,
         };
+        let passes = active
+            .loop_takes
+            .and_then(|range| loop_passes(&tempo, start_beat, wav.seconds(), range));
+        if let Some((passes, chosen)) = passes {
+            let name = self.next_recording_name();
+            let (asset, import_warning) = self.recorded_asset(&wav, name);
+            let asset_id = asset.id;
+            let mut placements = Vec::new();
+            for &lane in &lanes {
+                let group = Id::new();
+                for (i, &(start, length, offset)) in passes.iter().enumerate() {
+                    placements.push(Placement {
+                        lane,
+                        start,
+                        length,
+                        offset,
+                        take: Some(Take {
+                            group,
+                            number: i as u32 + 1,
+                            active: i == chosen,
+                        }),
+                    });
+                }
+            }
+            let ids = self.place_audio_clips("Record audio", Some(asset), asset_id, &placements);
+            self.sync();
+            let mut text = format!(
+                "Recorded {} takes onto {} lane{}; take {} plays",
+                passes.len(),
+                lanes.len(),
+                if lanes.len() == 1 { "" } else { "s" },
+                chosen + 1
+            );
+            let error = problem.is_some() || import_warning.is_some();
+            if let Some(why) = problem {
+                text.push_str(&format!(", but it stopped early: {why}"));
+            }
+            if let Some(warning) = import_warning {
+                text.push_str(&format!(". {warning}"));
+            }
+            self.notify(text, error);
+            self.rec.finished = ids;
+            return;
+        }
         let placed = placement_for_take(&tempo, start_beat, wav.seconds());
         let placed = match (placed, active.punch) {
             (Some(p), Some(range)) => match punch_window(&tempo, p, range) {
@@ -963,16 +1129,7 @@ impl Session {
             return;
         };
 
-        let name = format!(
-            "Recording {}.wav",
-            1 + self
-                .doc
-                .project()
-                .assets
-                .iter()
-                .filter(|a| a.name.starts_with("Recording "))
-                .count()
-        );
+        let name = self.next_recording_name();
         let (asset, import_warning) = self.recorded_asset(&wav, name);
         let asset_id = asset.id;
         let placements: Vec<Placement> = lanes
@@ -982,6 +1139,7 @@ impl Session {
                 start,
                 length,
                 offset,
+                take: None,
             })
             .collect();
         let ids = self.place_audio_clips("Record audio", Some(asset), asset_id, &placements);
@@ -1013,6 +1171,19 @@ impl Session {
         }
         self.notify(text, error);
         self.rec.finished = ids;
+    }
+
+    fn next_recording_name(&self) -> String {
+        format!(
+            "Recording {}.wav",
+            1 + self
+                .doc
+                .project()
+                .assets
+                .iter()
+                .filter(|a| a.name.starts_with("Recording "))
+                .count()
+        )
     }
 
     /// The asset for a finished take. A saved project gets a managed copy in

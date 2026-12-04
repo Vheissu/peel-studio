@@ -629,6 +629,11 @@ impl Session {
             plan.loop_range = None;
             plan.length_beats = f64::INFINITY;
         }
+        if self.recording_loops() {
+            // A loop recording wraps at the loop range however long the
+            // arrangement under it is.
+            plan.length_beats = f64::INFINITY;
+        }
         if self.recording_free_runs() {
             // A take is one straight recording: the transport must not wrap
             // at the loop or stop at the end of the arrangement under it.

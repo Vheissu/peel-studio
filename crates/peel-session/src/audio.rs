@@ -161,6 +161,8 @@ pub(crate) struct Placement {
     /// Where in the file the clip's first audible frame lies, in quarter
     /// notes (see [`Clip::offset`](peel_document::Clip)).
     pub offset: Time,
+    /// A loop-recording pass; an inactive one is placed muted.
+    pub take: Option<peel_document::Take>,
 }
 
 impl Session {
@@ -204,8 +206,14 @@ impl Session {
                     start: pl.start,
                     length: pl.length,
                     offset: pl.offset,
-                    muted: false,
-                    content: ClipContent::audio(asset, track),
+                    muted: pl.take.is_some_and(|t| !t.active),
+                    content: {
+                        let mut content = ClipContent::audio(asset, track);
+                        if let ClipContent::Audio { take, .. } = &mut content {
+                            *take = pl.take;
+                        }
+                        content
+                    },
                 });
                 placed.push(*id);
             }
@@ -266,6 +274,7 @@ impl Session {
                 start,
                 length,
                 offset: Time::ZERO,
+                take: None,
             }],
         );
         // Start decoding now instead of at the next frame.

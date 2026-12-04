@@ -81,6 +81,7 @@ enum ClipAction {
     Reverse,
     Render,
     Chop,
+    Take(u32),
 }
 
 struct View {
@@ -236,7 +237,9 @@ pub fn draw(ui: &mut Ui, r: Rect, s: &mut Session, ws: &mut Workspace) {
         tempo_lane(ui, head, tr, &v, s);
     }
     track_heads(ui, heads, &v, &arr.tracks, s);
-    clips(ui, &v, &arr.tracks, &arr.clips, s, ws);
+    // A take stack shows and hits as its active take.
+    let shown = shown_clips(&arr);
+    clips(ui, &v, &arr.tracks, &shown, s, ws);
     take_preview(ui, &v, &arr.tracks, s);
 
     // Patterns and samples dragged from the browser, and files from the OS.
@@ -1023,8 +1026,51 @@ fn selected_clips(s: &Session, ws: &Workspace) -> Vec<Clip> {
         .collect()
 }
 
+/// Clips that show: every clip except the hidden takes of a stack.
+fn shown_clips(arr: &peel_document::Arrangement) -> Vec<Clip> {
+    let hidden = arr.hidden_takes();
+    arr.clips
+        .iter()
+        .filter(|c| !hidden.contains(&c.id))
+        .cloned()
+        .collect()
+}
+
+/// The selection with the hidden takes of each selected stack, for edits
+/// that act on a stack as one clip (move, delete, copy, duplicate).
+fn selected_stacks(s: &Session, ws: &Workspace) -> Vec<Clip> {
+    let arr = s.project().arrangement();
+    let groups: HashSet<Id> = arr
+        .clips
+        .iter()
+        .filter(|c| ws.playlist.selection.contains(&c.id))
+        .filter_map(|c| c.content.take().map(|t| t.group))
+        .collect();
+    arr.clips
+        .iter()
+        .filter(|c| {
+            ws.playlist.selection.contains(&c.id)
+                || c.content.take().is_some_and(|t| groups.contains(&t.group))
+        })
+        .cloned()
+        .collect()
+}
+
+/// Gives copied takes new group ids, so a copy is a stack of its own.
+fn fresh_take_groups(clips: &mut [Clip]) {
+    let mut map: HashMap<Id, Id> = HashMap::new();
+    for c in clips {
+        if let ClipContent::Audio { take: Some(t), .. } = &mut c.content {
+            // Not `or_default`: a default Id is nil, and each stack needs a
+            // fresh one.
+            let fresh = Id::new();
+            t.group = *map.entry(t.group).or_insert(fresh);
+        }
+    }
+}
+
 fn delete_selection(s: &mut Session, ws: &mut Workspace, label: &str) {
-    let selected: HashSet<Id> = selected_clips(s, ws).iter().map(|c| c.id).collect();
+    let selected: HashSet<Id> = selected_stacks(s, ws).iter().map(|c| c.id).collect();
     if selected.is_empty() {
         return;
     }
@@ -1050,7 +1096,7 @@ fn copy_selection(s: &Session, ws: &mut Workspace) {
         .enumerate()
         .map(|(i, t)| (t.id, i))
         .collect();
-    let copied: Vec<_> = selected_clips(s, ws)
+    let copied: Vec<_> = selected_stacks(s, ws)
         .into_iter()
         .filter_map(|c| lanes.get(&c.track).copied().map(|lane| (c, lane)))
         .collect();
@@ -1084,7 +1130,7 @@ fn paste_clips(s: &mut Session, ws: &mut Workspace, at: Time, lane: usize) {
     // Near the bottom, shift the entire group up rather than collapsing its lanes.
     let lane = lane.min(tracks.len() - height);
     let at = at.max(Time::ZERO).floor_to(ws.playlist.snap);
-    let copies: Vec<Clip> = copied
+    let mut copies: Vec<Clip> = copied
         .iter()
         .map(|(c, source_lane)| Clip {
             id: Id::new(),
@@ -1093,7 +1139,8 @@ fn paste_clips(s: &mut Session, ws: &mut Workspace, at: Time, lane: usize) {
             ..c.clone()
         })
         .collect();
-    ws.playlist.selection = copies.iter().map(|c| c.id).collect();
+    fresh_take_groups(&mut copies);
+    ws.playlist.selection = shown_ids(&copies);
     if let Some(c) = copies
         .iter()
         .find(|c| matches!(c.content, ClipContent::Audio { .. }))
@@ -1104,15 +1151,33 @@ fn paste_clips(s: &mut Session, ws: &mut Workspace, at: Time, lane: usize) {
         .edit("Paste clips", |p| p.arrangement_mut().clips.extend(copies));
 }
 
+/// The ids among `clips` that show (the active take of each stack).
+fn shown_ids(clips: &[Clip]) -> HashSet<Id> {
+    let arr = peel_document::Arrangement {
+        id: Id::NIL,
+        name: String::new(),
+        tracks: Vec::new(),
+        clips: clips.to_vec(),
+        markers: Vec::new(),
+        loop_range: None,
+    };
+    let hidden = arr.hidden_takes();
+    clips
+        .iter()
+        .map(|c| c.id)
+        .filter(|id| !hidden.contains(id))
+        .collect()
+}
+
 fn duplicate_selection(s: &mut Session, ws: &mut Workspace) {
-    let selected = selected_clips(s, ws);
+    let selected = selected_stacks(s, ws);
     let Some(start) = selected.iter().map(|c| c.start).min() else {
         return;
     };
     let end = selected.iter().map(Clip::end).max().unwrap_or(start);
     let span = end - start;
     // Translate the whole selection equally, preserving gaps, overlaps and lanes.
-    let copies: Vec<Clip> = selected
+    let mut copies: Vec<Clip> = selected
         .iter()
         .map(|c| Clip {
             id: Id::new(),
@@ -1120,12 +1185,13 @@ fn duplicate_selection(s: &mut Session, ws: &mut Workspace) {
             ..c.clone()
         })
         .collect();
+    fresh_take_groups(&mut copies);
     if let Some(Focus::Clip(id)) = ws.focus
         && let Some(i) = selected.iter().position(|c| c.id == id)
     {
         ws.focus = Some(Focus::Clip(copies[i].id));
     }
-    ws.playlist.selection = copies.iter().map(|c| c.id).collect();
+    ws.playlist.selection = shown_ids(&copies);
     s.doc.edit("Duplicate clips", |p| {
         p.arrangement_mut().clips.extend(copies)
     });
@@ -1318,28 +1384,22 @@ fn clips(
                     ws.focus = Some(Focus::Clip(c.id));
                 }
                 st.start_lane = lane;
-                let selected: Vec<Clip> = s
-                    .project()
-                    .arrangement()
-                    .clips
-                    .iter()
-                    .filter(|x| ws.playlist.selection.contains(&x.id))
-                    .cloned()
-                    .collect();
+                let selected = selected_stacks(s, ws);
                 // Alt-drag duplicates the selection and moves the copies.
                 if ui.input.modifiers.alt && !edge && !resp.double_clicked {
-                    let copies: Vec<Clip> = selected
+                    let mut copies: Vec<Clip> = selected
                         .iter()
                         .map(|x| Clip {
                             id: Id::new(),
                             ..x.clone()
                         })
                         .collect();
+                    fresh_take_groups(&mut copies);
                     let added = copies.clone();
                     s.doc.edit_gesture(st.gesture, "Duplicate clips", |p| {
                         p.arrangement_mut().clips.extend(added)
                     });
-                    ws.playlist.selection = copies.iter().map(|x| x.id).collect();
+                    ws.playlist.selection = shown_ids(&copies);
                     let anchor = copies
                         .iter()
                         .zip(&selected)
@@ -1478,6 +1538,25 @@ fn clips(
                 )),
                 ClipContent::Automation { .. } => {}
             }
+            // Pick which take of a loop recording plays.
+            let stack: Vec<peel_document::Take> = s
+                .project()
+                .arrangement()
+                .take_stack(c.id)
+                .iter()
+                .filter_map(|x| x.content.take().copied())
+                .collect();
+            if stack.len() > 1 {
+                entries.push((MenuItem::Separator, ClipAction::None));
+                let shown = c.content.take().map(|t| t.number);
+                for t in &stack {
+                    entries.push((
+                        MenuItem::new(format!("Take {}", t.number))
+                            .checked(Some(t.number) == shown),
+                        ClipAction::Take(t.number),
+                    ));
+                }
+            }
         }
         entries.extend([
             (
@@ -1529,7 +1608,8 @@ fn clips(
                 ClipContent::Audio { reversed, .. } => entries.extend([
                     (MenuItem::Separator, ClipAction::None),
                     (
-                        MenuItem::new("Chop at hits").enabled(!reversed),
+                        MenuItem::new("Chop at hits")
+                            .enabled(!reversed && c.content.take().is_none()),
                         ClipAction::Chop,
                     ),
                 ]),
@@ -1539,6 +1619,23 @@ fn clips(
         let items: Vec<MenuItem> = entries.iter().map(|(item, _)| item.clone()).collect();
         if let Some(choice) = ui.menu(menu_id, at, &items) {
             match entries[choice].1 {
+                ClipAction::Take(n) => {
+                    s.doc.edit(format!("Pick take {n}"), |p| {
+                        p.arrangement_mut().select_take(c.id, n);
+                    });
+                    // The selection follows to the take that now shows.
+                    let now = s
+                        .project()
+                        .arrangement()
+                        .take_stack(c.id)
+                        .iter()
+                        .find(|x| x.content.take().is_some_and(|t| t.number == n))
+                        .map(|x| x.id);
+                    if let Some(id) = now {
+                        ws.playlist.selection = [id].into_iter().collect();
+                        ws.focus = Some(Focus::Clip(id));
+                    }
+                }
                 ClipAction::Open => {
                     if let ClipContent::Pattern { pattern } = c.content {
                         s.select_pattern(pattern);
@@ -1642,13 +1739,7 @@ fn clips(
         match ui.menu(canvas_menu, pos, &items) {
             Some(0) => paste_clips(s, ws, at, lane),
             Some(2) => {
-                ws.playlist.selection = s
-                    .project()
-                    .arrangement()
-                    .clips
-                    .iter()
-                    .map(|c| c.id)
-                    .collect();
+                ws.playlist.selection = shown_ids(&s.project().arrangement().clips);
             }
             _ => {}
         }
@@ -1866,10 +1957,7 @@ fn clips(
                             .rect_stroke(mr, 2.0, t.focus.alpha(0.12), 1.0, t.focus.alpha(0.8));
                         ui.scene.pop_clip();
                     });
-                    let inside: Vec<Id> = s
-                        .project()
-                        .arrangement()
-                        .clips
+                    let inside: Vec<Id> = shown_clips(s.project().arrangement())
                         .iter()
                         .filter(|c| {
                             lane_of
@@ -1944,13 +2032,7 @@ fn clips(
         let delete = ui.input.take_named(peel_ui::NamedKey::Delete)
             || ui.input.take_named(peel_ui::NamedKey::Backspace);
         if all {
-            ws.playlist.selection = s
-                .project()
-                .arrangement()
-                .clips
-                .iter()
-                .map(|c| c.id)
-                .collect();
+            ws.playlist.selection = shown_ids(&s.project().arrangement().clips);
         }
         if copy || cut {
             copy_selection(s, ws);
@@ -1985,7 +2067,7 @@ fn clips(
     }
 
     // Draw clips.
-    let fresh = s.project().arrangement().clips.clone();
+    let fresh = shown_clips(s.project().arrangement());
     ui.scene.push_clip(lanes);
     for c in &fresh {
         let Some(&lane) = lane_of.get(&c.track) else {
@@ -2305,6 +2387,11 @@ fn draw_audio_clip(
             format!("{name}  (reversed)")
         } else {
             name
+        };
+        let stack = s.project().arrangement().take_stack(c.id).len();
+        let label = match c.content.take() {
+            Some(t) if stack > 1 => format!("Take {}/{stack}  {label}", t.number),
+            _ => label,
         };
         ui.with_clip(header, |ui| {
             ui.text(
@@ -2726,10 +2813,57 @@ pub fn create_automation(
 }
 
 /// Splits a clip at `at` into two clips that play exactly what it did.
+/// Splits `c` at `at`. A take stack splits as one: every take is cut at
+/// the same point and the right-hand pieces form a stack of their own.
+/// Returns the id of `c`'s right-hand piece.
 pub fn slice_clip(s: &mut Session, c: &Clip, at: Time) -> Option<Id> {
     if at <= c.start || at >= c.end() {
         return None;
     }
+    let stack: Vec<Clip> = match s.project().arrangement().take_stack(c.id) {
+        v if v.len() > 1 => v.into_iter().cloned().collect(),
+        _ => vec![c.clone()],
+    };
+    let right_group = Id::new();
+    let mut lefts = Vec::new();
+    let mut rights = Vec::new();
+    let mut right_id = None;
+    for x in &stack {
+        let regroup = |mut piece: Clip| {
+            if let ClipContent::Audio { take: Some(t), .. } = &mut piece.content {
+                t.group = right_group;
+            }
+            piece
+        };
+        if x.end() <= at {
+            continue;
+        }
+        if x.start >= at {
+            lefts.push(regroup(x.clone()));
+            continue;
+        }
+        let (left, right) = split_clip(x, at);
+        if x.id == c.id {
+            right_id = Some(right.id);
+        }
+        lefts.push(left);
+        rights.push(regroup(right));
+    }
+    s.doc.edit("Slice clip", |p| {
+        let arr = p.arrangement_mut();
+        for piece in lefts {
+            if let Some(x) = arr.clips.iter_mut().find(|x| x.id == piece.id) {
+                *x = piece;
+            }
+        }
+        arr.clips.extend(rights);
+    });
+    right_id
+}
+
+/// `c` cut at `at` (inside it) into a left piece that keeps its id and a
+/// new right piece; fades stay at the outer edges.
+fn split_clip(c: &Clip, at: Time) -> (Clip, Clip) {
     let cut = at - c.start;
     let mut left = c.clone();
     left.length = cut;
@@ -2758,15 +2892,7 @@ pub fn slice_clip(s: &mut Session, c: &Clip, at: Time) -> Option<Id> {
         *fade_in = (*fade_in).min(right.length);
         *fade_out = (*fade_out).min(right.length);
     }
-    let right_id = right.id;
-    s.doc.edit("Slice clip", |p| {
-        let arr = p.arrangement_mut();
-        if let Some(x) = arr.clips.iter_mut().find(|x| x.id == left.id) {
-            *x = left;
-        }
-        arr.clips.push(right);
-    });
-    Some(right_id)
+    (left, right)
 }
 
 fn arrangement_menu(ui: &mut Ui, anchor: Rect, s: &mut Session) {
@@ -3225,4 +3351,134 @@ pub fn chop_at_hits(s: &mut Session, c: &Clip) -> Option<usize> {
         arr.clips.extend(pieces);
     });
     Some(n)
+}
+
+#[cfg(test)]
+mod take_tests {
+    use super::*;
+    use peel_document::Take;
+
+    /// A session with three takes of one recording on the first lane
+    /// (beats 4..8, take 2 playing) and the stack's shown take selected.
+    fn stacked() -> (Session, Workspace, Vec<Id>) {
+        let mut s = Session::new_silent(peel_session::template::beat_and_melody());
+        let ws = Workspace::new(s.project());
+        let lane = s.project().arrangement().tracks[0].id;
+        let group = Id::new();
+        let (asset, track) = (Id::new(), s.project().mixer.master().id);
+        let clips: Vec<Clip> = (1..=3u32)
+            .map(|n| {
+                let mut content = ClipContent::audio(asset, track);
+                if let ClipContent::Audio { take, .. } = &mut content {
+                    *take = Some(Take {
+                        group,
+                        number: n,
+                        active: n == 2,
+                    });
+                }
+                Clip {
+                    id: Id::new(),
+                    track: lane,
+                    start: Time::beats(4),
+                    length: Time::beats(4),
+                    offset: Time::beats(4 * (n as i64 - 1)),
+                    muted: n != 2,
+                    content,
+                }
+            })
+            .collect();
+        let ids = clips.iter().map(|c| c.id).collect();
+        s.doc
+            .edit("Takes", |p| p.arrangement_mut().clips.extend(clips));
+        (s, ws, ids)
+    }
+
+    fn stacks(s: &Session) -> HashSet<Id> {
+        s.project()
+            .arrangement()
+            .clips
+            .iter()
+            .filter_map(|c| c.content.take().map(|t| t.group))
+            .collect()
+    }
+
+    #[test]
+    fn a_stack_shows_and_selects_as_its_playing_take() {
+        let (s, mut ws, ids) = stacked();
+        let shown = shown_clips(s.project().arrangement());
+        assert!(shown.iter().any(|c| c.id == ids[1]));
+        assert!(!shown.iter().any(|c| c.id == ids[0] || c.id == ids[2]));
+        ws.playlist.selection = shown_ids(&s.project().arrangement().clips);
+        assert!(ws.playlist.selection.contains(&ids[1]));
+        assert!(!ws.playlist.selection.contains(&ids[0]));
+        // Edits on the selection reach the whole stack.
+        ws.playlist.selection = [ids[1]].into_iter().collect();
+        assert_eq!(selected_stacks(&s, &ws).len(), 3);
+        assert_eq!(selected_clips(&s, &ws).len(), 1, "mute acts on what shows");
+    }
+
+    #[test]
+    fn duplicating_a_stack_makes_a_new_stack() {
+        let (mut s, mut ws, ids) = stacked();
+        ws.playlist.selection = [ids[1]].into_iter().collect();
+        let before = s.project().arrangement().clips.len();
+        duplicate_selection(&mut s, &mut ws);
+        assert_eq!(s.project().arrangement().clips.len(), before + 3);
+        assert_eq!(stacks(&s).len(), 2);
+        assert_eq!(ws.playlist.selection.len(), 1, "the copy's shown take");
+        let copy = *ws.playlist.selection.iter().next().unwrap();
+        let c = s
+            .project()
+            .arrangement()
+            .clips
+            .iter()
+            .find(|c| c.id == copy)
+            .unwrap()
+            .clone();
+        assert_eq!(
+            (c.start, c.content.take().map(|t| t.number)),
+            (Time::beats(8), Some(2))
+        );
+        // Deleting the copy deletes its whole stack and nothing else.
+        delete_selection(&mut s, &mut ws, "Delete");
+        assert_eq!(s.project().arrangement().clips.len(), before);
+        assert_eq!(stacks(&s).len(), 1);
+    }
+
+    #[test]
+    fn slicing_a_stack_cuts_every_take() {
+        let (mut s, _, ids) = stacked();
+        let shown = s
+            .project()
+            .arrangement()
+            .clips
+            .iter()
+            .find(|c| c.id == ids[1])
+            .unwrap()
+            .clone();
+        let right = slice_clip(&mut s, &shown, Time::beats(6)).expect("sliced");
+        let arr = s.project().arrangement();
+        assert_eq!(stacks(&s).len(), 2);
+        assert_eq!(arr.take_stack(ids[0]).len(), 3);
+        assert_eq!(arr.take_stack(right).len(), 3);
+        for c in arr.take_stack(right) {
+            let left = arr
+                .take_stack(ids[0])
+                .into_iter()
+                .find(|l| l.content.take().map(|t| t.number) == c.content.take().map(|t| t.number));
+            let left = left.unwrap();
+            assert_eq!(
+                (left.length, c.start, c.length),
+                (Time::beats(2), Time::beats(6), Time::beats(2))
+            );
+            assert_eq!(
+                c.offset,
+                left.offset + Time::beats(2),
+                "each right half continues its take"
+            );
+            assert_eq!(c.muted, left.muted);
+        }
+        let hidden = arr.hidden_takes();
+        assert!(!hidden.contains(&right) && !hidden.contains(&ids[1]));
+    }
 }

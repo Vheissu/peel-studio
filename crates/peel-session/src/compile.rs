@@ -1009,6 +1009,7 @@ mod tests {
             fade_in: Time::new(1, 2),
             fade_out: Time::beats(1),
             source_bpm: None,
+            take: None,
         };
         let (plan, index) = f.compile(PlayMode::Song);
         assert_eq!(plan.audio.len(), 1);
@@ -1074,6 +1075,7 @@ mod tests {
             fade_in: Time::beats(3),
             fade_out: Time::beats(3),
             source_bpm: None,
+            take: None,
         };
         let r = &f.compile(PlayMode::Song).0.audio[0];
         assert_eq!(r.fade_in_beats, 2.0);
@@ -1129,6 +1131,7 @@ mod tests {
             fade_in: Time::ZERO,
             fade_out: Time::ZERO,
             source_bpm: None,
+            take: None,
         };
         f.p.arrangement_mut().clips[0].start = Time::ZERO;
         let (quieter, _) = f.compile(PlayMode::Song);

@@ -624,6 +624,7 @@ fn playlist_clip_menus_duplicate_every_content_type() {
                         fade_in: Time::new(1, 4),
                         fade_out: Time::new(3, 4),
                         source_bpm: Some(98.0),
+                        take: None,
                     }
                 }
                 2 => {
