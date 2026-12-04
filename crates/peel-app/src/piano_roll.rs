@@ -1507,7 +1507,7 @@ fn keyboard_shortcuts(
     paste_at: Option<Time>,
     quantize: bool,
 ) {
-    if ui.text_focus() {
+    if ui.text_focus() || ws.sheet_open() {
         return;
     }
     let sel: Vec<Note> = notes

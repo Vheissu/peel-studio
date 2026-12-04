@@ -263,6 +263,17 @@ pub struct Workspace {
 }
 
 impl Workspace {
+    /// True while a sheet (an editor drawn over the panes) is open: the
+    /// panes underneath leave the keyboard to it.
+    pub fn sheet_open(&self) -> bool {
+        self.fx.is_open()
+            || self.inst.is_open()
+            || self.io_open
+            || self.pitch.is_open()
+            || self.comp.is_open()
+            || self.sample.is_open()
+    }
+
     /// A workspace for `project`: the first channel is selected.
     #[cfg(test)]
     pub fn new(project: &peel_document::Project) -> Workspace {

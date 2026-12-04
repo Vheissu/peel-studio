@@ -900,3 +900,28 @@ fn a_crop_and_a_delete_keep_what_is_heard_in_place() {
             .is_err()
     );
 }
+
+#[test]
+fn a_cropped_clip_reopens_at_the_same_times() {
+    let dir = Scratch::new();
+    let wav = dir.path("ramp.wav");
+    write_ramp(&wav, 48_000, 96_000);
+    let mut s = session();
+    let l0 = lane(&s, 0);
+    let id = s.add_audio_clip(l0, Time::beats(2), &wav).unwrap();
+    s.save(Some(dir.path("song.peelproj"))).expect("save");
+    // An odd stretch, so the new start and offset are off any grid.
+    s.edit_audio(id, Some((0.3131, 1.4747)), crate::AudioEdit::Crop)
+        .unwrap();
+    wait(&mut s, "crop", |s| !s.audio_edit_busy());
+    let cropped = first_clip(&s);
+    assert_ne!(cropped.start, Time::beats(2));
+    let saved = s.save(None).expect("save again");
+    let mut t = session();
+    t.open(&saved).expect("reopen");
+    let back = first_clip(&t);
+    assert_eq!(
+        (back.start, back.offset, back.length),
+        (cropped.start, cropped.offset, cropped.length)
+    );
+}

@@ -47,8 +47,9 @@ pub(crate) struct Performance {
     horizon: Time,
     /// Seeds Random and Other follow actions, fresh for each performance.
     salt: u64,
-    /// The launch settings the queued launches were planned with.
-    planned_with: Vec<SlotLaunch>,
+    /// The arrangement and launch settings the queued launches were
+    /// planned with.
+    planned_with: (Id, Vec<SlotLaunch>),
     /// Per lane: stops made by hand (a stop button, a gate release), kept
     /// so replanning a lane's chain does not undo them.
     stops: HashMap<Id, Vec<Time>>,
@@ -61,6 +62,9 @@ struct Chainer {
     slots: HashMap<Id, Vec<Clip>>,
     lengths: HashMap<Id, Time>,
     salt: u64,
+    /// When replanning: follow actions land no earlier than the bar after
+    /// this, so a shortened follow does not reach into the past.
+    not_before: Option<Time>,
 }
 
 impl Chainer {
@@ -86,7 +90,12 @@ impl Chainer {
             last.followed = true;
             return None;
         };
-        let at = last.start + times(self.bar, f.after_bars.max(1));
+        let mut at = last.start + times(self.bar, f.after_bars.max(1));
+        if let Some(t) = self.not_before
+            && at <= t
+        {
+            at = t.floor_to(self.bar) + self.bar;
+        }
         if at >= limit {
             // Picked up again when the limit moves on.
             if last.stop.is_none() && once.is_some() {
@@ -384,7 +393,10 @@ impl Session {
             self.stop();
             self.perform = Some(Performance {
                 salt: Id::new().as_u128() as u64,
-                planned_with: self.project().arrangement().launch.clone(),
+                planned_with: (
+                    self.project().active_arrangement,
+                    self.project().arrangement().launch.clone(),
+                ),
                 ..Performance::default()
             });
             self.set_mode(PlayMode::Song);
@@ -473,24 +485,30 @@ impl Session {
         let Some(perf) = self.perform.as_ref() else {
             return;
         };
+        let arr_id = self.project().active_arrangement;
         let now = &self.project().arrangement().launch;
-        if *now == perf.planned_with {
+        if (arr_id, now) == (perf.planned_with.0, &perf.planned_with.1) {
             return;
         }
+        // Another arrangement (a capture just landed, say) is not a change
+        // of these lanes' settings.
+        let same_arrangement = arr_id == perf.planned_with.0;
         let mut lanes: Vec<Id> = now
             .iter()
-            .filter(|l| !perf.planned_with.contains(l))
-            .chain(perf.planned_with.iter().filter(|l| !now.contains(l)))
+            .filter(|l| !perf.planned_with.1.contains(l))
+            .chain(perf.planned_with.1.iter().filter(|l| !now.contains(l)))
             .map(|l| l.lane)
             .collect();
         lanes.sort();
         lanes.dedup();
         let now = now.clone();
         if let Some(perf) = self.perform.as_mut() {
-            perf.planned_with = now;
+            perf.planned_with = (arr_id, now);
         }
-        for lane in lanes {
-            self.rechain_lane(lane);
+        if same_arrangement {
+            for lane in lanes {
+                self.rechain_lane(lane);
+            }
         }
     }
 
@@ -499,9 +517,10 @@ impl Session {
     /// stops made by hand stay.
     fn rechain_lane(&mut self, lane: Id) {
         let now = Time::from_f64(self.position().max(0.0), 960);
-        let Some(chainer) = self.chainer() else {
+        let Some(mut chainer) = self.chainer() else {
             return;
         };
+        chainer.not_before = Some(now);
         let Some(perf) = self.perform.as_mut() else {
             return;
         };
@@ -744,6 +763,7 @@ impl Session {
             lengths,
             arr,
             salt: perf.salt,
+            not_before: None,
         })
     }
 
@@ -1227,6 +1247,50 @@ mod tests {
         let after = launches(&s, lane);
         assert_eq!(after.len(), 2, "{after:?}");
         assert_eq!(after[1], (b, Time::beats(8), None));
+    }
+
+    #[test]
+    fn a_shortened_follow_lands_on_the_next_bar_not_in_the_past() {
+        let (mut s, lane, a, _) = two_slots();
+        let long = Some(Follow {
+            after_bars: 8,
+            action: FollowAction::Next,
+        });
+        s.set_slot_launch(lane, a, LaunchMode::Trigger, long);
+        s.launch(lane, a);
+        s.seek(13.0);
+        s.set_slot_launch(
+            lane,
+            a,
+            LaunchMode::Trigger,
+            Some(Follow {
+                after_bars: 1,
+                action: FollowAction::Next,
+            }),
+        );
+        let l = launches(&s, lane);
+        assert_eq!(l[0], (a, Time::ZERO, Some(Time::beats(16))), "{l:?}");
+        assert_eq!(l[1].1, Time::beats(16), "the next bar after now");
+        assert!(
+            l.iter()
+                .all(|x| x.1 == Time::ZERO || x.1 >= Time::beats(16))
+        );
+    }
+
+    #[test]
+    fn a_capture_landing_does_not_end_the_chains_still_playing() {
+        let (mut s, lane, a, _) = two_slots();
+        let next = Some(Follow {
+            after_bars: 1,
+            action: FollowAction::Next,
+        });
+        s.set_slot_launch(lane, a, LaunchMode::Trigger, next);
+        s.set_performance_capture(true);
+        s.launch(lane, a);
+        let before = launches(&s, lane);
+        s.set_performance_capture(false);
+        s.tick();
+        assert_eq!(launches(&s, lane), before);
     }
 
     #[test]

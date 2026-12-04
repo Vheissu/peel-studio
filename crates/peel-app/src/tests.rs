@@ -5266,7 +5266,24 @@ fn the_audio_editor_silences_a_dragged_selection() {
     // The editor stays open on the clip, now showing the new file.
     h.frame();
     assert_eq!(h.studio.ws.sample.clip, Some(id));
-    // Delete removes a selection and the clip closes up.
+    // Delete removes a selection and the clip closes up; selected notes
+    // in the piano roll behind the sheet are left alone.
+    let (pid, channel) = h
+        .session()
+        .project()
+        .patterns
+        .iter()
+        .find_map(|p| p.notes.first().map(|n| (p.id, n.channel)))
+        .expect("a pattern with notes");
+    h.studio.session.select_pattern(pid);
+    h.studio.ws.selected_channel = Some(channel);
+    h.studio.ws.dock = crate::workspace::DockTab::PianoRoll;
+    h.frame();
+    let notes_before = h.session().project().pattern(pid).map(|p| p.notes.len());
+    if let Some(p) = h.session().project().pattern(pid) {
+        h.studio.ws.roll.selection = p.notes_for(channel).map(|n| n.id).collect();
+    }
+    assert!(!h.studio.ws.roll.selection.is_empty(), "notes to protect");
     let length = |h: &Harness| {
         h.session()
             .project()
@@ -5297,6 +5314,11 @@ fn the_audio_editor_silences_a_dragged_selection() {
         h.frame();
     }
     assert_eq!(h.session().doc.undo_label(), Some("Delete audio"));
+    assert_eq!(
+        h.session().project().pattern(pid).map(|p| p.notes.len()),
+        notes_before,
+        "the notes behind the sheet stay"
+    );
     assert!(length(&h) < before, "shorter by the cut");
     assert!(
         h.session()

@@ -154,7 +154,11 @@ pub fn remap_cut_clip(
         AudioEdit::Crop => s0 + (w0.max(a) - w0),
         _ => s0,
     };
-    let start = Time::from_f64(tempo.seconds_to_beat(new_s0), FINE);
+    // A delete keeps the start exactly; a crop moves it.
+    let start = match edit {
+        AudioEdit::Crop => Time::from_f64(tempo.seconds_to_beat(new_s0), FINE),
+        _ => clip.start,
+    };
     let end = Time::from_f64(tempo.seconds_to_beat(new_s0 + (n1 - n0)), FINE);
     let mut c = clip.clone();
     c.start = start;
