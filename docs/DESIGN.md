@@ -148,7 +148,10 @@ playlist lane header and clips. Other chrome never borrows it.
 Clips are filled with their color, a shade darker under a full-color name
 strip, and draw their notes and waveforms in dark ink. Lane headers are
 filled with the lane's color and named in dark ink; a muted lane or clip
-drops to a grey trace of its color.
+drops to a grey trace of its color. A selected clip keeps a light
+outline and its name strip turns light, so the selection reads on any
+color. Automation lanes stay dark, with their curve in the lane's color,
+so they sit behind the clips they shape.
 
 Surfaces are flat. Buttons, knob caps, fader caps, step keys and switches
 are solid fills; hover and press change the fill's value, never light or
@@ -262,7 +265,7 @@ the View menu restores the defaults.
 | --- | --- | --- |
 | Primary | `accent` fill, `text_on_accent` | Run, New project. One per region. |
 | Secondary | `control` fill | Export, dialog buttons, dropdown values in property rows |
-| Quiet | no fill until hovered; tinted when on | Toolbars, rails, pane headers |
+| Quiet | no fill until hovered; a solid fill with dark ink when on | Toolbars, rails, pane headers |
 
 Transport keys (play, stop, record) sit on a flat `control` cap that
 never changes; the icon takes the running color (green play, red record)
