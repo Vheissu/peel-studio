@@ -983,3 +983,59 @@ fn a_crop_on_a_clip_following_the_tempo_keeps_its_audio_in_place() {
     assert!(rms(&after, 1.0, 1.24) < 1e-6, "the front is gone");
     assert!(rms(&after, 1.88, 2.0) < 1e-6, "the end is gone");
 }
+
+#[test]
+fn copied_audio_pastes_in_at_a_point_or_over_a_selection() {
+    let dir = Scratch::new();
+    let wav = dir.path("ramp.wav");
+    write_ramp(&wav, 48_000, 96_000);
+    let mut s = session();
+    s.set_recordings_dir(Some(dir.path("edits")));
+    let l0 = lane(&s, 0);
+    let id = s.add_audio_clip(l0, Time::beats(2), &wav).unwrap();
+    wait(&mut s, "decode", |s| {
+        let a = match first_clip(s).content {
+            ClipContent::Audio { asset, .. } => asset,
+            _ => unreachable!(),
+        };
+        s.sample(a).is_some()
+    });
+    let before = read_wav(&export_to(&mut s, &dir.path("a.wav"), 48_000).unwrap());
+    assert!(
+        s.edit_audio(id, Some((1.0, 1.0)), crate::AudioEdit::Paste)
+            .is_err(),
+        "nothing copied yet"
+    );
+    s.copy_audio(id, (0.25, 0.5)).unwrap();
+    assert_eq!(s.audio_clipboard_seconds(), Some(0.25));
+
+    // In at file 1.0 s: the clip grows by half a beat and what followed
+    // moves a quarter second later.
+    s.edit_audio(id, Some((1.0, 1.0)), crate::AudioEdit::Paste)
+        .unwrap();
+    wait(&mut s, "paste", |s| !s.audio_edit_busy());
+    assert_eq!(s.doc.undo_label(), Some("Paste audio"));
+    let c = first_clip(&s);
+    assert_eq!((c.start, c.length), (Time::beats(2), Time::new(9, 2)));
+    let after = read_wav(&export_to(&mut s, &dir.path("b.wav"), 48_000).unwrap());
+    // Clip at 1 s: file 1.0 s sat at 2.0 s (sample 96 000).
+    assert!(
+        (after[90_000] - before[90_000]).abs() < 1e-6,
+        "before the paste"
+    );
+    assert!(
+        (after[96_000 + 12_000 + 2_000] - before[96_000 + 2_000]).abs() < 1e-6,
+        "after it, a quarter second later"
+    );
+    assert!(
+        (after[96_000 + 6_000] - before[48_000 + 12_000 + 6_000]).abs() < 1e-6,
+        "the copy in the gap"
+    );
+
+    // Undo, then paste over 1.0..1.5 s: a quarter second shorter.
+    s.doc.undo();
+    s.edit_audio(id, Some((1.0, 1.5)), crate::AudioEdit::Paste)
+        .unwrap();
+    wait(&mut s, "replace", |s| !s.audio_edit_busy());
+    assert_eq!(first_clip(&s).length, Time::new(7, 2));
+}

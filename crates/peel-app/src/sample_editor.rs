@@ -22,6 +22,9 @@ pub struct SampleState {
     pub selection: Option<(f64, f64)>,
     /// Where a selecting drag started, in seconds.
     drag_from: Option<f64>,
+    /// Where a click left the insertion point, in seconds: where a paste
+    /// goes when nothing is selected.
+    pub cursor: Option<f64>,
     /// Level figures for (asset, selection), kept until either changes.
     stats: Option<(StatsKey, AudioStats)>,
     /// The stretch of the file in view, in seconds; the whole file when
@@ -49,6 +52,7 @@ pub fn open(ws: &mut Workspace, clip: Id) {
     ws.comp.clip = None;
     if ws.sample.clip != Some(clip) {
         ws.sample.selection = None;
+        ws.sample.cursor = None;
         ws.sample.view = None;
         ws.sample.audition = None;
     }
@@ -235,6 +239,64 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
         {
             chosen = Some(AudioEdit::Delete);
         }
+        // Copy, and Paste over the selection or in at the cursor.
+        bar.cut_left(10.0);
+        let paste_at = ws
+            .sample
+            .selection
+            .or(ws.sample.cursor.map(|c| (c, c)));
+        let paste_refusal = match (s.audio_clipboard_seconds(), paste_at) {
+            (None, _) => Some("Copy some audio first".to_string()),
+            (Some(_), None) => Some("Click where to paste, or select what to replace".to_string()),
+            (Some(_), Some(range)) => s.cut_refusal(clip_id, range, AudioEdit::Paste),
+        };
+        let copy_r = bar.cut_left(ui.measure("Copy", t.label).x + 22.0);
+        bar.cut_left(4.0);
+        let paste_r = bar.cut_left(ui.measure("Paste", t.label).x + 22.0);
+        let copy = ui.button(W::new(("sample-clip", 0)), copy_r, "Copy");
+        if ws.sample.selection.is_none() {
+            ui.scene.rect(copy_r, t.radius_m, t.panel.alpha(0.55));
+        }
+        ui.tooltip(
+            &copy,
+            if ws.sample.selection.is_some() {
+                "Copy the selection (Cmd/Ctrl+C; Cmd/Ctrl+X cuts)"
+            } else {
+                "Select the audio to copy first"
+            },
+        );
+        let paste = ui.button(W::new(("sample-clip", 1)), paste_r, "Paste");
+        if paste_refusal.is_some() {
+            ui.scene.rect(paste_r, t.radius_m, t.panel.alpha(0.55));
+        }
+        ui.tooltip(
+            &paste,
+            paste_refusal
+                .as_deref()
+                .unwrap_or("Paste over the selection, or in at the cursor (Cmd/Ctrl+V)"),
+        );
+        let keys = !busy && !ui.any_popup() && !ui.text_focus();
+        let copy_key = keys && ui.input.take_command("c", false);
+        let cut_key = keys && ui.input.take_command("x", false);
+        let paste_key = keys && ui.input.take_command("v", false);
+        if (copy.clicked || copy_key || cut_key)
+            && let Some(range) = ws.sample.selection
+        {
+            match s.copy_audio(clip_id, range) {
+                Ok(()) if cut_key => {
+                    chosen = Some(AudioEdit::Delete);
+                }
+                Ok(()) => {}
+                Err(e) => s.notify(e, true),
+            }
+        }
+        if (paste.clicked || paste_key) && !busy {
+            match &paste_refusal {
+                None => chosen = Some(AudioEdit::Paste),
+                Some(why) if paste_key => s.notify(why.clone(), true),
+                Some(_) => {}
+            }
+        }
         // Play and Fit sit at the right end.
         let fit_r = bar.cut_right(52.0);
         bar.cut_right(4.0);
@@ -258,7 +320,10 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
         } else {
             match ws.sample.selection {
                 Some((a, b)) => format!("Selection  {a:.3}–{b:.3} s  ({:.3} s)", b - a),
-                None => "Whole file".to_string(),
+                None => match ws.sample.cursor {
+                    Some(c) => format!("Cursor  {c:.3} s"),
+                    None => "Whole file".to_string(),
+                },
             }
         };
         ui.text(bar, &scope, t.label, if busy { t.accent } else { t.text_dim }, Align::End);
@@ -453,7 +518,9 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
         if resp.pressed
             && let Some(p) = ui.input.pointer
         {
-            ws.sample.drag_from = Some(sec_of(p.x));
+            let at = sec_of(p.x).clamp(0.0, duration);
+            ws.sample.drag_from = Some(at);
+            ws.sample.cursor = Some(at);
             ws.sample.selection = None;
         }
         if (resp.dragging || resp.active)
@@ -461,7 +528,10 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
         {
             let to = sec_of(p.x);
             ws.sample.selection = (f64::from((x_of(to) - x_of(from)).abs()) >= 3.0)
-                .then(|| (from.min(to), from.max(to)));
+                .then(|| (from.min(to).max(0.0), from.max(to).min(duration)));
+            if ws.sample.selection.is_some() {
+                ws.sample.cursor = None;
+            }
         }
         if !ui.input.down[0] {
             ws.sample.drag_from = None;
@@ -469,6 +539,7 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
         if resp.double_clicked {
             // The second press is not the start of a drag.
             ws.sample.drag_from = None;
+            ws.sample.cursor = None;
             ws.sample.selection = Some((w0.max(0.0), w1.min(duration)));
         }
         if let Some((a, b)) = ws.sample.selection {
@@ -480,6 +551,9 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
             ui.scene.rect(sel, 0.0, t.text.alpha(0.12));
             ui.scene.vline(sel.x, ruler.y, plot.bottom(), t.text);
             ui.scene.vline(sel.right(), ruler.y, plot.bottom(), t.text);
+        }
+        if let (Some(c), None) = (ws.sample.cursor, ws.sample.selection) {
+            ui.scene.vline(x_of(c), ruler.y, plot.bottom(), t.text.alpha(0.7));
         }
         // An audition's own playhead, until it reaches the end.
         if let Some((a, b, t0)) = ws.sample.audition {
@@ -562,7 +636,7 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
         ui.text(
             foot,
             &format!(
-                "Drag to select; double-click selects the clip's part. {cmd}+scroll zooms. Each edit makes a new file and the original is never changed.{shared}"
+                "Drag to select, or click to place the cursor for a paste; double-click selects the clip's part. {cmd}+scroll zooms. Each edit makes a new file and the original is never changed.{shared}"
             ),
             t.caption,
             t.text_faint,
@@ -570,11 +644,17 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
         );
 
         if let Some(edit) = chosen {
-            match s.edit_audio(clip_id, ws.sample.selection, edit) {
+            let range = if edit == AudioEdit::Paste {
+                paste_at
+            } else {
+                ws.sample.selection
+            };
+            match s.edit_audio(clip_id, range, edit) {
                 // A cut moves the audio, so the selection no longer marks
                 // the same sound.
                 Ok(()) if edit.changes_length() => {
                     ws.sample.selection = None;
+                    ws.sample.cursor = None;
                     ws.sample.view = None;
                 }
                 Ok(()) => {}

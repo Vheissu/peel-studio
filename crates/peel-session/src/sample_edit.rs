@@ -46,6 +46,9 @@ pub enum AudioEdit {
     Crop,
     /// Removes the selection and closes the gap.
     Delete,
+    /// Puts the copied audio in place of the selection, or in at a point
+    /// when the selection is empty.
+    Paste,
 }
 
 /// Steps per beat for remapped clip times: fine enough to be exact to the
@@ -65,13 +68,67 @@ impl AudioEdit {
             AudioEdit::Invert => "Invert polarity".into(),
             AudioEdit::Crop => "Crop audio".into(),
             AudioEdit::Delete => "Delete audio".into(),
+            AudioEdit::Paste => "Paste audio".into(),
         }
     }
 
     /// True for the edits that change the file's length.
     pub fn changes_length(self) -> bool {
-        matches!(self, AudioEdit::Crop | AudioEdit::Delete)
+        matches!(self, AudioEdit::Crop | AudioEdit::Delete | AudioEdit::Paste)
     }
+}
+
+/// Puts `insert` in place of frames `a..b` of `channels` (an insert when
+/// `a == b`). Joins inside the file ease out and in over a few
+/// milliseconds so they do not click.
+pub fn splice_frames(
+    channels: &[Vec<f32>],
+    sample_rate: u32,
+    (a, b): (usize, usize),
+    insert: &[Vec<f32>],
+) -> Vec<Vec<f32>> {
+    let n = channels.first().map_or(0, Vec::len);
+    let (a, b) = (a.min(n), b.min(n).max(a.min(n)));
+    let len = insert.first().map_or(0, Vec::len);
+    let ramp = ((f64::from(sample_rate) * EDGE_RAMP_S / 2.0) as usize)
+        .min(len / 2)
+        .max(1);
+    channels
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            // The copy's channels fitted to the file's: a mono copy goes to
+            // every channel, more channels fold down to one.
+            let piece: Vec<f32> = if insert.len() == channels.len() {
+                insert[i].clone()
+            } else if channels.len() == 1 {
+                let k = insert.len().max(1) as f32;
+                (0..len)
+                    .map(|j| insert.iter().map(|ch| ch[j]).sum::<f32>() / k)
+                    .collect()
+            } else {
+                insert[i % insert.len().max(1)].clone()
+            };
+            let mut out = Vec::with_capacity(n - (b - a) + len);
+            out.extend_from_slice(&c[..a]);
+            out.extend_from_slice(&piece);
+            out.extend_from_slice(&c[b..]);
+            // Only a join with audio on both sides eases.
+            let ease = |out: &mut [f32], at: usize, join: bool| {
+                if !join {
+                    return;
+                }
+                for j in 0..ramp.min(at).min(out.len() - at) {
+                    let w = (j as f32 + 0.5) / ramp as f32;
+                    out[at - 1 - j] *= w;
+                    out[at + j] *= w;
+                }
+            };
+            ease(&mut out, a, a > 0 && len > 0);
+            ease(&mut out, a + len, len > 0 && b < n);
+            out
+        })
+        .collect()
 }
 
 /// Removes or keeps frames `a..b`, returning the new channels. A delete
@@ -134,7 +191,13 @@ pub fn remap_cut_clip(
     tempo: &TempoMap,
     (a, b): (f64, f64),
     edit: AudioEdit,
+    inserted: f64,
 ) -> Option<Clip> {
+    let inserted = if edit == AudioEdit::Paste {
+        inserted
+    } else {
+        0.0
+    };
     let s0 = tempo.beat_to_seconds(clip.start.as_f64());
     let s1 = tempo.beat_to_seconds(clip.end().as_f64());
     // A clip that follows the song tempo plays a stretched copy: its
@@ -146,7 +209,7 @@ pub fn remap_cut_clip(
         AudioEdit::Crop => t.clamp(a, b) - a,
         _ if t <= a => t,
         _ if t < b => a,
-        _ => t - (b - a),
+        _ => t - (b - a) + inserted,
     };
     let (n0, n1) = (map(w0), map(w1));
     if n1 - n0 < 1e-4 {
@@ -231,7 +294,7 @@ pub fn apply_edit(
         AudioEdit::Silence => gain_by(channels, 0.0),
         AudioEdit::Invert => gain_by(channels, -1.0),
         // Length changes go through `cut_frames`.
-        AudioEdit::Crop | AudioEdit::Delete => return false,
+        AudioEdit::Crop | AudioEdit::Delete | AudioEdit::Paste => return false,
         AudioEdit::Normalize => {
             let peak = channels
                 .iter()
@@ -313,6 +376,11 @@ pub fn audio_stats(buf: &SampleBuffer, range: (usize, usize)) -> AudioStats {
     }
 }
 
+/// The length of `buf` in seconds.
+fn seconds_of(buf: &SampleBuffer) -> f64 {
+    buf.channels.first().map_or(0, Vec::len) as f64 / f64::from(buf.sample_rate)
+}
+
 struct Processed {
     path: PathBuf,
     sample_rate: u32,
@@ -322,6 +390,8 @@ struct Processed {
     peaks: Arc<Peaks>,
     /// The processed stretch in file seconds, snapped to samples.
     cut: (f64, f64),
+    /// Seconds of audio a paste put in.
+    inserted: f64,
 }
 
 pub(crate) struct SampleEditJob {
@@ -337,6 +407,7 @@ fn process(
     seconds: Option<(f64, f64)>,
     edit: AudioEdit,
     engine_rate: f32,
+    paste: Option<Arc<SampleBuffer>>,
 ) -> Result<Option<Processed>, String> {
     let mut buf = peel_media::decode_file(source).map_err(|e| e.to_string())?;
     let rate = buf.sample_rate.round() as u32;
@@ -345,7 +416,22 @@ fn process(
         let f = |s: f64| ((s.max(0.0) * f64::from(rate)).round() as usize).min(frames);
         (f(a.min(b)), f(a.max(b)))
     });
-    if edit.changes_length() {
+    let mut inserted = 0.0;
+    if edit == AudioEdit::Paste {
+        let copy = paste.ok_or("Nothing has been copied")?;
+        // At the file's own rate.
+        let copy = if (copy.sample_rate - buf.sample_rate).abs() < 0.5 {
+            copy
+        } else {
+            Arc::new(peel_media::resample(&copy, buf.sample_rate))
+        };
+        let len = copy.channels.first().map_or(0, Vec::len);
+        if len == 0 {
+            return Ok(None);
+        }
+        inserted = len as f64 / f64::from(rate);
+        buf.channels = splice_frames(&buf.channels, rate, range, &copy.channels);
+    } else if edit.changes_length() {
         if range.1 <= range.0 || (edit == AudioEdit::Crop && range == (0, frames)) {
             return Ok(None);
         }
@@ -388,6 +474,7 @@ fn process(
         engine: Arc::new(engine),
         peaks,
         cut,
+        inserted,
     }))
 }
 
@@ -405,14 +492,17 @@ impl Session {
             return Err("Still processing the last edit".into());
         }
         if edit.changes_length() {
-            let what = if edit == AudioEdit::Crop {
-                "crop"
-            } else {
-                "delete"
+            let what = match edit {
+                AudioEdit::Crop => "crop",
+                AudioEdit::Paste => "replace, or click where to paste,",
+                _ => "delete",
             };
             let range = range.ok_or_else(|| format!("Select the audio to {what} first"))?;
             self.cut_refusal(clip, range, edit).map_or(Ok(()), Err)?;
         }
+        let paste = (edit == AudioEdit::Paste)
+            .then(|| self.audio_clipboard.clone())
+            .flatten();
         let source = self
             .project()
             .arrangement()
@@ -439,7 +529,7 @@ impl Session {
         std::thread::Builder::new()
             .name("peel-sample-edit".into())
             .spawn(move || {
-                let _ = tx.send(process(&path, &out, range, edit, rate));
+                let _ = tx.send(process(&path, &out, range, edit, rate, paste));
             })
             .map_err(|e| e.to_string())?;
         self.sample_edit = Some(SampleEditJob {
@@ -449,6 +539,45 @@ impl Session {
             edit,
         });
         Ok(())
+    }
+
+    /// Copies seconds `range` of `clip`'s audio for [`AudioEdit::Paste`].
+    pub fn copy_audio(&mut self, clip: Id, range: (f64, f64)) -> Result<(), String> {
+        let asset = self
+            .project()
+            .arrangement()
+            .clips
+            .iter()
+            .find(|c| c.id == clip)
+            .and_then(|c| match c.content {
+                ClipContent::Audio { asset, .. } => Some(asset),
+                _ => None,
+            })
+            .ok_or("That is not an audio clip")?;
+        let buf = self
+            .samples
+            .cached(asset)
+            .ok_or("The audio is still loading")?;
+        let rate = f64::from(buf.sample_rate);
+        let frames = buf.channels.first().map_or(0, Vec::len);
+        let at = |s: f64| ((s.max(0.0) * rate).round() as usize).min(frames);
+        let (a, b) = (at(range.0.min(range.1)), at(range.0.max(range.1)));
+        if b <= a {
+            return Err("Select the audio to copy first".into());
+        }
+        self.audio_clipboard = Some(Arc::new(SampleBuffer {
+            name: buf.name.clone(),
+            sample_rate: buf.sample_rate,
+            channels: buf.channels.iter().map(|c| c[a..b].to_vec()).collect(),
+            root_key: buf.root_key,
+            loop_range: None,
+        }));
+        Ok(())
+    }
+
+    /// Seconds of audio copied, if any.
+    pub fn audio_clipboard_seconds(&self) -> Option<f64> {
+        self.audio_clipboard.as_deref().map(seconds_of)
     }
 
     /// Plays seconds `range` of `asset` on the preview route, at its true
@@ -497,8 +626,15 @@ impl Session {
         if *reversed {
             return Some("Play the clip forwards to cut it".into());
         }
+        let inserted = match edit {
+            AudioEdit::Paste => match &self.audio_clipboard {
+                Some(copy) => seconds_of(copy),
+                None => return Some("Copy some audio first".into()),
+            },
+            _ => 0.0,
+        };
         let tempo = TempoMap::from_segments(&self.project().tempo);
-        if remap_cut_clip(c, &tempo, range, edit).is_none() {
+        if remap_cut_clip(c, &tempo, range, edit, inserted).is_none() {
             return Some(match edit {
                 AudioEdit::Crop => "The selection is outside the part the clip plays".into(),
                 _ => "That would leave nothing of the clip".into(),
@@ -589,7 +725,7 @@ impl Session {
                 .expect("checked above");
             let moved = match self.cut_refusal(job.clip, done.cut, job.edit) {
                 Some(why) => Err(why),
-                None => remap_cut_clip(&clip, &tempo, done.cut, job.edit)
+                None => remap_cut_clip(&clip, &tempo, done.cut, job.edit, done.inserted)
                     .ok_or_else(|| "nothing of the clip would be left".to_string()),
             };
             match moved {
@@ -833,7 +969,7 @@ mod tests {
         let tempo = tempo_120();
         // Beat 4, playing the first 2 s (4 beats) of its file.
         let c = clip_at(4, Time::ZERO, 4);
-        let crop = remap_cut_clip(&c, &tempo, (0.5, 1.5), AudioEdit::Crop).unwrap();
+        let crop = remap_cut_clip(&c, &tempo, (0.5, 1.5), AudioEdit::Crop, 0.0).unwrap();
         assert_eq!(
             crop.start,
             Time::beats(5),
@@ -846,7 +982,7 @@ mod tests {
         };
         assert!((pitch[0].start - 0.5).abs() < 1e-9 && (pitch[0].end - 0.7).abs() < 1e-9);
         assert_eq!(*fade_in, Time::beats(1));
-        let del = remap_cut_clip(&c, &tempo, (0.5, 1.0), AudioEdit::Delete).unwrap();
+        let del = remap_cut_clip(&c, &tempo, (0.5, 1.0), AudioEdit::Delete, 0.0).unwrap();
         assert_eq!(del.start, Time::beats(4));
         assert_eq!(del.length, Time::beats(3));
         let ClipContent::Audio { pitch, .. } = &del.content else {
@@ -855,13 +991,13 @@ mod tests {
         assert!((pitch[0].start - 0.5).abs() < 1e-9, "{pitch:?}");
         // A clip playing 0.5..1.5 s of its file, with audio before it cut.
         let c = clip_at(4, Time::beats(1), 2);
-        let del = remap_cut_clip(&c, &tempo, (0.0, 0.25), AudioEdit::Delete).unwrap();
+        let del = remap_cut_clip(&c, &tempo, (0.0, 0.25), AudioEdit::Delete, 0.0).unwrap();
         assert_eq!(del.start, Time::beats(4));
         assert_eq!(del.length, Time::beats(2));
         assert_eq!(del.offset, Time::new(1, 2));
         // Nothing of the clip left: refused.
-        assert!(remap_cut_clip(&c, &tempo, (1.6, 1.9), AudioEdit::Crop).is_none());
-        assert!(remap_cut_clip(&c, &tempo, (0.4, 1.6), AudioEdit::Delete).is_none());
+        assert!(remap_cut_clip(&c, &tempo, (1.6, 1.9), AudioEdit::Crop, 0.0).is_none());
+        assert!(remap_cut_clip(&c, &tempo, (0.4, 1.6), AudioEdit::Delete, 0.0).is_none());
     }
 
     #[test]
@@ -875,7 +1011,7 @@ mod tests {
         }
         // Offset 1 beat = 0.5 s of the stretched copy = file 1 s; the clip
         // plays file 1..3 s.
-        let crop = remap_cut_clip(&c, &tempo, (1.25, 1.75), AudioEdit::Crop).unwrap();
+        let crop = remap_cut_clip(&c, &tempo, (1.25, 1.75), AudioEdit::Crop, 0.0).unwrap();
         assert_eq!(crop.start, Time::new(17, 4), "file 1.25 s sat at beat 4.25");
         assert_eq!(crop.length, Time::new(1, 2));
         assert_eq!(crop.offset, Time::ZERO);
@@ -884,10 +1020,53 @@ mod tests {
         };
         assert!(pitch.is_empty(), "the edit at 1.0..1.2 s is cut away");
         // Deleting file 1.0..1.5 s leaves 1.5 s of file: 1.5 beats.
-        let del = remap_cut_clip(&c, &tempo, (1.0, 1.5), AudioEdit::Delete).unwrap();
+        let del = remap_cut_clip(&c, &tempo, (1.0, 1.5), AudioEdit::Delete, 0.0).unwrap();
         assert_eq!(del.start, Time::beats(4));
         assert_eq!(del.length, Time::new(3, 2));
         assert_eq!(del.offset, Time::beats(1));
+    }
+
+    #[test]
+    fn a_splice_puts_the_copy_in_and_eases_its_joins() {
+        let ones = vec![vec![1.0f32; 48_000]; 2];
+        let copy = vec![vec![0.5f32; 4_800]];
+        // Insert a mono copy into stereo at 10 000.
+        let out = splice_frames(&ones, 48_000, (10_000, 10_000), &copy);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[1].len(), 52_800);
+        assert_eq!(out[1][12_000], 0.5, "the copy on both channels");
+        assert_eq!(out[0][20_000], 1.0);
+        assert!(
+            out[0][9_999] < 0.1 && out[0][10_000] < 0.1,
+            "the join eases"
+        );
+        // Replace 10 000..20 000: shorter by the difference.
+        let out = splice_frames(&ones, 48_000, (10_000, 20_000), &copy);
+        assert_eq!(out[0].len(), 48_000 - 10_000 + 4_800);
+        // Stereo into mono folds down; at the file's start nothing eases
+        // before the copy.
+        let stereo = vec![vec![0.2f32; 1_000], vec![0.6f32; 1_000]];
+        let out = splice_frames(&[vec![1.0f32; 1_000]], 48_000, (0, 0), &stereo);
+        assert!((out[0][0] - 0.4).abs() < 1e-6, "no ease at the file start");
+        assert!((out[0][500] - 0.4).abs() < 1e-6);
+        assert_eq!(out[0].len(), 2_000);
+    }
+
+    #[test]
+    fn a_paste_grows_the_clip_by_what_it_puts_in() {
+        let tempo = tempo_120();
+        let c = clip_at(4, Time::ZERO, 4);
+        // Half a second in at file 1.0 s: one beat longer.
+        let ins = remap_cut_clip(&c, &tempo, (1.0, 1.0), AudioEdit::Paste, 0.5).unwrap();
+        assert_eq!((ins.start, ins.length), (Time::beats(4), Time::beats(5)));
+        // Replacing 0.5..1.5 s with 0.5 s: one beat shorter, and the pitch
+        // edit inside the replaced part goes.
+        let rep = remap_cut_clip(&c, &tempo, (0.5, 1.5), AudioEdit::Paste, 0.5).unwrap();
+        assert_eq!(rep.length, Time::beats(3));
+        let ClipContent::Audio { pitch, .. } = &rep.content else {
+            unreachable!()
+        };
+        assert!(pitch.is_empty());
     }
 
     #[test]

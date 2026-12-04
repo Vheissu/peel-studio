@@ -5329,6 +5329,38 @@ fn the_audio_editor_silences_a_dragged_selection() {
             .any(|c| c.id == id),
         "the clip itself stays"
     );
+    // Copy a selection, click to place the cursor, and paste it in there:
+    // the clip grows by the copy. The piano roll behind keeps its notes.
+    h.drag(
+        vec2(plot.x + plot.w * 0.1, y),
+        vec2(plot.x + plot.w * 0.2, y),
+        6,
+    );
+    command_key(&mut h, "c", peel_ui::KeyCode::KeyC);
+    let copied = h.session().audio_clipboard_seconds().expect("copied");
+    assert!(copied > 0.05, "{copied}");
+    h.click_at(vec2(plot.x + plot.w * 0.3, y));
+    assert!(h.studio.ws.sample.selection.is_none());
+    assert!(
+        h.studio.ws.sample.cursor.is_some(),
+        "a click places the cursor"
+    );
+    let before = length(&h);
+    command_key(&mut h, "v", peel_ui::KeyCode::KeyV);
+    assert!(h.session().audio_edit_busy(), "Paste started");
+    let t0 = std::time::Instant::now();
+    while h.session().audio_edit_busy() {
+        assert!(t0.elapsed().as_secs() < 10, "paste never finished");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.frame();
+    }
+    assert_eq!(h.session().doc.undo_label(), Some("Paste audio"));
+    assert!(length(&h) > before, "longer by the copy");
+    assert_eq!(
+        h.session().project().pattern(pid).map(|p| p.notes.len()),
+        notes_before,
+        "the piano roll did not paste"
+    );
     named_key(&mut h, peel_ui::NamedKey::Escape, peel_ui::KeyCode::Escape);
     assert!(!h.studio.ws.sample.is_open());
     let _ = std::fs::remove_dir_all(&dir);

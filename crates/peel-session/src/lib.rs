@@ -150,6 +150,8 @@ pub struct Session {
     plugins: PluginRegistry,
     bounce: Option<bounce::Bounce>,
     sample_edit: Option<sample_edit::SampleEditJob>,
+    /// Audio copied in the audio editor, for pasting.
+    audio_clipboard: Option<Arc<SampleBuffer>>,
     perform: Option<perform::Performance>,
     notice: Option<Notice>,
     compensation_notice: Option<String>,
@@ -257,6 +259,7 @@ impl Session {
             plugins,
             bounce: None,
             sample_edit: None,
+            audio_clipboard: None,
             perform: None,
             notice: None,
             compensation_notice: None,

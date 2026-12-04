@@ -155,7 +155,11 @@ or what is in view, at its true level.
 
 The edits are −3 dB and +3 dB, Normalize (loudest peak to −1 dBFS), Fade
 in, Fade out, Silence, Remove DC and Invert. Crop keeps only the selection
-and Delete (or the Delete key) removes it; both need a selection. The readout below shows the
+and Delete (or the Delete key) removes it; both need a selection. Copy
+(Cmd/Ctrl+C) keeps the selection, Cmd/Ctrl+X copies and deletes it, and
+Paste (Cmd/Ctrl+V) puts the copy over the selection or, with nothing
+selected, in at the cursor a click leaves. A paste can come from another
+clip's file; its rate and channels are matched to this one. The readout below shows the
 peak, RMS and DC offset of the selection and counts clipped samples.
 
 Each edit writes a new file and switches the clip to it as one undo step.
@@ -163,7 +167,8 @@ The original file is never changed, so undo always gets it back. Most
 edits keep the file's length, so the clip's timing, fades and pitch edits
 stay where they were. After a crop, what the clip still plays stays at the
 same place in the song; after a delete, the clip closes up and gets
-shorter. Pitch edits move with their notes either way. A selection's edges
+shorter, and after a paste it grows or shrinks by the difference. Pitch
+edits move with their notes either way. A selection's edges
 ease in and out over 5 ms so they do not click, and a delete crossfades
 its join.
 
