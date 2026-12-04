@@ -213,8 +213,10 @@ Sampler is added. Pitches belong to the regions and are kept when the
 project is saved. Running it again finds them afresh (and adds another
 Sampler), while slicing again
 makes new regions without pitches, so run it again after re-slicing.
-There is no way yet to correct a pitch that was detected wrongly (an
-octave off, say) other than removing that region.
+A region's note shows beside its name in the marker lane; to correct
+one (an octave off, say) right-click the region and choose **Set note…**
+and type a name such as G2 or a MIDI number, or **Clear note** to leave
+the region out of the zones.
 
 **Regions to clips** makes a clip of each region along the lane, **Regions to
 samplers** adds a Sampler channel playing each one, and **Export

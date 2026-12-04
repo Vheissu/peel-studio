@@ -932,6 +932,30 @@ impl Session {
         });
     }
 
+    /// Sets the note a region sounds at, where a Sampler in zone mode plays
+    /// it, or clears it. Markers have no note.
+    pub fn set_region_pitch(&mut self, asset: Id, marker: Id, pitch: Option<f32>) {
+        if pitch.is_some_and(|p| !p.is_finite() || !(0.0..=127.0).contains(&p)) {
+            return;
+        }
+        let label = if pitch.is_some() {
+            "Set note"
+        } else {
+            "Clear note"
+        };
+        self.doc.edit(label, |p| {
+            if let Some(m) = p
+                .assets
+                .iter_mut()
+                .find(|a| a.id == asset)
+                .and_then(|a| a.markers.iter_mut().find(|m| m.id == marker))
+                .filter(|m| m.end.is_some())
+            {
+                m.pitch = pitch;
+            }
+        });
+    }
+
     /// Removes a marker or region.
     pub fn remove_audio_marker(&mut self, asset: Id, marker: Id) {
         self.doc.edit("Remove marker", |p| {

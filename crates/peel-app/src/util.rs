@@ -75,6 +75,36 @@ pub fn note_name(key: u8) -> String {
     format!("{}{}", NAMES[(key % 12) as usize], key as i32 / 12 - 1)
 }
 
+/// A note typed as a name ("C3", "f#2", "Bb4", C4 = 60) or a MIDI number.
+pub fn parse_note(text: &str) -> Option<u8> {
+    let t = text.trim();
+    if let Ok(n) = t.parse::<i32>() {
+        return u8::try_from(n).ok().filter(|n| *n <= 127);
+    }
+    let mut chars = t.chars();
+    let letter = chars.next()?.to_ascii_uppercase();
+    let base: i32 = match letter {
+        'C' => 0,
+        'D' => 2,
+        'E' => 4,
+        'F' => 5,
+        'G' => 7,
+        'A' => 9,
+        'B' => 11,
+        _ => return None,
+    };
+    let rest = chars.as_str();
+    let (shift, octave) = match rest.chars().next()? {
+        '#' | '♯' => (1, &rest[rest.chars().next()?.len_utf8()..]),
+        'b' | '♭' => (-1, &rest[rest.chars().next()?.len_utf8()..]),
+        _ => (0, rest),
+    };
+    let octave: i32 = octave.trim().parse().ok()?;
+    u8::try_from((octave + 1) * 12 + base + shift)
+        .ok()
+        .filter(|n| *n <= 127)
+}
+
 pub fn is_black_key(key: u8) -> bool {
     matches!(key % 12, 1 | 3 | 6 | 8 | 10)
 }
@@ -254,4 +284,25 @@ pub fn logo(ui: &mut Ui, c: Vec2, radius: f32, ground: Color) {
         2.5,
         t.accent.lighten(0.15),
     );
+}
+
+#[cfg(test)]
+mod note_tests {
+    use super::{note_name, parse_note};
+
+    #[test]
+    fn notes_parse_from_names_and_numbers() {
+        assert_eq!(parse_note("C4"), Some(60));
+        assert_eq!(parse_note(" c#3 "), Some(49));
+        assert_eq!(parse_note("Bb2"), Some(46));
+        assert_eq!(parse_note("C-1"), Some(0));
+        assert_eq!(parse_note("G9"), Some(127));
+        assert_eq!(parse_note("64"), Some(64));
+        for bad in ["", "H3", "C", "G#9", "200", "-1", "C4x"] {
+            assert_eq!(parse_note(bad), None, "{bad}");
+        }
+        for k in 0..=127u8 {
+            assert_eq!(parse_note(&note_name(k)), Some(k));
+        }
+    }
 }

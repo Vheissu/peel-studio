@@ -5725,6 +5725,26 @@ fn the_audio_editor_menu_swaps_channels_and_trims_silence() {
     right_click(&mut h, point.id);
     h.click(mark_menu.with(("item", 1usize)));
     assert!(marks(&h).iter().all(|m| m.id != point.id), "removed");
+    // A region's note, typed: Set note…, then Clear note.
+    right_click(&mut h, region.id);
+    h.click(mark_menu.with(("item", 3usize)));
+    h.ui.input.text = "G2".into();
+    h.frame();
+    named_key(&mut h, peel_ui::NamedKey::Enter, peel_ui::KeyCode::Enter);
+    h.frame();
+    let note = |h: &Harness| {
+        marks(h)
+            .into_iter()
+            .find(|m| m.id == region.id)
+            .unwrap()
+            .pitch
+    };
+    assert_eq!(note(&h), Some(43.0));
+    assert_eq!(h.session().doc.undo_label(), Some("Set note"));
+    right_click(&mut h, region.id);
+    h.click(mark_menu.with(("item", 4usize)));
+    assert_eq!(note(&h), None);
+    assert_eq!(h.session().doc.undo_label(), Some("Clear note"));
     // The Regions menu adds a marker at the cursor too.
     h.studio.ws.sample.selection = None;
     h.studio.ws.sample.cursor = Some(0.05);

@@ -33,6 +33,8 @@ pub struct SampleState {
     mark_menu: Option<(usize, Rect)>,
     /// The marker being renamed.
     renaming: Option<Id>,
+    /// The region whose note is being typed.
+    noting: Option<Id>,
     /// A press on a marker, region or region edge: the widget, where it
     /// went down (x, pixels), how far the grabbed point is from what it
     /// moves (seconds), and whether it has moved far enough to drag.
@@ -683,7 +685,16 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
         for (i, m) in marks.iter().enumerate() {
             let x0 = x_of(m.start);
             let x1 = m.end.map_or(x0, x_of);
-            let label_w = ui.measure(&m.name, t.caption).x + 8.0;
+            // A region's note, when it has one, follows its name.
+            let label = match m.pitch.filter(|_| m.end.is_some()) {
+                Some(p) => format!(
+                    "{}  {}",
+                    m.name,
+                    crate::util::note_name(p.round().clamp(0.0, 127.0) as u8)
+                ),
+                None => m.name.clone(),
+            };
+            let label_w = ui.measure(&label, t.caption).x + 8.0;
             let hit = Rect {
                 x: x0,
                 y: mark_lane.y + 2.0,
@@ -710,7 +721,7 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
                     w: (hit.w - 6.0).max(0.0),
                     ..hit
                 },
-                &m.name,
+                &label,
                 t.caption,
                 t.text_dim,
                 Align::Start,
@@ -849,15 +860,42 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
         if let Some((i, at)) = ws.sample.mark_menu
             && let Some(m) = marks.get(i)
         {
-            let items = [MenuItem::new("Rename…"), MenuItem::new("Remove")];
+            let mut items = vec![MenuItem::new("Rename…"), MenuItem::new("Remove")];
+            if m.end.is_some() {
+                // A region's note: where a Sampler in zone mode plays it.
+                items.push(MenuItem::Separator);
+                items.push(MenuItem::new("Set note…"));
+                items.push(MenuItem::new("Clear note").enabled(m.pitch.is_some()));
+            }
             match ui.menu(mark_menu, vec2(at.x, at.bottom() + 4.0), &items) {
                 Some(0) => crate::rename::open(ui, W::new(("sample-mark-rename", clip_id)), at, &m.name),
                 Some(1) => s.remove_audio_marker(asset, m.id),
+                Some(3) => {
+                    let now = m
+                        .pitch
+                        .map_or(60, |p| p.round().clamp(0.0, 127.0) as u8);
+                    crate::rename::open(
+                        ui,
+                        W::new(("sample-mark-note", clip_id)),
+                        at,
+                        &crate::util::note_name(now),
+                    );
+                }
+                Some(4) => s.set_region_pitch(asset, m.id, None),
                 _ => {}
             }
             if !ui.is_popup_open(mark_menu) {
                 ws.sample.renaming = Some(m.id);
+                ws.sample.noting = Some(m.id);
                 ws.sample.mark_menu = None;
+            }
+        }
+        if let Some(text) = crate::rename::show(ui, W::new(("sample-mark-note", clip_id)))
+            && let Some(id) = ws.sample.noting
+        {
+            match crate::util::parse_note(&text) {
+                Some(k) => s.set_region_pitch(asset, id, Some(f32::from(k))),
+                None => s.notify("Type a note such as C3, F#2 or a MIDI number", true),
             }
         }
         if let Some(name) = crate::rename::show(ui, W::new(("sample-mark-rename", clip_id)))
