@@ -7,6 +7,7 @@
 
 mod audio;
 pub use audio::PitchAnalysis;
+pub use sample_edit::{AudioEdit, AudioStats, NORMALIZE_DBFS, audio_stats};
 pub mod audition;
 mod bounce;
 mod compile;
@@ -17,6 +18,7 @@ mod io;
 mod perform;
 mod plugins;
 mod record;
+pub mod sample_edit;
 mod samples;
 pub mod template;
 
@@ -147,6 +149,7 @@ pub struct Session {
     samples: SampleLoader,
     plugins: PluginRegistry,
     bounce: Option<bounce::Bounce>,
+    sample_edit: Option<sample_edit::SampleEditJob>,
     perform: Option<perform::Performance>,
     notice: Option<Notice>,
     compensation_notice: Option<String>,
@@ -253,6 +256,7 @@ impl Session {
             samples: SampleLoader::new(),
             plugins,
             bounce: None,
+            sample_edit: None,
             perform: None,
             notice: None,
             compensation_notice: None,
@@ -302,6 +306,7 @@ impl Session {
             self.compensation_notice = error;
         }
         self.poll_bounce();
+        self.poll_audio_edit();
         self.poll_stretches();
         self.poll_analyses();
         self.extend_performance();

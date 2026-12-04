@@ -695,3 +695,110 @@ fn a_comp_join_between_takes_crossfades_without_a_dip() {
         assert!(low > steady * 0.95, "dip at {join}: {low} vs {steady}");
     }
 }
+
+#[test]
+fn an_audio_edit_makes_a_new_file_and_undo_goes_back() {
+    let dir = Scratch::new();
+    let wav = dir.path("steady.wav");
+    write_wav(&wav, &[&vec![0.25f32; 48_000]], 48_000, WavFormat::FLOAT32).unwrap();
+    let mut s = session();
+    s.set_recordings_dir(Some(dir.path("edits")));
+    let l0 = lane(&s, 0);
+    let id = s.add_audio_clip(l0, Time::ZERO, &wav).unwrap();
+    let before = first_clip(&s);
+    let (old, _) = clip_parts(&before);
+    s.edit_audio(id, Some((0.25, 0.5)), crate::AudioEdit::Silence)
+        .unwrap();
+    assert!(s.audio_edit_busy());
+    assert!(
+        s.edit_audio(id, None, crate::AudioEdit::Invert).is_err(),
+        "one edit at a time"
+    );
+    wait(&mut s, "edit", |s| !s.audio_edit_busy());
+    let after = first_clip(&s);
+    let (new, _) = clip_parts(&after);
+    assert_ne!(new, old, "the clip plays a new file");
+    assert_eq!(s.doc.undo_label(), Some("Silence"));
+    // Only the asset changed.
+    let mut same = after.clone();
+    same.content = before.content.clone();
+    assert_eq!(same, before);
+    // The new file holds the edit; the source is untouched.
+    let asset = s.project().asset(new).unwrap().clone();
+    let edited = peel_media::decode_file(s.asset_path(&asset)).unwrap();
+    assert_eq!(edited.channels[0].len(), 48_000);
+    assert_eq!(edited.channels[0][100], 0.25);
+    assert_eq!(edited.channels[0][18_000], 0.0);
+    assert_eq!(read_wav(&wav)[18_000], 0.25);
+    // Its buffer was ready before the switch, so nothing waits to load.
+    assert!(s.sample(new).is_some());
+    s.doc.undo();
+    assert_eq!(clip_parts(&first_clip(&s)).0, old);
+    s.doc.redo();
+    assert_eq!(clip_parts(&first_clip(&s)).0, new);
+    // An edit that changes nothing adds no undo step.
+    let rev = s.doc.revision();
+    s.edit_audio(id, Some((0.25, 0.5)), crate::AudioEdit::Gain(0.0))
+        .unwrap();
+    wait(&mut s, "no-op edit", |s| !s.audio_edit_busy());
+    assert_eq!(s.doc.revision(), rev);
+}
+
+#[test]
+fn an_audio_edit_moves_a_whole_comp_to_the_new_file() {
+    let dir = Scratch::new();
+    let wav = dir.path("takes.wav");
+    write_wav(
+        &wav,
+        &[&vec![0.5f32; 48_000 * 4]],
+        48_000,
+        WavFormat::FLOAT32,
+    )
+    .unwrap();
+    let mut s = session();
+    s.set_recordings_dir(Some(dir.path("edits")));
+    let l0 = lane(&s, 0);
+    let id = s.add_audio_clip(l0, Time::ZERO, &wav).unwrap();
+    let other = s.add_audio_clip(l0, Time::beats(32), &wav).unwrap();
+    let group = Id::new();
+    s.doc.edit("Takes", |p| {
+        let arr = p.arrangement_mut();
+        let base = arr.clips.iter().find(|c| c.id == id).unwrap().clone();
+        arr.clips.retain(|c| c.id != id);
+        for n in 1..=2u32 {
+            let mut c = base.clone();
+            if n == 2 {
+                c.id = Id::new();
+            }
+            c.length = Time::beats(8);
+            c.muted = n != 2;
+            if let ClipContent::Audio { take, .. } = &mut c.content {
+                *take = Some(peel_document::Take {
+                    group,
+                    number: n,
+                    active: n == 2,
+                    comp: None,
+                });
+            }
+            arr.clips.push(c);
+        }
+        assert!(arr.comp_take(id, Time::beats(2), Time::beats(4), 1));
+    });
+    let targets = s.audio_edit_targets(id);
+    assert!(targets.len() >= 4, "every take piece: {}", targets.len());
+    assert!(
+        !targets.contains(&other),
+        "a separate use keeps the original"
+    );
+    s.edit_audio(id, None, crate::AudioEdit::Gain(-6.0))
+        .unwrap();
+    wait(&mut s, "edit", |s| !s.audio_edit_busy());
+    let arr = s.project().arrangement();
+    let asset_of = |c: Id| match arr.clips.iter().find(|x| x.id == c).unwrap().content {
+        ClipContent::Audio { asset, .. } => asset,
+        _ => unreachable!(),
+    };
+    let new = asset_of(id);
+    assert!(targets.iter().all(|t| asset_of(*t) == new));
+    assert_ne!(asset_of(other), new);
+}

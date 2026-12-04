@@ -138,6 +138,13 @@ impl SampleLoader {
         self.cache.get(&id).cloned()
     }
 
+    /// Adds an asset decoded elsewhere (an edit made on a worker).
+    pub fn insert(&mut self, id: Id, buf: Arc<SampleBuffer>, peaks: Arc<Peaks>) {
+        self.pending.remove(&id);
+        self.cache.insert(id, buf);
+        self.peaks.insert(id, peaks);
+    }
+
     /// Forgets decoded assets that are not in `keep` (after a project is
     /// replaced). The engine keeps whatever it is still playing.
     pub fn retain_assets(&mut self, keep: &HashSet<Id>) {

@@ -44,6 +44,21 @@ pub fn inherit_audio_credits(project: &mut Project, asset: &AudioAsset) {
     }
 }
 
+/// A file made from credited audio (an edit of it) carries its credit.
+pub fn inherit_credit(project: &mut Project, from_hash: &str, to_hash: &str) {
+    let Some(hashes) = project
+        .extensions
+        .get_mut(KEY)
+        .and_then(|v| v.as_array_mut())
+    else {
+        return;
+    };
+    let credited = hashes.iter().any(|h| h.as_str() == Some(from_hash));
+    if credited && !hashes.iter().any(|h| h.as_str() == Some(to_hash)) {
+        hashes.push(serde_json::Value::String(to_hash.to_string()));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
