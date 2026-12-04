@@ -986,15 +986,23 @@ fn sample_view(ui: &mut Ui, body: &mut Rect, dev: &DeviceInstance, s: &mut Sessi
         let mut sorted = keys.clone();
         sorted.sort_by(f32::total_cmp);
         let mut zones_n = 0;
+        let mut layered = 0;
+        let mut in_zone = 0;
         let mut last = f32::NEG_INFINITY;
         for k in &sorted {
             if k - last > 0.5 {
                 zones_n += 1;
                 last = *k;
+                in_zone = 1;
+            } else {
+                in_zone += 1;
+                if in_zone == 2 {
+                    layered += 1;
+                }
             }
         }
-        let layers = if keys.len() > zones_n {
-            format!(", {} layers", keys.len())
+        let layers = if layered > 0 {
+            format!(", {layered} layered")
         } else {
             String::new()
         };

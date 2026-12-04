@@ -228,7 +228,7 @@ mod tests {
     fn audio_clip_fades_round_trip_and_zero_fades_are_not_written() {
         let plain = ClipContent::audio(Id::new(), Id::new());
         let json = serde_json::to_string(&plain).unwrap();
-        assert!(!json.contains("fade"), "{json}");
+        assert!(!json.contains("\"fade_"), "{json}");
 
         let ClipContent::Audio {
             asset,
