@@ -833,7 +833,7 @@ fn insert_row(
     ui.scene.circle(
         dot_r.center(),
         if dot.hovered { 4.0 } else { 3.0 },
-        if dev.bypass { t.text_faint } else { t.play },
+        if dev.bypass { t.text_faint } else { t.accent },
     );
     ui.tooltip(&dot, if dev.bypass { "Enable" } else { "Bypass" });
     let label = ui.fit_text(name, t.caption, inner.w - 4.0);

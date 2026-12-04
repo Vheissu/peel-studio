@@ -514,7 +514,7 @@ fn track(ui: &mut Ui, r: Rect, id: Id, s: &mut Session, ws: &mut Workspace) {
             W::new(("insp-bypass", did)),
             hr.cut_left(20.0),
             !dev.bypass,
-            t.play,
+            t.accent,
         );
         ui.tooltip(&led, if dev.bypass { "Enable" } else { "Bypass" });
         if led.clicked {

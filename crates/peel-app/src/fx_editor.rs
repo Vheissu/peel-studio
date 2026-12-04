@@ -280,8 +280,11 @@ fn header(
             );
             let mut inner = cell.shrink2(8.0, 0.0);
             let dot = inner.cut_left(10.0);
-            ui.scene
-                .circle(dot.center(), 3.0, if *byp { t.text_faint } else { t.play });
+            ui.scene.circle(
+                dot.center(),
+                3.0,
+                if *byp { t.text_faint } else { t.accent },
+            );
             inner.cut_left(4.0);
             ui.text(
                 inner,

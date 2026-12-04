@@ -180,7 +180,7 @@ pub fn draw(ui: &mut Ui, data: WelcomeData) -> Option<WelcomeAction> {
             W::new("welcome-startup"),
             tr.cut_left(22.0),
             *data.show_at_startup,
-            t.play,
+            t.accent,
         );
         if led.clicked {
             *data.show_at_startup = !*data.show_at_startup;
