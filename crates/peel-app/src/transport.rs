@@ -75,7 +75,7 @@ impl Fit {
     }
 
     fn right(&self, meter_on: bool) -> f32 {
-        let export = if self.export_label { 92.0 } else { 36.0 };
+        let export = if self.export_label { 64.0 } else { 30.0 };
         let meter = if meter_on && self.meter {
             12.0 + 96.0 + 10.0 + if self.load_text { 46.0 } else { 18.0 }
         } else {
@@ -218,18 +218,21 @@ pub fn draw(ui: &mut Ui, r: Rect, win: &WindowControl, studio: &mut Studio) {
 
     // ---- Right: Export (the bar's one primary action), save, open, meter.
     let mut right = row;
-    let export_r = right.cut_right(if fit.export_label { 92.0 } else { 36.0 });
+    let export_r = right.cut_right(if fit.export_label { 64.0 } else { 30.0 });
     let export = ui.interact_button(W::new("export"), export_r, "Export");
     {
         let er = export.rect;
         let hot = ui.animate_bool(W::new("export-hot"), export.hovered);
-        ui.scene.rect(er, t.radius_m, t.accent.lighten(hot * 0.08));
-        if fit.export_label {
-            let mut inner = er.shrink2(12.0, 0.0);
-            ui.icon(inner.cut_left(16.0), icons::EXPORT, 15.0, t.text_on_accent);
-            ui.text(inner, "Export", t.label, t.text_on_accent, Align::Center);
+        let fill = if export.active {
+            t.control_active
         } else {
-            ui.icon(er, icons::EXPORT, 16.0, t.text_on_accent);
+            t.control.mix(t.control_hover, hot)
+        };
+        ui.scene.rect(er, t.radius_m, fill);
+        if fit.export_label {
+            ui.text(er, "Export", t.label, t.text, Align::Center);
+        } else {
+            ui.icon(er, icons::EXPORT, 15.0, t.text);
         }
         if export.hovered {
             ui.set_cursor(peel_ui::CursorIcon::Pointer);

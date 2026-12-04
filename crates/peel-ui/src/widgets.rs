@@ -300,8 +300,8 @@ impl Ui {
         resp
     }
 
-    /// A transport key: a raised cap with a filled icon, which takes
-    /// `on_color` when the function it starts is running.
+    /// A transport key: a flat cap with a filled icon. The icon takes
+    /// `on_color` when the function it starts is running; the cap stays.
     pub fn key_button(
         &mut self,
         id: Id,
@@ -318,9 +318,13 @@ impl Ui {
         let hot = self.animate_bool(id, resp.hovered);
         let k = self.animate_bool(id.with("on"), on);
         let cap = r.shrink2(1.0, 0.0);
-        let fill = t.control.mix(t.control_hover, hot).mix(on_color, k);
-        self.keycap(cap, t.radius_s + 1.0, fill, resp.active);
-        let ink = t.text_dim.mix(t.text, hot).mix(t.bg, k);
+        let fill = if resp.active {
+            t.control_active
+        } else {
+            t.control.mix(t.control_hover, hot)
+        };
+        self.keycap(cap, t.radius_s, fill, resp.active);
+        let ink = t.text_dim.mix(t.text, hot).mix(on_color, k);
         self.icon_fill(r, icon, size, ink);
         if resp.hovered {
             self.set_cursor(CursorIcon::Pointer);
