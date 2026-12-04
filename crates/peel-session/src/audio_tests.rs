@@ -2006,3 +2006,20 @@ fn region_pitch_handles_short_notes_and_the_detector_range() {
     let inside = pitch_of(pluck(74.0, 0.6, 0.6));
     assert!(inside.is_some_and(|p| (p - 74.0).abs() < 0.1), "{inside:?}");
 }
+
+#[test]
+fn slices_carry_each_regions_peak_for_velocity_layers() {
+    // Two half-second stretches, the second louder and on the right only.
+    let left: Vec<f32> = (0..48_000)
+        .map(|i| if i < 24_000 { 0.25 } else { 0.0 })
+        .collect();
+    let right: Vec<f32> = (0..48_000)
+        .map(|i| if i < 24_000 { 0.0 } else { -0.75 })
+        .collect();
+    let buf = SampleBuffer::new("two", 48_000.0, vec![left, right]);
+    let slices =
+        crate::slices_for(&[(0.0, 0.5, Some(48.0)), (0.5, 1.0, Some(48.0))], &buf).unwrap();
+    assert_eq!(slices[0].level, 0.25);
+    assert_eq!(slices[1].level, 0.75, "the loudest sample of any channel");
+    assert_eq!((slices[1].start, slices[1].end), (24_000, 48_000));
+}

@@ -207,7 +207,10 @@ each, into a playable instrument. It finds each region's pitch (skipping
 the attack, and leaving out hits, noise and notes below about E2), then
 adds a Sampler with **Keys: Zones**: every key plays the region whose
 pitch is nearest, retuned to that key, so a note recorded slightly sharp
-plays in tune. The Sampler's waveform names each zone's note. The first
+plays in tune. Regions on the same note become velocity layers: soft
+playing picks the quietest recording and hard playing the loudest, with
+the range shared evenly between them. The Sampler's waveform names each
+zone's note. The first
 time, finding the pitches takes a moment, and a notice says when the
 Sampler is added. Pitches belong to the regions and are kept when the
 project is saved. Running it again finds them afresh (and adds another

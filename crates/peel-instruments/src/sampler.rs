@@ -40,6 +40,10 @@ const FINE: ParamId = 6;
 const KEYTRACK: ParamId = 7;
 const SLICE: ParamId = 8;
 
+/// Slices within this many semitones of each other are one note's
+/// velocity layers in zone mode.
+const LAYER_SEMITONES: f32 = 0.5;
+
 /// What a Sampler's keys play.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum KeyMap {
@@ -676,18 +680,35 @@ impl Synth for Sampler {
                 i.and_then(|i| self.slices.as_deref()?.get(i))
                     .and_then(slice)
             }
-            KeyMap::Zones => self
-                .slices
-                .as_deref()
-                .unwrap_or_default()
-                .iter()
-                .filter_map(slice)
-                .filter_map(|s| Some((s, s.pitch.filter(|p| p.is_finite())?)))
-                .min_by(|(_, a), (_, b)| {
-                    let (da, db) = ((key as f32 - a).abs(), (key as f32 - b).abs());
-                    da.total_cmp(&db).then(a.total_cmp(b))
+            KeyMap::Zones => {
+                let all = self.slices.as_deref().unwrap_or_default();
+                let pitched = || {
+                    all.iter()
+                        .filter_map(slice)
+                        .filter_map(|s| Some((s, s.pitch.filter(|p| p.is_finite())?)))
+                };
+                let nearest = pitched()
+                    .min_by(|(_, a), (_, b)| {
+                        let (da, db) = ((key as f32 - a).abs(), (key as f32 - b).abs());
+                        da.total_cmp(&db).then(a.total_cmp(b))
+                    })
+                    .map(|(_, p)| p);
+                // Slices on the nearest note are velocity layers, quietest
+                // first: the velocity picks one (no allocation here).
+                nearest.and_then(|note| {
+                    let layer = |p: f32| (p - note).abs() <= LAYER_SEMITONES;
+                    let below = |s: &Slice| {
+                        pitched()
+                            .filter(|&(o, p)| layer(p) && (o.level, o.start) < (s.level, s.start))
+                            .count()
+                    };
+                    let n = pitched().filter(|&(_, p)| layer(p)).count();
+                    let rank = ((velocity.clamp(0.0, 1.0) * n as f32) as usize).min(n - 1);
+                    pitched()
+                        .find(|&(s, p)| layer(p) && below(&s) == rank)
+                        .map(|(s, _)| s)
                 })
-                .map(|(s, _)| s),
+            }
         };
         if self.key_map != KeyMap::Pitch && picked.is_none() {
             self.pool.voices[slot].active = false;

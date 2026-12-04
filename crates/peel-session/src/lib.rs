@@ -141,10 +141,19 @@ pub(crate) fn slices_for(regions: &[SliceSpan], buf: &SampleBuffer) -> Option<pe
     Some(
         regions
             .iter()
-            .map(|&(a, b, pitch)| peel_dsp::Slice {
-                start: at(a),
-                end: at(b),
-                pitch,
+            .map(|&(a, b, pitch)| {
+                let (start, end) = (at(a), at(b));
+                let level = buf
+                    .channels
+                    .iter()
+                    .flat_map(|c| c.get(start..end).unwrap_or_default())
+                    .fold(0.0f32, |m, v| m.max(v.abs()));
+                peel_dsp::Slice {
+                    start,
+                    end,
+                    pitch,
+                    level,
+                }
             })
             .collect(),
     )

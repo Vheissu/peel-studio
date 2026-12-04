@@ -1,10 +1,12 @@
-/// One slice of a sample: frames `start..end`, and the pitch it sounds at
-/// (fractional MIDI note) when known.
+/// One slice of a sample: frames `start..end`, the pitch it sounds at
+/// (fractional MIDI note) when known, and its peak level, which orders
+/// slices on the same note as velocity layers.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Slice {
     pub start: usize,
     pub end: usize,
     pub pitch: Option<f32>,
+    pub level: f32,
 }
 
 impl Slice {
@@ -13,6 +15,7 @@ impl Slice {
             start,
             end,
             pitch: None,
+            level: 0.0,
         }
     }
 }

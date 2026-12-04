@@ -982,10 +982,26 @@ fn sample_view(ui: &mut Ui, body: &mut Rect, dev: &DeviceInstance, s: &mut Sessi
         let note = |p: f32| crate::util::note_name(p.round().clamp(0.0, 127.0) as u8);
         let lo = keys.iter().copied().fold(f32::INFINITY, f32::min);
         let hi = keys.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        match keys.len() {
+        // Regions on the same note are one zone's velocity layers.
+        let mut sorted = keys.clone();
+        sorted.sort_by(f32::total_cmp);
+        let mut zones_n = 0;
+        let mut last = f32::NEG_INFINITY;
+        for k in &sorted {
+            if k - last > 0.5 {
+                zones_n += 1;
+                last = *k;
+            }
+        }
+        let layers = if keys.len() > zones_n {
+            format!(", {} layers", keys.len())
+        } else {
+            String::new()
+        };
+        match zones_n {
             0 => format!("{name}  ·  no pitched regions"),
-            1 => format!("{name}  ·  1 zone at {}", note(lo)),
-            n => format!("{name}  ·  {n} zones, {}–{}", note(lo), note(hi)),
+            1 => format!("{name}  ·  1 zone at {}{layers}", note(lo)),
+            n => format!("{name}  ·  {n} zones, {}–{}{layers}", note(lo), note(hi)),
         }
     } else if slicing {
         match regions.len() {

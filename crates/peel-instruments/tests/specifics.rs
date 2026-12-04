@@ -178,6 +178,7 @@ fn sampler_zone_mode_plays_the_nearest_pitched_slice_retuned() {
         start: a,
         end: b,
         pitch,
+        level: 0.5,
     };
     let slices: peel_dsp::Slices = vec![
         zone(0, n, Some(57.0)),
@@ -218,6 +219,53 @@ fn sampler_zone_mode_plays_the_nearest_pitched_slice_retuned() {
     d.reset();
     let (l, _) = render(d.as_mut(), &[note_on(0, 60, 1.0, 1)], n, 256);
     assert!(peak(&l) < 1e-6);
+}
+
+#[test]
+fn sampler_zone_mode_picks_velocity_layers_quietest_first() {
+    // Three recordings labelled A3 (57) at three levels; each is tuned a
+    // little apart (220, 230, 240 Hz) so the output shows which one played.
+    let n = (SR * 0.5) as usize;
+    let tone = |hz: f32, amp: f32| {
+        (0..n).map(move |i| amp * (i as f32 * hz * std::f32::consts::TAU / SR).sin())
+    };
+    let ch: Vec<f32> = tone(240.0, 0.9)
+        .chain(tone(220.0, 0.2))
+        .chain(tone(230.0, 0.5))
+        .collect();
+    let mut d = sampler_with(Arc::new(SampleBuffer::new(
+        "layers",
+        SR,
+        vec![ch.clone(), ch],
+    )));
+    let layer = |i: usize, level: f32| peel_dsp::Slice {
+        start: i * n,
+        end: (i + 1) * n,
+        pitch: Some(57.0),
+        level,
+    };
+    let _ = d.set_slices(Some(
+        vec![layer(0, 0.9), layer(1, 0.2), layer(2, 0.5)].into(),
+    ));
+    set(d.as_mut(), "sample.slice", 2.0);
+    let freq = |d: &mut Box<dyn Device>, vel: f32| {
+        d.reset();
+        let (l, _) = render(d.as_mut(), &[note_on(0, 57, vel, 1)], n, 256);
+        detect_pitch(&l[2_000..n - 4_000], SR)
+    };
+    for (vel, want) in [
+        (0.1f32, 220.0f32),
+        (0.3, 220.0),
+        (0.5, 230.0),
+        (0.7, 240.0),
+        (1.0, 240.0),
+    ] {
+        let f = freq(&mut d, vel);
+        assert!(
+            (f / want - 1.0).abs() < 0.01,
+            "velocity {vel}: {f} Hz, expected {want}"
+        );
+    }
 }
 
 #[test]
