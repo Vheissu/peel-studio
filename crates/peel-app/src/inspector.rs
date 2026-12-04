@@ -61,7 +61,7 @@ pub fn draw(ui: &mut Ui, r: Rect, s: &mut Session, ws: &mut Workspace) -> bool {
     match focus {
         Some(Focus::Channel(id)) => channel(ui, body, id, s, ws),
         Some(Focus::Track(id)) => track(ui, body, id, s, ws),
-        Some(Focus::Clip(id)) => audio_clip(ui, body, id, s),
+        Some(Focus::Clip(id)) => audio_clip(ui, body, id, s, ws),
         None => {
             // Restrained empty state: one line, plus a hint when hints are on.
             let mut c = body;
@@ -1490,7 +1490,7 @@ fn edit_audio_clip(
     }
 }
 
-fn audio_clip(ui: &mut Ui, r: Rect, id: Id, s: &mut Session) {
+fn audio_clip(ui: &mut Ui, r: Rect, id: Id, s: &mut Session, ws: &mut Workspace) {
     let t = ui.theme.clone();
     let Some(clip) = audio_clip_of(s, id) else {
         return;
@@ -1580,6 +1580,17 @@ fn audio_clip(ui: &mut Ui, r: Rect, id: Id, s: &mut Session) {
         ui.scene.outline(lit, 2.0, 1.0, t.accent.alpha(0.5));
     } else {
         ui.text(wave, "Loading", t.caption, t.text_faint, Align::Center);
+    }
+    // The overview opens the audio editor on the file.
+    let open = ui.interact(W::new(("clip-wave", id)), wave);
+    ui.name(&open, "Open in the audio editor");
+    if open.hovered {
+        ui.set_cursor(peel_ui::CursorIcon::Pointer);
+        ui.scene.outline(wave, t.radius_m, 1.0, t.line_strong);
+    }
+    ui.tooltip(&open, "Open in the audio editor");
+    if open.clicked {
+        crate::sample_editor::open(ws, id);
     }
 
     // Gain, reverse, normalize.

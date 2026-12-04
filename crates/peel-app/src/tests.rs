@@ -5311,3 +5311,29 @@ fn the_audio_editor_silences_a_dragged_selection() {
     assert!(!h.studio.ws.sample.is_open());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_inspector_waveform_opens_the_audio_editor() {
+    let mut h = Harness::new();
+    let dir = temp_scripts_dir("inspector-wave");
+    std::fs::create_dir_all(&dir).unwrap();
+    let wav = dir.join("tone.wav");
+    peel_media::write_wav(
+        &wav,
+        &[&vec![0.1f32; 4_800]],
+        48_000,
+        peel_media::WavFormat::FLOAT32,
+    )
+    .unwrap();
+    let lane = h.session().project().arrangement().tracks[0].id;
+    let id = h
+        .studio
+        .session
+        .add_audio_clip(lane, Time::beats(40), &wav)
+        .unwrap();
+    h.studio.ws.focus = Some(crate::workspace::Focus::Clip(id));
+    h.frames(2);
+    h.click(W::new(("clip-wave", id)));
+    assert_eq!(h.studio.ws.sample.clip, Some(id));
+    let _ = std::fs::remove_dir_all(&dir);
+}
