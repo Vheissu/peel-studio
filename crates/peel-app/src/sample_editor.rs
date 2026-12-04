@@ -282,10 +282,19 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
         bar.cut_left(10.0);
         let more_r = bar.cut_left(ui.measure("More", t.label).x + 22.0);
         let more = ui.button(W::new(("sample-more", clip_id)), more_r, "More");
-        ui.tooltip(&more, "Reverse, channels, trimming, markers, slicing and regions");
+        ui.tooltip(&more, "Reverse, channels, trimming silence and new clips");
         let menu_id = W::new(("sample-more-menu", clip_id));
         if more.clicked {
             ui.open_popup(menu_id, more_r);
+        }
+        // Markers, slicing and what regions become, in their own menu.
+        bar.cut_left(4.0);
+        let regions_r = bar.cut_left(ui.measure("Regions", t.label).x + 22.0);
+        let regions_btn = ui.button(W::new(("sample-regions", clip_id)), regions_r, "Regions");
+        ui.tooltip(&regions_btn, "Markers, slicing, and regions as clips, samplers or files");
+        let regions_menu = W::new(("sample-regions-menu", clip_id));
+        if regions_btn.clicked {
+            ui.open_popup(regions_menu, regions_r);
         }
         let stereo = channels_of(&info) >= 2;
         let has_regions = info
@@ -318,19 +327,6 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
             MenuItem::new("Trim silence").enabled(trim.is_some()),
             MenuItem::Separator,
             MenuItem::new("New clip from selection").enabled(ws.sample.selection.is_some()),
-            MenuItem::Separator,
-            MenuItem::new(if ws.sample.selection.is_some() {
-                "Add region"
-            } else {
-                "Add marker"
-            })
-            .shortcut("M")
-            .enabled(ws.sample.selection.is_some() || ws.sample.cursor.is_some()),
-            MenuItem::new("Slice at transients"),
-            MenuItem::new("Regions to clips").enabled(has_regions),
-            MenuItem::new("Regions to samplers").enabled(has_regions && !s.region_job_busy()),
-            MenuItem::new("Slices to pattern").enabled(has_regions && !s.region_job_busy()),
-            MenuItem::new("Export regions…").enabled(has_regions && !s.region_job_busy()),
         ];
         let mut add_mark = false;
         let mut trim_chosen = false;
@@ -339,39 +335,6 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
             Some(1) => chosen = Some(AudioEdit::SwapChannels),
             Some(2) => chosen = Some(AudioEdit::MixToMono),
             Some(4) if trim.is_some() => trim_chosen = true,
-            Some(8) => add_mark = true,
-            Some(11) => {
-                if let Err(e) = s.regions_to_samplers(asset) {
-                    s.notify(e, true);
-                }
-            }
-            Some(12) => {
-                if let Err(e) = s.slices_to_pattern(asset) {
-                    s.notify(e, true);
-                }
-            }
-            Some(13) => {
-                let start = s.recordings_dir();
-                if let Some(dir) = crate::dialogs::folder(&start)
-                    && let Err(e) = s.export_regions(asset, &dir)
-                {
-                    s.notify(e, true);
-                }
-            }
-            Some(9) => match s.slice_at_transients(asset, ws.sample.selection) {
-                Ok(n) => s.notify(
-                    format!("Added {n} slice{}", if n == 1 { "" } else { "s" }),
-                    false,
-                ),
-                Err(e) => s.notify(e, true),
-            },
-            Some(10) => match s.regions_to_clips(clip_id) {
-                Ok(n) => s.notify(
-                    format!("Added {n} clip{}", if n == 1 { "" } else { "s" }),
-                    false,
-                ),
-                Err(e) => s.notify(e, true),
-            },
             Some(6) => {
                 if let Some(range) = ws.sample.selection {
                     match s.clip_from_audio(clip_id, range) {
@@ -388,6 +351,53 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
                         }
                         Err(e) => s.notify(e, true),
                     }
+                }
+            }
+            _ => {}
+        }
+        let writing = s.region_job_busy();
+        let region_items = [
+            MenuItem::new(if ws.sample.selection.is_some() {
+                "Add region"
+            } else {
+                "Add marker"
+            })
+            .shortcut("M")
+            .enabled(ws.sample.selection.is_some() || ws.sample.cursor.is_some()),
+            MenuItem::new("Slice at transients"),
+            MenuItem::Separator,
+            MenuItem::new("Regions to clips").enabled(has_regions),
+            MenuItem::new("Regions to samplers").enabled(has_regions && !writing),
+            MenuItem::new("Slices to pattern").enabled(has_regions && !writing),
+            MenuItem::new("Export regions…").enabled(has_regions && !writing),
+        ];
+        let count = |n: usize, what: &str| format!("Added {n} {what}{}", if n == 1 { "" } else { "s" });
+        match ui.menu(regions_menu, vec2(regions_r.x, regions_r.bottom() + 4.0), &region_items) {
+            Some(0) => add_mark = true,
+            Some(1) => match s.slice_at_transients(asset, ws.sample.selection) {
+                Ok(n) => s.notify(count(n, "slice"), false),
+                Err(e) => s.notify(e, true),
+            },
+            Some(3) => match s.regions_to_clips(clip_id) {
+                Ok(n) => s.notify(count(n, "clip"), false),
+                Err(e) => s.notify(e, true),
+            },
+            Some(4) => {
+                if let Err(e) = s.regions_to_samplers(asset) {
+                    s.notify(e, true);
+                }
+            }
+            Some(5) => {
+                if let Err(e) = s.slices_to_pattern(asset) {
+                    s.notify(e, true);
+                }
+            }
+            Some(6) => {
+                let start = s.recordings_dir();
+                if let Some(dir) = crate::dialogs::folder(&start)
+                    && let Err(e) = s.export_regions(asset, &dir)
+                {
+                    s.notify(e, true);
                 }
             }
             _ => {}

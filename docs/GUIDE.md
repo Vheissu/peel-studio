@@ -168,14 +168,14 @@ silence, which crops the file to where its sound starts and ends (above
 selection, with this clip's settings, on the same lane at the first bar
 after it with room; no new file is written.
 
-Markers and regions belong to the file. **M** (or Add marker in More)
-drops a marker at the cursor, or makes a region of the selection. They
-show in the lane under the ruler: click one to go to it (a region
-selects itself), right-click to rename or remove it. **Slice at
+Markers and regions belong to the file, and the **Regions** menu holds
+what works on them. **M** (or Add marker) drops a marker at the cursor,
+or makes a region of the selection. They show in the lane under the
+ruler: click one to go to it (a region selects itself), right-click to
+rename or remove it. **Slice at
 transients** finds the hits in the selection (or the whole file) and adds
 a region from each to the next; slicing again replaces the slices made
-before. **Slices to pattern** then adds a
-Sampler channel per region and a pattern that plays each one where it
+before. **Slices to pattern** then adds a Sampler channel per region and a pattern that plays each one where it
 sits in the file, at the song's tempo, so the loop plays back from its
 slices and can be rearranged, re-pitched or processed hit by hit. **Regions to
 clips** makes a clip of each region along the lane, **Regions to
