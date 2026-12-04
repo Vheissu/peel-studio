@@ -127,6 +127,8 @@ pub struct Session {
     /// The engine has been seen running since the last Play.
     engine_started: bool,
     play_start: f64,
+    /// Seeks sent to the engine, to tell when its position has caught up.
+    seeks_sent: u64,
     metronome: bool,
     /// Bars clicked before Play starts the transport (0 is off).
     count_in: u32,
@@ -230,6 +232,7 @@ impl Session {
             pattern_recording_active: false,
             engine_started: false,
             play_start: 0.0,
+            seeks_sent: 0,
             metronome: false,
             count_in: 0,
             looping: true,
@@ -845,9 +848,18 @@ impl Session {
 
     pub fn seek(&mut self, beat: f64) {
         self.io.bridge.release_all();
-        let _ = self.engine.send(EngineCommand::Seek {
-            beat: beat.max(0.0),
-        });
+        if self
+            .engine
+            .send(EngineCommand::Seek {
+                beat: beat.max(0.0),
+            })
+            .is_ok()
+        {
+            self.seeks_sent = self
+                .seeks_sent
+                .max(self.engine.telemetry().seeks.load(Ordering::Relaxed))
+                + 1;
+        }
         self.play_start = beat.max(0.0);
     }
 
@@ -866,8 +878,17 @@ impl Session {
     }
 
     /// Playhead in quarter notes.
+    ///
+    /// Right after a seek the engine may not have applied it yet; until it
+    /// has, this is where the seek goes, so Play straight after a seek
+    /// starts there.
     pub fn position(&self) -> f64 {
-        self.engine.telemetry().beat()
+        let tele = self.engine.telemetry();
+        if tele.seeks.load(Ordering::Relaxed) < self.seeks_sent {
+            self.play_start
+        } else {
+            tele.beat()
+        }
     }
 
     /// Where the last seek or play started (Stop returns here).
@@ -2020,3 +2041,18 @@ mod sync_tests;
 
 #[cfg(test)]
 mod meter_tests;
+
+#[cfg(test)]
+mod seek_race_tests {
+    use super::*;
+
+    #[test]
+    fn play_straight_after_a_seek_starts_at_the_seek() {
+        let mut s = Session::new_silent(crate::template::beat_and_melody());
+        s.set_mode(PlayMode::Song);
+        s.seek(8.0);
+        s.play();
+        assert_eq!(s.start_position(), 8.0);
+        s.stop();
+    }
+}

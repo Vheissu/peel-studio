@@ -15,6 +15,9 @@ pub struct Telemetry {
     pub playing: AtomicBool,
     /// Beats of count-in still to click, 0 when not counting in.
     pub count_in: AtomicU32,
+    /// Seek commands applied so far, so the control side knows when the
+    /// reported position reflects its last seek.
+    pub seeks: AtomicU64,
     /// Latency of the compensated master path, in samples.
     pub compensation_latency: AtomicU32,
     /// Device latency reports, sampled by the callback without allocating.
@@ -81,6 +84,7 @@ impl Telemetry {
             analysis: crate::analysis::AnalysisTap::new(),
             playing: AtomicBool::new(false),
             count_in: AtomicU32::new(0),
+            seeks: AtomicU64::new(0),
             compensation_latency: AtomicU32::new(0),
             slot_latencies: zeros(MAX_SLOTS),
             slot_generations: (0..MAX_SLOTS).map(|_| AtomicU64::new(0)).collect(),

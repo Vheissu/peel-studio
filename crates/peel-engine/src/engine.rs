@@ -701,6 +701,7 @@ impl Engine {
                 self.transport.position = sane_beat(return_to);
             }
             EngineCommand::Seek { beat } if self.transport.count_in.is_some() => {
+                self.telemetry.seeks.fetch_add(1, Ordering::Relaxed);
                 let pos = self.start_beat(sane_beat(beat), true);
                 self.transport.position = pos;
                 if let Some(c) = self.transport.count_in.as_mut() {
@@ -708,6 +709,7 @@ impl Engine {
                 }
             }
             EngineCommand::Seek { beat } => {
+                self.telemetry.seeks.fetch_add(1, Ordering::Relaxed);
                 self.compensation.reset();
                 self.telemetry.analysis.invalidate();
                 self.release_sequence_notes(0);
