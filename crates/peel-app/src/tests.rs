@@ -5111,3 +5111,38 @@ fn a_perform_slot_menu_sets_gate_and_follow_and_a_gate_plays_while_held() {
         peel_session::SlotState::Playing
     );
 }
+
+#[test]
+fn a_scene_learns_a_pad_from_its_menu_and_escape_cancels_learning() {
+    let mut h = Harness::new();
+    h.click(W::new(("dock-tab", "Perform")));
+    h.frame();
+    let cell = h.rect(W::new(("perform-scene", 0usize))).center();
+    h.move_to(cell);
+    h.move_to(cell);
+    h.press(1);
+    h.release(1);
+    h.frame();
+    h.click(W::new(("perform-scene-menu", 0usize)).with(("item", 0usize)));
+    let target = peel_document::PadTarget::Scene { index: 0 };
+    assert_eq!(h.session().pad_learning(), Some(target));
+    named_key(&mut h, peel_ui::NamedKey::Escape, peel_ui::KeyCode::Escape);
+    assert_eq!(h.session().pad_learning(), None);
+    // Learn again and send a note: the scene gets it.
+    h.studio.session.learn_pad(target);
+    h.studio
+        .session
+        .handle_midi_event(peel_session::MidiEvent::NoteOn {
+            channel: 0,
+            key: 48,
+            velocity: 90,
+        });
+    h.frame();
+    assert_eq!(
+        h.session().project().arrangement().pad_for(target),
+        Some(peel_document::PadNote {
+            channel: 0,
+            key: 48
+        })
+    );
+}

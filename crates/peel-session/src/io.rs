@@ -34,6 +34,7 @@ pub use peel_midi_io::{MidiEvent, MidiPortInfo, PortSelection};
 mod controls;
 mod expression;
 mod mpe;
+pub(crate) mod pads;
 pub use controls::{MidiControlTarget, MidiLearnStatus, MidiMapping};
 pub use mpe::{MpeConfig, MpeMode};
 use peel_engine::RecordedPerformanceEvent;
@@ -91,6 +92,7 @@ pub struct RecordedPerformance {
 pub(crate) struct MidiBridge {
     live: Mutex<Option<LiveInput>>,
     controls: controls::ControlMailbox,
+    pub(crate) pads: pads::PadMailbox,
     hardware_enabled: AtomicBool,
     messages: AtomicU64,
     expression: expression::ExpressionState,
@@ -142,6 +144,21 @@ impl MidiBridge {
             return;
         }
         self.messages.fetch_add(1, Ordering::Relaxed);
+        // Pad notes launch Perform slots; they never reach an instrument.
+        let pad = match *event {
+            MidiEvent::NoteOn {
+                channel,
+                key,
+                velocity,
+            } => Some((channel, key, velocity > 0)),
+            MidiEvent::NoteOff { channel, key, .. } => Some((channel, key, false)),
+            _ => None,
+        };
+        if let Some((channel, key, on)) = pad
+            && self.pads.take(channel, key, on)
+        {
+            return;
+        }
         {
             let guard = self.live.lock().unwrap_or_else(PoisonError::into_inner);
             if !(hardware && !self.hardware_enabled.load(Ordering::Acquire))
@@ -646,6 +663,7 @@ impl Session {
     pub fn poll_midi(&mut self) {
         self.refresh_live_target();
         self.poll_midi_controls();
+        self.poll_pads();
         {
             let guard = self
                 .io

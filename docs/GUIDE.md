@@ -170,6 +170,13 @@ or Stop. Slots show their settings in a corner tag, such as "Once" or
 A change to a slot's settings applies from its next launch. Settings are
 saved with the arrangement.
 
+**Pads.** To launch from a controller, right-click a slot or a scene
+number, choose Learn pad, and hit a pad or key: its note now launches that
+slot or scene instead of playing an instrument. The note shows in the
+slot's tag, such as "C2 ch 10". A gate slot plays while the pad is held.
+Each note launches one thing, so learning a note again moves it. Escape
+stops learning, and Clear pad in the same menu frees the note.
+
 ## Export
 
 Open Export from the toolbar or press Cmd/Ctrl+E. Choose a mix or one file

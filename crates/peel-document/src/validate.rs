@@ -223,6 +223,12 @@ pub fn validate(p: &Project) -> Vec<Issue> {
         {
             issues.push(Issue::error("follow action time out of range"));
         }
+        if a.pads
+            .iter()
+            .any(|p| p.note.channel > 15 || p.note.key > 127)
+        {
+            issues.push(Issue::error("pad note out of range"));
+        }
         for c in &a.clips {
             unique(c.id, "clip", &mut issues);
             if !lanes.contains(&c.track) {

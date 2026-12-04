@@ -132,6 +132,10 @@ pub struct Session {
     /// A take heard across its whole comp without changing the comp:
     /// a clip of the comp and the take number.
     audition: Option<(Id, u32)>,
+    /// What the next controller note will be learned to.
+    pad_learn: Option<peel_document::PadTarget>,
+    /// The revision and arrangement the MIDI thread's pad notes match.
+    pads_synced: Option<(u64, Id)>,
     /// Where the last seek or stop sent the playhead, reported until the
     /// engine applies it.
     seek_target: f64,
@@ -240,6 +244,8 @@ impl Session {
             play_start: 0.0,
             seeks_sent: 0,
             audition: None,
+            pad_learn: None,
+            pads_synced: None,
             seek_target: 0.0,
             metronome: false,
             count_in: 0,

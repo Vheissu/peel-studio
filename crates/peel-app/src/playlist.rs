@@ -992,6 +992,9 @@ fn track_heads(ui: &mut Ui, r: Rect, v: &View, tracks: &[Track], s: &mut Session
                 arr.tracks.retain(|t| t.id != lane_id);
                 arr.clips.retain(|c| c.track != lane_id);
                 arr.launch.retain(|l| l.lane != lane_id);
+                arr.pads.retain(|pad| {
+                    !matches!(pad.target, peel_document::PadTarget::Slot { lane, .. } if lane == lane_id)
+                });
             }),
             _ => {}
         }
@@ -1210,6 +1213,7 @@ fn shown_ids(clips: &[Clip]) -> HashSet<Id> {
         markers: Vec::new(),
         loop_range: None,
         launch: Vec::new(),
+        pads: Vec::new(),
     };
     let hidden = arr.hidden_takes();
     clips
@@ -3034,6 +3038,7 @@ fn arrangement_menu(ui: &mut Ui, anchor: Rect, s: &mut Session) {
                 markers: Vec::new(),
                 loop_range: None,
                 launch: Vec::new(),
+                pads: Vec::new(),
             };
             let aid = arr.id;
             s.doc.edit("New arrangement", |p| {
@@ -3080,6 +3085,22 @@ fn arrangement_menu(ui: &mut Ui, anchor: Rect, s: &mut Session) {
                             lane: *lane_map.get(&l.lane)?,
                             ..*l
                         })
+                    })
+                    .collect(),
+                pads: src
+                    .pads
+                    .iter()
+                    .filter_map(|pad| {
+                        let target = match pad.target {
+                            peel_document::PadTarget::Slot { lane, source } => {
+                                peel_document::PadTarget::Slot {
+                                    lane: *lane_map.get(&lane)?,
+                                    source,
+                                }
+                            }
+                            scene => scene,
+                        };
+                        Some(peel_document::Pad { target, ..*pad })
                     })
                     .collect(),
             };

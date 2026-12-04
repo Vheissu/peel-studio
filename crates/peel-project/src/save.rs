@@ -268,7 +268,10 @@ fn has_takes(project: &Project) -> bool {
 }
 
 fn has_launch_settings(project: &Project) -> bool {
-    project.arrangements.iter().any(|a| !a.launch.is_empty())
+    project
+        .arrangements
+        .iter()
+        .any(|a| !a.launch.is_empty() || !a.pads.is_empty())
 }
 
 fn has_comps(project: &Project) -> bool {

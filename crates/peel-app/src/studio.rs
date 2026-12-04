@@ -721,6 +721,12 @@ impl Studio {
         if self.ws.comp.is_open() && !ui.any_popup() && ui.input.take_named(NamedKey::Escape) {
             crate::comp_editor::close(&mut self.ws);
         }
+        if self.session.pad_learning().is_some()
+            && !ui.any_popup()
+            && ui.input.take_named(NamedKey::Escape)
+        {
+            self.session.cancel_pad_learn();
+        }
         if ui.input.take_named(NamedKey::Escape) {
             self.session.stop_preview();
         }

@@ -50,8 +50,8 @@ isolated plugin workers and Audio Units on macOS.
 
 ## Phase 4: the rest of the specification
 
-Launch options (gate, one-shot, follow actions) are done. Still to
-come: controller pads, stem
+Launch options (gate, one-shot, follow actions) and learned controller
+pads are done. Still to come: stem
 separation and analysis,
 controller SDK, remote control, video, mastering assistant,
 localization, signed installers and auto-update.

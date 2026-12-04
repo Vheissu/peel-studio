@@ -12,7 +12,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use peel_document::{
-    Arrangement, Clip, ClipContent, Follow, FollowAction, Id, LaunchMode, Project, SlotLaunch, Time,
+    Arrangement, Clip, ClipContent, Follow, FollowAction, Id, LaunchMode, PadNote, PadTarget,
+    Project, SlotLaunch, Time,
 };
 
 use crate::{PlayMode, Session};
@@ -341,6 +342,115 @@ impl Session {
         });
     }
 
+    /// Waits for the next controller note and maps it to `target`. The
+    /// note does not play while learning.
+    pub fn learn_pad(&mut self, target: PadTarget) {
+        self.pad_learn = Some(target);
+        self.io.bridge.pads.set_learning(true);
+    }
+
+    pub fn cancel_pad_learn(&mut self) {
+        self.pad_learn = None;
+        self.io.bridge.pads.set_learning(false);
+    }
+
+    /// The target waiting for a note, while learning.
+    pub fn pad_learning(&self) -> Option<PadTarget> {
+        self.pad_learn
+    }
+
+    /// The pad target of a slot, for [`learn_pad`](Self::learn_pad).
+    pub fn slot_pad_target(&self, lane: Id, clip: Id) -> Option<PadTarget> {
+        let source = self
+            .project()
+            .arrangement()
+            .clips
+            .iter()
+            .find(|c| c.id == clip)?
+            .content
+            .source_id()?;
+        Some(PadTarget::Slot { lane, source })
+    }
+
+    /// Forgets the note of `target`.
+    pub fn clear_pad(&mut self, target: PadTarget) {
+        if self.project().arrangement().pad_for(target).is_some() {
+            self.doc.edit("Clear pad", |p| {
+                p.arrangement_mut().set_pad(target, None);
+            });
+        }
+    }
+
+    /// Learns notes, keeps the MIDI thread's pad notes current and plays
+    /// what pads were pressed. Called every frame.
+    pub(crate) fn poll_pads(&mut self) {
+        if let Some((channel, key)) = self.io.bridge.pads.take_learned()
+            && let Some(target) = self.pad_learn.take()
+        {
+            let note = PadNote { channel, key };
+            self.doc.edit("Learn pad", |p| {
+                p.arrangement_mut().set_pad(target, Some(note));
+            });
+        }
+        let key = (self.doc.revision(), self.project().active_arrangement);
+        if self.pads_synced != Some(key) {
+            self.pads_synced = Some(key);
+            let notes: Vec<(u8, u8)> = self
+                .project()
+                .arrangement()
+                .pads
+                .iter()
+                .map(|p| (p.note.channel, p.note.key))
+                .collect();
+            self.io.bridge.pads.set_mapped(notes.into_iter());
+        }
+        for (channel, key, on) in self.io.bridge.pads.drain() {
+            self.press_pad(PadNote { channel, key }, on);
+        }
+    }
+
+    /// What a pad press or release does: launch (or, for a gate, hold) its
+    /// slot, or launch its scene.
+    pub fn press_pad(&mut self, note: PadNote, on: bool) {
+        let pads: Vec<PadTarget> = self
+            .project()
+            .arrangement()
+            .pads
+            .iter()
+            .filter(|p| p.note == note)
+            .map(|p| p.target)
+            .collect();
+        for target in pads {
+            match target {
+                PadTarget::Scene { index } => {
+                    if on {
+                        self.launch_scene(index as usize);
+                    }
+                }
+                PadTarget::Slot { lane, source } => {
+                    let Some(clip) = lane_slots(self.project())
+                        .into_iter()
+                        .find(|(l, _)| *l == lane)
+                        .and_then(|(_, clips)| {
+                            clips
+                                .into_iter()
+                                .find(|c| c.content.source_id() == Some(source))
+                        })
+                    else {
+                        continue;
+                    };
+                    let gate = self.project().arrangement().launch_for(lane, source).mode
+                        == LaunchMode::Gate;
+                    match (on, gate) {
+                        (true, _) => self.launch(lane, clip.id),
+                        (false, true) => self.release_gate(lane, clip.id),
+                        (false, false) => {}
+                    }
+                }
+            }
+        }
+    }
+
     /// Releases a gate slot: it stops on the next beat, after sounding for
     /// at least a beat.
     pub fn release_gate(&mut self, lane: Id, clip: Id) {
@@ -584,6 +694,7 @@ impl Session {
             markers: Vec::new(),
             loop_range: None,
             launch: Vec::new(),
+            pads: Vec::new(),
         };
         let aid = arr.id;
         self.doc.edit("Capture performance", |p| {
@@ -870,6 +981,59 @@ mod tests {
         let l = launches(&s, lane);
         assert!(l.iter().any(|x| x.0 == a) && l.iter().any(|x| x.0 == b));
         assert!(l.windows(2).any(|w| w[0].0 == w[1].0), "Random may repeat");
+    }
+
+    fn note_on(channel: u8, key: u8) -> peel_midi_io::MidiEvent {
+        peel_midi_io::MidiEvent::NoteOn {
+            channel,
+            key,
+            velocity: 100,
+        }
+    }
+
+    #[test]
+    fn a_learned_pad_launches_its_slot_and_a_scene_pad_its_scene() {
+        let (mut s, lane, a, b) = two_slots();
+        let target = s.slot_pad_target(lane, b).unwrap();
+        s.learn_pad(target);
+        assert_eq!(s.pad_learning(), Some(target));
+        // The next note is learned, not played.
+        s.handle_midi_event(note_on(9, 36));
+        s.poll_midi();
+        assert_eq!(s.pad_learning(), None);
+        assert_eq!(s.doc.undo_label(), Some("Learn pad"));
+        assert_eq!(
+            s.project().arrangement().pad_for(target),
+            Some(PadNote {
+                channel: 9,
+                key: 36
+            })
+        );
+        // Pressing it launches the slot.
+        s.poll_midi();
+        s.handle_midi_event(note_on(9, 36));
+        s.poll_midi();
+        assert!(s.performing());
+        assert_eq!(launches(&s, lane).last().unwrap().0, b);
+        // Other notes are left alone.
+        assert!(!s.io.bridge.pads.take(9, 37, true));
+        // A note learned to a scene moves it to the scene: one note, one job.
+        s.learn_pad(PadTarget::Scene { index: 0 });
+        s.handle_midi_event(note_on(9, 36));
+        s.poll_midi();
+        let arr = s.project().arrangement();
+        assert_eq!(arr.pads.len(), 1);
+        assert_eq!(arr.pad_for(PadTarget::Scene { index: 0 }).unwrap().key, 36);
+        s.poll_midi();
+        s.handle_midi_event(note_on(9, 36));
+        s.poll_midi();
+        assert_eq!(launches(&s, lane).last().unwrap().0, a, "scene 0 is slot A");
+        s.clear_pad(PadTarget::Scene { index: 0 });
+        s.poll_midi();
+        assert!(
+            !s.io.bridge.pads.take(9, 36, true),
+            "a cleared pad plays again"
+        );
     }
 
     #[test]

@@ -192,6 +192,7 @@ pub fn rich_project(managed_asset: Option<peel_document::AudioAsset>) -> Project
         }],
         loop_range: Some((Time::beats(4), Time::new(35, 2))),
         launch: Vec::new(),
+        pads: Vec::new(),
     };
     if let Some(asset) = p.assets.iter().find(|a| a.managed) {
         main.clips.push(Clip {
@@ -236,6 +237,7 @@ pub fn rich_project(managed_asset: Option<peel_document::AudioAsset>) -> Project
         markers: vec![],
         loop_range: None,
         launch: Vec::new(),
+        pads: Vec::new(),
     };
     p.active_arrangement = alt.id;
     p.patterns = vec![Arc::new(triplets), Arc::new(steps)];

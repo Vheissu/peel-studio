@@ -1,6 +1,6 @@
 //! Performance view: launch lanes and scenes.
 
-use peel_document::{Follow, FollowAction, Id, LaunchMode};
+use peel_document::{Follow, FollowAction, Id, LaunchMode, PadNote, PadTarget};
 use peel_session::{PerformSlot as Slot, Session, SlotState};
 use peel_ui::{Align, CursorIcon, Id as W, MenuItem, Rect, Ui, icons, vec2};
 
@@ -124,13 +124,34 @@ pub fn draw(ui: &mut Ui, r: Rect, tools: Rect, s: &mut Session, _ws: &mut Worksp
                 t.control
             },
         );
+        let target = PadTarget::Scene { index: i as u32 };
+        learn_frame(ui, s, target, cell, pulse);
         let mut inner = cell.shrink2(8.0, 0.0);
         ui.icon(inner.cut_left(14.0), icons::PLAY, 11.0, t.text_dim);
         ui.text(inner, &format!("{}", i + 1), t.label, t.text, Align::Center);
-        ui.tooltip(&resp, "Launch this row");
+        if let Some(note) = s.project().arrangement().pad_for(target) {
+            let tag = Rect {
+                y: cell.bottom() - 16.0,
+                h: 14.0,
+                ..cell
+            };
+            ui.text(
+                tag,
+                &note_label(note),
+                t.caption,
+                t.text_faint,
+                Align::Center,
+            );
+        }
+        ui.tooltip(&resp, "Launch this row. Right-click to learn a pad.");
         if resp.clicked {
             s.launch_scene(i);
         }
+        let menu = W::new(("perform-scene-menu", i));
+        if resp.secondary_clicked {
+            ui.open_popup(menu, cell);
+        }
+        pad_menu(ui, menu, cell, target, s);
     }
 
     for (li, (lane, name, slots)) in lanes.iter().enumerate() {
@@ -203,7 +224,17 @@ pub fn draw(ui: &mut Ui, r: Rect, tools: Rect, s: &mut Session, _ws: &mut Worksp
             };
             ui.icon(inner.cut_left(16.0), icon, 12.0, ink);
             inner.cut_left(6.0);
-            let tag = launch_tag(slot);
+            let pad_target = s.slot_pad_target(*lane, slot.clip);
+            if let Some(target) = pad_target {
+                learn_frame(ui, s, target, cell, pulse);
+            }
+            let mut tag = launch_tag(slot);
+            if let Some(note) = pad_target.and_then(|tg| s.project().arrangement().pad_for(tg)) {
+                if !tag.is_empty() {
+                    tag.push_str(" · ");
+                }
+                tag.push_str(&note_label(note));
+            }
             if !tag.is_empty() && inner.w > 120.0 {
                 let w = ui.measure(&tag, t.caption).x + 4.0;
                 let tag_r = inner.cut_right(w);
@@ -288,6 +319,46 @@ enum SlotChoice {
     Mode(LaunchMode),
     Action(Option<FollowAction>),
     Bars(u32),
+    LearnPad,
+    ClearPad,
+}
+
+/// A pad note as a player reads it: note name with the channel counted
+/// from 1 ("C1 ch 10").
+fn note_label(n: PadNote) -> String {
+    format!("{} ch {}", crate::util::note_name(n.key), n.channel + 1)
+}
+
+/// A pulsing frame on whatever is waiting for a pad note.
+fn learn_frame(ui: &mut Ui, s: &Session, target: PadTarget, cell: Rect, pulse: f32) {
+    if s.pad_learning() == Some(target) {
+        let t = ui.theme.clone();
+        // Outside the cell, so it reads next to a playing slot's frame.
+        ui.scene.outline(
+            cell.shrink(-3.0),
+            t.radius_m + 3.0,
+            2.0,
+            t.focus.alpha(0.4 + 0.6 * pulse),
+        );
+    }
+}
+
+/// A scene button's menu: learn or clear its pad.
+fn pad_menu(ui: &mut Ui, menu: W, cell: Rect, target: PadTarget, s: &mut Session) {
+    let mapped = s.project().arrangement().pad_for(target);
+    let items = [
+        MenuItem::new("Learn pad"),
+        MenuItem::new(match mapped {
+            Some(n) => format!("Clear pad ({})", note_label(n)),
+            None => "Clear pad".to_string(),
+        })
+        .enabled(mapped.is_some()),
+    ];
+    match ui.menu(menu, vec2(cell.x, cell.bottom() + 4.0), &items) {
+        Some(0) => s.learn_pad(target),
+        Some(1) => s.clear_pad(target),
+        _ => {}
+    }
 }
 
 const ACTIONS: [FollowAction; 6] = [
@@ -341,10 +412,37 @@ fn slot_menu(ui: &mut Ui, menu: W, cell: Rect, lane: Id, slot: &Slot, s: &mut Se
             Some(SlotChoice::Bars(b)),
         ));
     }
+    let pad = s.slot_pad_target(lane, slot.clip);
+    let mapped = pad.and_then(|tg| s.project().arrangement().pad_for(tg));
+    entries.push((MenuItem::Separator, None));
+    entries.push((
+        MenuItem::new("Learn pad").enabled(pad.is_some()),
+        Some(SlotChoice::LearnPad),
+    ));
+    entries.push((
+        MenuItem::new(match mapped {
+            Some(n) => format!("Clear pad ({})", note_label(n)),
+            None => "Clear pad".to_string(),
+        })
+        .enabled(mapped.is_some()),
+        Some(SlotChoice::ClearPad),
+    ));
     let items: Vec<MenuItem> = entries.iter().map(|(m, _)| m.clone()).collect();
     let Some(i) = ui.menu(menu, vec2(cell.x, cell.bottom() + 4.0), &items) else {
         return;
     };
+    match (&entries[i].1, pad) {
+        (Some(SlotChoice::LearnPad), Some(tg)) => {
+            s.learn_pad(tg);
+            return;
+        }
+        (Some(SlotChoice::ClearPad), Some(tg)) => {
+            s.clear_pad(tg);
+            return;
+        }
+        (Some(SlotChoice::LearnPad | SlotChoice::ClearPad), None) => return,
+        _ => {}
+    }
     let (mut mode, mut follow) = (slot.mode, slot.follow);
     match &entries[i].1 {
         Some(SlotChoice::Mode(m)) => mode = *m,
@@ -360,7 +458,7 @@ fn slot_menu(ui: &mut Ui, menu: W, cell: Rect, lane: Id, slot: &Slot, s: &mut Se
                 f.after_bars = *b;
             }
         }
-        None => return,
+        Some(SlotChoice::LearnPad | SlotChoice::ClearPad) | None => return,
     }
     s.set_slot_launch(lane, slot.clip, mode, follow);
 }

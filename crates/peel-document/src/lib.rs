@@ -50,6 +50,7 @@ impl Project {
             markers: Vec::new(),
             loop_range: None,
             launch: Vec::new(),
+            pads: Vec::new(),
         };
         let pattern = Pattern {
             id: Id::new(),
@@ -362,6 +363,7 @@ mod take_tests {
             markers: Vec::new(),
             loop_range: None,
             launch: Vec::new(),
+            pads: Vec::new(),
         };
         a.clips.push(plain);
         (a, ids, plain_id)
@@ -454,6 +456,7 @@ mod comp_tests {
             markers: Vec::new(),
             loop_range: None,
             launch: Vec::new(),
+            pads: Vec::new(),
         };
         (a, ids)
     }

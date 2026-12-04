@@ -360,6 +360,32 @@ pub struct Arrangement {
     /// How slots launch in Perform, for slots not left at the default.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub launch: Vec<SlotLaunch>,
+    /// Controller notes that launch Perform slots and scenes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pads: Vec<Pad>,
+}
+
+/// A MIDI note on a channel (0 to 15), as a controller pad sends it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct PadNote {
+    pub channel: u8,
+    pub key: u8,
+}
+
+/// What a pad launches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PadTarget {
+    /// The slot of `source` (a pattern or audio file) on `lane`.
+    Slot { lane: Id, source: Id },
+    /// Scene `index`, counted from 0.
+    Scene { index: u32 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pad {
+    pub note: PadNote,
+    pub target: PadTarget,
 }
 
 /// How a Perform slot plays once launched.
@@ -422,6 +448,24 @@ impl Arrangement {
                 mode: LaunchMode::Trigger,
                 follow: None,
             })
+    }
+
+    /// The pad note that launches `target`, if one is learned.
+    pub fn pad_for(&self, target: PadTarget) -> Option<PadNote> {
+        self.pads
+            .iter()
+            .find(|p| p.target == target)
+            .map(|p| p.note)
+    }
+
+    /// Maps `note` to `target`, or clears `target`'s pad with `None`. A
+    /// note launches one thing: any other use of it is dropped.
+    pub fn set_pad(&mut self, target: PadTarget, note: Option<PadNote>) {
+        self.pads
+            .retain(|p| p.target != target && Some(p.note) != note);
+        if let Some(note) = note {
+            self.pads.push(Pad { note, target });
+        }
     }
 
     /// Stores launch settings, dropping them when they are the default.
