@@ -5733,12 +5733,25 @@ fn the_audio_editor_menu_swaps_channels_and_trims_silence() {
     h.click(regions.with(("item", 0usize)));
     assert_eq!(h.session().doc.undo_label(), Some("Add marker"));
     assert_eq!(marks(&h).len(), before + 1);
+    // Regions to instrument: this file's flat blocks have no pitch, so
+    // nothing is added.
+    let channels = h.session().project().channels.len();
+    h.click(W::new(("sample-regions", id)));
+    h.click(regions.with(("item", 6usize)));
+    let t0 = std::time::Instant::now();
+    while h.session().instrument_busy() {
+        assert!(t0.elapsed().as_secs() < 10, "pitches never found");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.frame();
+    }
+    assert_eq!(h.session().project().channels.len(), channels);
+    assert_eq!(h.session().doc.undo_label(), Some("Add marker"));
     // Export regions writes a file per region to the chosen folder.
     let out = dir.join("exported");
     std::fs::create_dir_all(&out).unwrap();
     crate::dialogs::TEST_FOLDER.with(|f| *f.borrow_mut() = Some(out.clone()));
     h.click(W::new(("sample-regions", id)));
-    h.click(regions.with(("item", 6usize)));
+    h.click(regions.with(("item", 7usize)));
     let t0 = std::time::Instant::now();
     while h.session().region_job_busy() {
         assert!(t0.elapsed().as_secs() < 10, "regions never written");

@@ -1825,3 +1825,135 @@ fn slicing_at_transients_makes_a_region_per_hit() {
     let first = s.project().asset(a).unwrap().markers[0].start;
     assert!((first - 0.1).abs() < 1e-6, "{first}");
 }
+
+#[test]
+fn regions_become_an_instrument_played_by_pitch() {
+    let dir = Scratch::new();
+    let wav = dir.path("notes.wav");
+    // Three plucked notes, 0.7 s apart: C3, G3 twenty cents sharp and E4;
+    // then a burst of noise.
+    let rate = 48_000usize;
+    let mut x = vec![0.0f32; (rate as f64 * 2.8) as usize];
+    let note = |x: &mut [f32], at: f64, midi: f64| {
+        let hz = 440.0 * 2f64.powf((midi - 69.0) / 12.0);
+        let i0 = (at * rate as f64) as usize;
+        for k in 0..(rate as f64 * 0.6) as usize {
+            let t = k as f64 / rate as f64;
+            let v: f64 = (1..=6)
+                .map(|h| (std::f64::consts::TAU * hz * h as f64 * t).sin() / h as f64)
+                .sum();
+            x[i0 + k] = (0.4 * v * (-t * 3.0).exp()) as f32;
+        }
+    };
+    note(&mut x, 0.0, 48.0);
+    note(&mut x, 0.7, 55.2);
+    note(&mut x, 1.4, 64.0);
+    let mut seed = 1u32;
+    for k in 0..(rate as f64 * 0.6) as usize {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let n = (seed >> 9) as f32 / (1u32 << 23) as f32 * 2.0 - 1.0;
+        x[(2.1 * rate as f64) as usize + k] = 0.5 * n * (-(k as f32) / 4_000.0).exp();
+    }
+    write_wav(&wav, &[&x], rate as u32, WavFormat::FLOAT32).unwrap();
+    let mut s = session();
+    let l0 = lane(&s, 0);
+    let clip = s.add_audio_clip(l0, Time::beats(2), &wav).unwrap();
+    let a = match first_clip(&s).content {
+        ClipContent::Audio { asset, .. } => asset,
+        _ => unreachable!(),
+    };
+    wait(&mut s, "decode", |s| s.sample(a).is_some());
+    // Only the burst: nothing pitched, so nothing is added.
+    let burst = s.add_audio_marker(a, 2.1, Some(2.7)).unwrap();
+    let channels = s.project().channels.len();
+    let r = s.regions_to_instrument(clip);
+    if r == Ok(None) {
+        wait(&mut s, "pitches", |s| !s.instrument_busy());
+    } else {
+        assert!(r.is_err(), "{r:?}");
+    }
+    assert_eq!(s.project().channels.len(), channels);
+    assert_eq!(s.doc.undo_label(), Some("Add region"));
+    // The notes as regions: each gets its pitch, the burst none.
+    for at in [0.0, 0.7, 1.4] {
+        s.add_audio_marker(a, at, Some(at + 0.6)).unwrap();
+    }
+    let ch = s
+        .regions_to_instrument(clip)
+        .unwrap()
+        .expect("analysed already");
+    assert_eq!(s.doc.undo_label(), Some("Regions to instrument"));
+    let marks = s.project().asset(a).unwrap().markers.clone();
+    let pitch = |at: f64| marks.iter().find(|m| m.start == at).unwrap().pitch;
+    for (at, want) in [(0.0, 48.0), (0.7, 55.2), (1.4, 64.0)] {
+        let got = pitch(at).expect("pitched");
+        assert!((got - want).abs() < 0.08, "{at}: {got} vs {want}");
+    }
+    assert_eq!(marks.iter().find(|m| m.id == burst).unwrap().pitch, None);
+    let c = s.project().channel(ch).unwrap();
+    assert_eq!(c.device.params.get("sample.slice"), Some(&2.0));
+    assert_eq!(c.device.sample, Some(a));
+    assert_eq!(c.root_key, 64, "the step key is the zone nearest C4");
+    // Played from a pattern, E3 (52) comes from the sharp G3 retuned down to
+    // exactly 52, and C5 (72) from E4 up.
+    let pid = Id::new();
+    let lane1 = lane(&s, 1);
+    s.doc.edit("Place", |p| {
+        let arr = p.arrangement_mut();
+        for c in &mut arr.clips {
+            c.muted = true;
+        }
+        arr.clips.push(Clip {
+            id: Id::new(),
+            track: lane1,
+            start: Time::ZERO,
+            length: Time::beats(4),
+            offset: Time::ZERO,
+            muted: false,
+            content: ClipContent::Pattern { pattern: pid },
+        });
+        p.patterns.push(Arc::new(peel_document::Pattern {
+            id: pid,
+            name: "Played".into(),
+            color: peel_document::PALETTE[0],
+            length: Time::beats(4),
+            notes: vec![
+                peel_document::Note::new(ch, Time::ZERO, Time::beats(1), 52, 1.0),
+                peel_document::Note::new(ch, Time::beats(2), Time::beats(1), 72, 1.0),
+            ],
+            expression: Vec::new(),
+        }));
+    });
+    let heard_pitches = |s: &mut Session, name: &str| {
+        let out = read_wav(&export_to(s, &dir.path(name), 48_000).unwrap());
+        let track = crate::export::pitch_track(&SampleBuffer::new("out", 48_000.0, vec![out]));
+        (
+            crate::regions::region_pitch(&track, 0.0, 0.45),
+            crate::regions::region_pitch(&track, 1.0, 1.45),
+        )
+    };
+    let (low, high) = heard_pitches(&mut s, "played.wav");
+    assert!((low.unwrap() - 52.0).abs() < 0.08, "{low:?}");
+    assert!((high.unwrap() - 72.0).abs() < 0.08, "{high:?}");
+    // Saved and reopened, the pitches and the instrument come back.
+    let saved = s.save(Some(dir.path("inst.peelproj"))).expect("save");
+    let mut t = session();
+    t.open(&saved).expect("reopen");
+    let back = t.project().asset(a).unwrap().markers.clone();
+    assert_eq!(back.iter().filter(|m| m.pitch.is_some()).count(), 3);
+    wait(&mut t, "the file loads", |t| t.sample(a).is_some());
+    let (low, _) = heard_pitches(&mut t, "reopened.wav");
+    assert!((low.unwrap() - 52.0).abs() < 0.08, "{low:?}");
+    // One undo removes the instrument and the pitches.
+    s.doc.undo();
+    s.doc.undo();
+    assert!(s.project().channel(ch).is_none());
+    assert!(
+        s.project()
+            .asset(a)
+            .unwrap()
+            .markers
+            .iter()
+            .all(|m| m.pitch.is_none())
+    );
+}

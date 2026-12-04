@@ -1,7 +1,25 @@
-/// Slice points into a sample, in frames (start inclusive, end exclusive),
-/// sorted by start. Like a sample, handed back from
+/// One slice of a sample: frames `start..end`, and the pitch it sounds at
+/// (fractional MIDI note) when known.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Slice {
+    pub start: usize,
+    pub end: usize,
+    pub pitch: Option<f32>,
+}
+
+impl Slice {
+    pub fn new(start: usize, end: usize) -> Self {
+        Self {
+            start,
+            end,
+            pitch: None,
+        }
+    }
+}
+
+/// Slices of a sample, sorted by start. Like a sample, handed back from
 /// [`crate::Device::set_slices`] so the audio thread never frees them.
-pub type Slices = std::sync::Arc<[(usize, usize)]>;
+pub type Slices = std::sync::Arc<[Slice]>;
 
 /// The key that plays the first slice in a sampler's slice mode (key 36, C2).
 pub const SLICE_BASE_KEY: u8 = 36;

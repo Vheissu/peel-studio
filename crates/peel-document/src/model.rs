@@ -1130,6 +1130,10 @@ pub struct AudioMarker {
     pub start: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end: Option<f64>,
+    /// The pitch a region sounds at, as a fractional MIDI note, once
+    /// detected: where a Sampler in zone mode plays it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pitch: Option<f32>,
 }
 
 impl Project {

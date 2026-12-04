@@ -794,12 +794,14 @@ fn audio_markers_round_trip_and_raise_the_schema_only_when_present() {
             name: "Verse".into(),
             start: 0.25,
             end: Some(0.75),
+            pitch: None,
         },
         peel_document::AudioMarker {
             id: peel_document::Id::new(),
             name: "Hit".into(),
             start: 0.5,
             end: None,
+            pitch: None,
         },
     ];
     save(&p, &path).unwrap();

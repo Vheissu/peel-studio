@@ -145,7 +145,143 @@ fn hits_in(buf: &peel_media::SampleBuffer, a: usize, b: usize) -> Vec<usize> {
     hits
 }
 
+/// The pitch a region sounds at: the median of its voiced readings after
+/// the attack, if most of it is voiced. Unpitched (a hit, noise, a note
+/// below the detector's range) otherwise.
+pub(crate) fn region_pitch(
+    track: &peel_effects::melody::PitchTrack,
+    start: f64,
+    end: f64,
+) -> Option<f32> {
+    let sr = f64::from(track.sample_rate);
+    let a = ((start + ATTACK_SKIP_S) * sr) as i64;
+    let b = (end * sr) as i64;
+    let lo = track.times.partition_point(|&t| t < a);
+    let hi = track.times.partition_point(|&t| t < b);
+    if hi <= lo {
+        return None;
+    }
+    let mut v: Vec<f32> = track.midi[lo..hi]
+        .iter()
+        .copied()
+        .filter(|m| m.is_finite())
+        .collect();
+    if v.len() < 4 || v.len() * 2 < hi - lo {
+        return None;
+    }
+    v.sort_by(f32::total_cmp);
+    Some(v[v.len() / 2])
+}
+
+/// The start of a note left out of its pitch: the attack, where the
+/// detector reads octave errors.
+const ATTACK_SKIP_S: f64 = 0.025;
+
 impl Session {
+    /// Makes the regions of `clip`'s file one playable instrument: finds
+    /// each region's pitch and adds a Sampler in zone mode, where every key
+    /// plays the region nearest its pitch, retuned. Waits for the file's
+    /// pitch analysis when it is not ready: `Ok(None)` then, and the
+    /// instrument arrives later with a notice. One undo step.
+    pub fn regions_to_instrument(&mut self, clip: Id) -> Result<Option<Id>, String> {
+        let asset = self.clip_asset(clip)?;
+        if crate::asset_regions(self.project(), Some(asset)).is_empty() {
+            return Err("Add regions first, or slice at transients".into());
+        }
+        match self.pitch_analysis(asset) {
+            Some(a) => self.finish_instrument(asset, &a.track).map(Some),
+            None => {
+                self.instrument_wait = Some(clip);
+                Ok(None)
+            }
+        }
+    }
+
+    /// True while regions wait for their pitches to become an instrument.
+    pub fn instrument_busy(&self) -> bool {
+        self.instrument_wait.is_some()
+    }
+
+    pub(crate) fn poll_instrument_wait(&mut self) {
+        let Some(clip) = self.instrument_wait else {
+            return;
+        };
+        let Ok(asset) = self.clip_asset(clip) else {
+            self.instrument_wait = None;
+            return;
+        };
+        let Some(a) = self.pitch_analysis(asset) else {
+            return;
+        };
+        self.instrument_wait = None;
+        match self.finish_instrument(asset, &a.track) {
+            Ok(_) => self.notify("Added a Sampler that plays the regions by pitch", false),
+            Err(e) => self.notify(e, true),
+        }
+    }
+
+    fn clip_asset(&self, clip: Id) -> Result<Id, String> {
+        let c = self
+            .project()
+            .arrangements
+            .iter()
+            .flat_map(|a| &a.clips)
+            .find(|c| c.id == clip)
+            .ok_or("That clip is gone")?;
+        match c.content {
+            peel_document::ClipContent::Audio { asset, .. } => Ok(asset),
+            _ => Err("Only audio clips have regions".into()),
+        }
+    }
+
+    fn finish_instrument(
+        &mut self,
+        asset: Id,
+        track: &peel_effects::melody::PitchTrack,
+    ) -> Result<Id, String> {
+        let a = self.project().asset(asset).ok_or("That audio is missing")?;
+        let pitches: Vec<(Id, Option<f32>)> = a
+            .markers
+            .iter()
+            .filter_map(|m| Some((m.id, region_pitch(track, m.start, m.end?))))
+            .collect();
+        let pitched: Vec<f32> = pitches.iter().filter_map(|p| p.1).collect();
+        if pitched.is_empty() {
+            return Err("No pitched notes found in the regions".into());
+        }
+        if self.project().mixer.tracks.len() >= peel_engine::MAX_TRACKS {
+            return Err("The mixer has no room for another channel".into());
+        }
+        let stem = a
+            .name
+            .rsplit_once('.')
+            .map_or(a.name.as_str(), |(s, _)| s)
+            .to_string();
+        // The step key plays the zone nearest middle C.
+        let step = pitched
+            .iter()
+            .copied()
+            .min_by(|x, y| (x - 60.0).abs().total_cmp(&(y - 60.0).abs()))
+            .map_or(60, |p| p.round().clamp(0.0, 127.0) as u8);
+        let ch = self.doc.edit("Regions to instrument", |p| {
+            if let Some(a) = p.assets.iter_mut().find(|a| a.id == asset) {
+                for m in &mut a.markers {
+                    if let Some((_, pitch)) = pitches.iter().find(|(id, _)| *id == m.id) {
+                        m.pitch = *pitch;
+                    }
+                }
+            }
+            let mut dev = crate::template::device("peel.sampler", None);
+            dev.sample = Some(asset);
+            dev.params.insert("sample.slice".into(), 2.0);
+            dev.params.insert("sample.mode".into(), 0.0);
+            let k = p.channels.len();
+            crate::template::add_channel(p, &format!("{stem} instrument"), k * 5 + 2, dev, step)
+        });
+        self.sync();
+        Ok(ch)
+    }
+
     /// Where the hits in `asset`'s file are, in seconds, once it has
     /// loaded: what a dragged region edge snaps to.
     pub fn audio_hits(&self, asset: Id) -> Option<Vec<f64>> {
@@ -346,6 +482,7 @@ impl Session {
                 name: format!("Slice {n}"),
                 start: w[0],
                 end: Some(w[1]),
+                pitch: None,
             });
         }
         let count = slices.len();

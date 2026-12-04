@@ -351,7 +351,7 @@ pub fn render_with(
         {
             let _ = device.set_sample(Some(buf.clone()));
             let _ = device.set_slices(crate::slices_for(
-                &crate::asset_regions(project, Some(asset)),
+                &crate::asset_slices(project, Some(asset)),
                 buf,
             ));
         }

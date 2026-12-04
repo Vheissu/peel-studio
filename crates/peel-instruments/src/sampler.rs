@@ -5,7 +5,8 @@
 //! forward or ping-pong looping over the buffer's `loop_range`, an ADSR, a
 //! low-pass filter, and gate or one-shot behavior. In slice mode each key
 //! from C2 (key 36) up plays one of the slices installed with `set_slices`, at
-//! the sample's own pitch. Sixteen voices. With no
+//! the sample's own pitch; in zone mode each key plays the slice whose pitch
+//! is nearest, retuned to the key. Sixteen voices. With no
 //! sample loaded it outputs silence. The previous sample is always handed
 //! back from `set_sample`, never dropped on the audio thread.
 
@@ -17,7 +18,8 @@ use peel_dsp::param::{ParamDescriptor, Unit};
 use peel_dsp::util::{db_to_gain, pan_gains};
 use peel_dsp::voice::StealPolicy;
 use peel_dsp::{
-    Device, DeviceDescriptor, DeviceKind, ParamId, Preset, ProcessContext, SampleBuffer, Slices,
+    Device, DeviceDescriptor, DeviceKind, ParamId, Preset, ProcessContext, SampleBuffer, Slice,
+    Slices,
 };
 
 use crate::common::{
@@ -37,6 +39,14 @@ const TUNE: ParamId = 5;
 const FINE: ParamId = 6;
 const KEYTRACK: ParamId = 7;
 const SLICE: ParamId = 8;
+
+/// What a Sampler's keys play.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KeyMap {
+    Pitch,
+    Slices,
+    Zones,
+}
 
 use peel_dsp::SLICE_BASE_KEY;
 const ATTACK: ParamId = 10;
@@ -98,7 +108,14 @@ static PARAMS: [ParamDescriptor; 17] = [
         Unit::Cents,
     ),
     ParamDescriptor::toggle(KEYTRACK, "sample.keytrack", "Key Track", "Sample", true),
-    ParamDescriptor::toggle(SLICE, "sample.slice", "Slice", "Sample", false),
+    ParamDescriptor::choice(
+        SLICE,
+        "sample.slice",
+        "Keys",
+        "Sample",
+        &["Pitch", "Slices", "Zones"],
+        0,
+    ),
     ParamDescriptor::log(
         ATTACK,
         "amp.attack",
@@ -470,7 +487,9 @@ pub(crate) struct Sampler {
     sample: Option<Arc<SampleBuffer>>,
     slices: Option<Slices>,
     // Unsmoothed settings.
-    slice_mode: bool,
+    /// What keys play: the sample at their pitch, a slice each, or the
+    /// slice whose pitch is nearest.
+    key_map: KeyMap,
     start: f32,
     reverse: bool,
     gate_mode: bool,
@@ -506,7 +525,7 @@ impl Sampler {
             }),
             sample: None,
             slices: None,
-            slice_mode: false,
+            key_map: KeyMap::Pitch,
             start: 0.0,
             reverse: false,
             gate_mode: false,
@@ -601,7 +620,13 @@ impl Synth for Sampler {
             TUNE => self.tune = v,
             FINE => self.fine = v,
             KEYTRACK => self.keytrack = v >= 0.5,
-            SLICE => self.slice_mode = v >= 0.5,
+            SLICE => {
+                self.key_map = match v.round() as i32 {
+                    1 => KeyMap::Slices,
+                    2 => KeyMap::Zones,
+                    _ => KeyMap::Pitch,
+                }
+            }
             ATTACK => {
                 self.adsr[0] = v;
                 self.apply_envelopes();
@@ -641,23 +666,42 @@ impl Synth for Sampler {
             self.pool.voices[slot].active = false;
             return;
         }
-        // In slice mode the key picks a slice, played at the sample's pitch.
-        let bounds = if self.slice_mode {
-            let i = key.checked_sub(SLICE_BASE_KEY).map(usize::from);
-            match i.and_then(|i| self.slices.as_deref()?.get(i)) {
-                Some(&(a, b)) if b > a + 1 && b <= frames => (a, b),
-                _ => {
-                    self.pool.voices[slot].active = false;
-                    return;
-                }
+        // Slices: the key picks a slice, played at the sample's pitch.
+        // Zones: the slice whose pitch is nearest the key, retuned to it.
+        let slice = |s: &Slice| (s.end > s.start + 1 && s.end <= frames).then_some(*s);
+        let picked = match self.key_map {
+            KeyMap::Pitch => None,
+            KeyMap::Slices => {
+                let i = key.checked_sub(SLICE_BASE_KEY).map(usize::from);
+                i.and_then(|i| self.slices.as_deref()?.get(i))
+                    .and_then(slice)
             }
-        } else {
-            (0, frames)
+            KeyMap::Zones => self
+                .slices
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .filter_map(slice)
+                .filter_map(|s| Some((s, s.pitch.filter(|p| p.is_finite())?)))
+                .min_by(|(_, a), (_, b)| {
+                    let (da, db) = ((key as f32 - a).abs(), (key as f32 - b).abs());
+                    da.total_cmp(&db).then(a.total_cmp(b))
+                })
+                .map(|(s, _)| s),
+        };
+        if self.key_map != KeyMap::Pitch && picked.is_none() {
+            self.pool.voices[slot].active = false;
+            return;
+        }
+        let bounds = picked.map_or((0, frames), |s| (s.start, s.end));
+        let root = match (self.key_map, picked.and_then(|s| s.pitch)) {
+            (KeyMap::Zones, Some(p)) => p,
+            _ => sample.root_key as f32,
         };
         let semis = self.tune
             + self.fine * 0.01
-            + if self.keytrack && !self.slice_mode {
-                key as f32 - sample.root_key as f32
+            + if self.keytrack && self.key_map != KeyMap::Slices {
+                key as f32 - root
             } else {
                 0.0
             };
@@ -667,7 +711,7 @@ impl Synth for Sampler {
             return;
         }
         let (ls, le) = match sample.loop_range {
-            _ if self.slice_mode => bounds,
+            _ if picked.is_some() => bounds,
             Some((a, b)) if b > a + 1 && b <= frames => (a, b),
             _ => (0, frames),
         };

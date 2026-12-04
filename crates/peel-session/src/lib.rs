@@ -94,7 +94,7 @@ struct DeviceSlot {
     params: BTreeMap<String, f32>,
     sample: Option<Id>,
     /// The sample's regions as last sent, for slice mode.
-    regions: Vec<(f64, f64)>,
+    regions: Vec<SliceSpan>,
     state: Option<String>,
 }
 
@@ -113,14 +113,41 @@ pub(crate) fn asset_regions(project: &Project, asset: Option<Id>) -> Vec<(f64, f
     r
 }
 
+/// A region as a Sampler plays it: file seconds and detected pitch.
+pub(crate) type SliceSpan = (f64, f64, Option<f32>);
+
+/// The regions of a sample with their pitches, sorted by start. A pitch
+/// that is not a finite number counts as none.
+pub(crate) fn asset_slices(project: &Project, asset: Option<Id>) -> Vec<SliceSpan> {
+    let Some(a) = asset.and_then(|id| project.asset(id)) else {
+        return Vec::new();
+    };
+    let mut r: Vec<SliceSpan> = a
+        .markers
+        .iter()
+        .filter_map(|m| Some((m.start, m.end?, m.pitch.filter(|p| p.is_finite()))))
+        .collect();
+    r.sort_by(|a, b| a.0.total_cmp(&b.0));
+    r
+}
+
 /// Region seconds as frames into a decoded buffer.
-pub(crate) fn slices_for(regions: &[(f64, f64)], buf: &SampleBuffer) -> Option<peel_dsp::Slices> {
+pub(crate) fn slices_for(regions: &[SliceSpan], buf: &SampleBuffer) -> Option<peel_dsp::Slices> {
     if regions.is_empty() {
         return None;
     }
     let frames = buf.frames();
     let at = |t: f64| ((t * buf.sample_rate as f64).round().max(0.0) as usize).min(frames);
-    Some(regions.iter().map(|&(a, b)| (at(a), at(b))).collect())
+    Some(
+        regions
+            .iter()
+            .map(|&(a, b, pitch)| peel_dsp::Slice {
+                start: at(a),
+                end: at(b),
+                pitch,
+            })
+            .collect(),
+    )
 }
 
 /// A short user-facing notice (save result, missing device, errors).
@@ -183,6 +210,9 @@ pub struct Session {
     /// Audio copied in the audio editor, for pasting.
     audio_clipboard: Option<Arc<SampleBuffer>>,
     region_job: Option<regions::RegionJob>,
+    /// A clip whose regions become an instrument once its pitch analysis
+    /// is ready.
+    instrument_wait: Option<Id>,
     perform: Option<perform::Performance>,
     notice: Option<Notice>,
     compensation_notice: Option<String>,
@@ -292,6 +322,7 @@ impl Session {
             sample_edit: None,
             audio_clipboard: None,
             region_job: None,
+            instrument_wait: None,
             perform: None,
             notice: None,
             compensation_notice: None,
@@ -345,6 +376,7 @@ impl Session {
         self.poll_region_job();
         self.poll_stretches();
         self.poll_analyses();
+        self.poll_instrument_wait();
         self.replan_changed_lanes();
         self.extend_performance();
         self.poll_recording();
@@ -441,11 +473,11 @@ impl Session {
                     }
                     if slot.sample != inst.sample {
                         slot.sample = inst.sample;
-                        slot.regions = asset_regions(&project, inst.sample);
+                        slot.regions = asset_slices(&project, inst.sample);
                         let s = slot.slot;
                         self.request_sample(inst.sample, s);
                     } else if inst.sample.is_some() {
-                        let regions = asset_regions(&project, inst.sample);
+                        let regions = asset_slices(&project, inst.sample);
                         if slot.regions != regions {
                             let s = slot.slot;
                             let buf = inst.sample.and_then(|a| self.samples.cached(a));
@@ -605,7 +637,7 @@ impl Session {
                 type_id: inst.type_id.clone(),
                 params: inst.params.clone(),
                 sample: inst.sample,
-                regions: asset_regions(project, inst.sample),
+                regions: asset_slices(project, inst.sample),
                 state: inst.state.clone(),
             },
         );
@@ -624,7 +656,7 @@ impl Session {
             }
             Some(id) => {
                 if let Some(buf) = self.samples.cached(id) {
-                    let slices = slices_for(&asset_regions(self.doc.project(), asset), &buf);
+                    let slices = slices_for(&asset_slices(self.doc.project(), asset), &buf);
                     let _ = self.engine.send(EngineCommand::SetSample {
                         slot,
                         sample: Some(buf),
@@ -645,7 +677,7 @@ impl Session {
             .filter(|d| d.sample == Some(asset))
             .filter_map(|d| self.devices.get(&d.id).map(|s| s.slot))
             .collect();
-        let slices = slices_for(&asset_regions(p, Some(asset)), &buf);
+        let slices = slices_for(&asset_slices(p, Some(asset)), &buf);
         for slot in users {
             let _ = self.engine.send(EngineCommand::SetSample {
                 slot,
@@ -1346,6 +1378,7 @@ impl Session {
         if let Some(job) = self.region_job.take() {
             job.abandon();
         }
+        self.instrument_wait = None;
         self.path = path;
         self.media_base = media_base;
         self.mode = PlayMode::Pattern(

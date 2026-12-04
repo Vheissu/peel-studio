@@ -379,6 +379,7 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
             MenuItem::new("Regions to clips").enabled(has_regions),
             MenuItem::new("Regions to samplers").enabled(has_regions && !writing),
             MenuItem::new("Regions to pattern").enabled(has_regions && !writing),
+            MenuItem::new("Regions to instrument").enabled(has_regions && !s.instrument_busy()),
             MenuItem::new("Export regions…").enabled(has_regions && !writing),
         ];
         let count = |n: usize, what: &str| format!("Added {n} {what}{}", if n == 1 { "" } else { "s" });
@@ -403,7 +404,15 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
                     Err(e) => s.notify(e, true),
                 }
             }
-            Some(6) => {
+            Some(6) => match s.regions_to_instrument(clip_id) {
+                Ok(Some(ch)) => {
+                    ws.selected_channel = Some(ch);
+                    s.notify("Added a Sampler that plays the regions by pitch", false);
+                }
+                Ok(None) => s.notify("Finding the regions' pitches…", false),
+                Err(e) => s.notify(e, true),
+            },
+            Some(7) => {
                 let start = s.recordings_dir();
                 if let Some(dir) = crate::dialogs::folder(&start)
                     && let Err(e) = s.export_regions(asset, &dir)

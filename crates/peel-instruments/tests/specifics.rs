@@ -78,7 +78,8 @@ fn sampler_slice_mode_plays_one_slice_per_key_from_c2() {
     let mut buf = SampleBuffer::new("steps", SR, vec![ch.clone(), ch]);
     buf.root_key = 60;
     let mut d = sampler_with(Arc::new(buf));
-    let slices: peel_dsp::Slices = vec![(0, n), (n, 2 * n), (2 * n, 3 * n)].into();
+    let sl = peel_dsp::Slice::new;
+    let slices: peel_dsp::Slices = vec![sl(0, n), sl(n, 2 * n), sl(2 * n, 3 * n)].into();
     assert!(d.set_slices(Some(slices)).is_none());
     set(d.as_mut(), "sample.slice", 1.0);
     let play = |d: &mut Box<dyn Device>, key: u8| {
@@ -134,7 +135,7 @@ fn sampler_slice_mode_plays_one_slice_per_key_from_c2() {
     // next note plays the new bounds.
     d.reset();
     let _ = render(d.as_mut(), &[note_on(0, 37, 1.0, 1)], n, 256);
-    let moved: peel_dsp::Slices = vec![(0, n), (2 * n, 3 * n)].into();
+    let moved: peel_dsp::Slices = vec![sl(0, n), sl(2 * n, 3 * n)].into();
     let old = d.set_slices(Some(moved)).expect("old slices");
     let held = render(d.as_mut(), &[], n, 256).0;
     assert!(
@@ -155,6 +156,68 @@ fn sampler_slice_mode_plays_one_slice_per_key_from_c2() {
     assert!(rms(&whole[2 * n + n / 4..2 * n + n * 3 / 4]) > 0.3);
     // The previous slices come back for release.
     assert!(d.set_slices(None).is_some());
+}
+
+#[test]
+fn sampler_zone_mode_plays_the_nearest_pitched_slice_retuned() {
+    // Half a second at 220 Hz (A3, 57), then half a second at 440 Hz (A4,
+    // 69), then an unpitched stretch.
+    let n = (SR * 0.5) as usize;
+    let tone =
+        |hz: f32| (0..n).map(move |i| 0.5 * (i as f32 * hz * std::f32::consts::TAU / SR).sin());
+    let ch: Vec<f32> = tone(220.0)
+        .chain(tone(440.0))
+        .chain(std::iter::repeat_n(0.3, n))
+        .collect();
+    let mut d = sampler_with(Arc::new(SampleBuffer::new(
+        "zones",
+        SR,
+        vec![ch.clone(), ch],
+    )));
+    let zone = |a: usize, b: usize, pitch: Option<f32>| peel_dsp::Slice {
+        start: a,
+        end: b,
+        pitch,
+    };
+    let slices: peel_dsp::Slices = vec![
+        zone(0, n, Some(57.0)),
+        zone(n, 2 * n, Some(69.0)),
+        zone(2 * n, 3 * n, None),
+    ]
+    .into();
+    let _ = d.set_slices(Some(slices));
+    set(d.as_mut(), "sample.slice", 2.0);
+    let freq = |d: &mut Box<dyn Device>, key: u8| {
+        d.reset();
+        let (l, _) = render(d.as_mut(), &[note_on(0, key, 1.0, 1)], n, 256);
+        detect_pitch(&l[2_000..n - 4_000], SR)
+    };
+    for (key, want) in [
+        (57u8, 220.0f32),
+        (69, 440.0),
+        // Nearer A3: its zone, three semitones up.
+        (60, 220.0 * 2f32.powf(3.0 / 12.0)),
+        // Nearer A4: its zone, three semitones down.
+        (66, 440.0 * 2f32.powf(-3.0 / 12.0)),
+        // Far beyond either, still the nearest zone.
+        (81, 880.0),
+    ] {
+        let f = freq(&mut d, key);
+        assert!(
+            (f / want - 1.0).abs() < 0.01,
+            "key {key}: {f} Hz, expected {want}"
+        );
+    }
+    // Without Key Track, a key plays its zone at the zone's own pitch.
+    set(d.as_mut(), "sample.keytrack", 0.0);
+    let f = freq(&mut d, 66);
+    assert!((f / 440.0 - 1.0).abs() < 0.01, "{f}");
+    set(d.as_mut(), "sample.keytrack", 1.0);
+    // With no pitched slice, nothing plays.
+    let _ = d.set_slices(Some(vec![zone(2 * n, 3 * n, None)].into()));
+    d.reset();
+    let (l, _) = render(d.as_mut(), &[note_on(0, 60, 1.0, 1)], n, 256);
+    assert!(peak(&l) < 1e-6);
 }
 
 #[test]

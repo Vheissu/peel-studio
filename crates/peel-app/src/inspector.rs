@@ -723,7 +723,10 @@ pub(crate) fn device_panel(
                     let on = value >= 0.5;
                     // Slices play at their own pitch: Key Track does nothing.
                     let inert = p.key == "sample.keytrack"
-                        && dev.params.get("sample.slice").is_some_and(|&v| v >= 0.5);
+                        && dev
+                            .params
+                            .get("sample.slice")
+                            .is_some_and(|&v| v.round() == 1.0);
                     let mut cr = cell;
                     let led_r = cr.cut_top(34.0);
                     let resp = ui.led(
@@ -921,21 +924,23 @@ fn sample_view(ui: &mut Ui, body: &mut Rect, dev: &DeviceInstance, s: &mut Sessi
     }
     // Slice mode: a line where each slice starts, numbered where there is
     // room. Slices are the file's regions, in order, from C2 up.
-    let slicing = dev.params.get("sample.slice").is_some_and(|&v| v >= 0.5);
-    let mut regions: Vec<(f64, f64)> = if slicing {
-        s.project()
-            .asset(asset_id)
-            .map(|a| {
-                a.markers
-                    .iter()
-                    .filter_map(|m| Some((m.start, m.end?)))
-                    .collect()
-            })
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-    regions.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // Zone mode: only regions with a pitch, labelled with their note.
+    let map = dev.params.get("sample.slice").map_or(0.0, |v| v.round());
+    let slicing = map >= 1.0;
+    let zones = map >= 2.0;
+    let mut regions: Vec<(f64, f64)> = Vec::new();
+    let mut notes: Vec<Option<f32>> = Vec::new();
+    if slicing && let Some(a) = s.project().asset(asset_id) {
+        let mut v: Vec<(f64, f64, Option<f32>)> = a
+            .markers
+            .iter()
+            .filter_map(|m| Some((m.start, m.end?, m.pitch.filter(|p| p.is_finite()))))
+            .filter(|r| !zones || r.2.is_some())
+            .collect();
+        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        regions = v.iter().map(|r| (r.0, r.1)).collect();
+        notes = v.iter().map(|r| r.2).collect();
+    }
     let dur = (buf.duration_seconds() as f64).max(1e-9);
     let mut last_label = f32::NEG_INFINITY;
     for (i, &(a, b)) in regions.iter().enumerate() {
@@ -951,7 +956,10 @@ fn sample_view(ui: &mut Ui, body: &mut Rect, dev: &DeviceInstance, s: &mut Sessi
             0.0,
             t.text.alpha(0.55),
         );
-        let n = (i + 1).to_string();
+        let n = match notes.get(i).copied().flatten() {
+            Some(p) if zones => crate::util::note_name(p.round().clamp(0.0, 127.0) as u8),
+            _ => (i + 1).to_string(),
+        };
         let nw = ui.measure(&n, t.caption).x;
         if x1 - x0 >= nw + 6.0 && x0 >= last_label {
             ui.text(
@@ -969,7 +977,17 @@ fn sample_view(ui: &mut Ui, body: &mut Rect, dev: &DeviceInstance, s: &mut Sessi
             last_label = x0 + nw + 6.0;
         }
     }
-    let label = if slicing {
+    let label = if zones {
+        let keys: Vec<f32> = notes.iter().flatten().copied().collect();
+        let note = |p: f32| crate::util::note_name(p.round().clamp(0.0, 127.0) as u8);
+        let lo = keys.iter().copied().fold(f32::INFINITY, f32::min);
+        let hi = keys.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        match keys.len() {
+            0 => format!("{name}  ·  no pitched regions"),
+            1 => format!("{name}  ·  1 zone at {}", note(lo)),
+            n => format!("{name}  ·  {n} zones, {}–{}", note(lo), note(hi)),
+        }
+    } else if slicing {
         match regions.len() {
             0 => format!("{name}  ·  no regions to slice"),
             1 => format!("{name}  ·  1 slice on C2"),

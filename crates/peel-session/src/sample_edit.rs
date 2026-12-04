@@ -811,6 +811,7 @@ impl Session {
                     name,
                     start,
                     end,
+                    pitch: None,
                 });
                 a.markers.sort_by(|x, y| x.start.total_cmp(&y.start));
             }
@@ -1673,6 +1674,7 @@ mod tests {
             name: "m".into(),
             start,
             end,
+            pitch: None,
         };
         let marks = vec![m(0.2, None), m(0.6, None), m(1.2, None), m(0.4, Some(0.8))];
         let at = |v: &[AudioMarker]| -> Vec<(f64, Option<f64>)> {
