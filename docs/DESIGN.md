@@ -150,8 +150,9 @@ strip, and draw their notes and waveforms in dark ink. Lane headers are
 filled with the lane's color and named in dark ink; a muted lane or clip
 drops to a grey trace of its color. A selected clip keeps a light
 outline and its name strip turns light, so the selection reads on any
-color. Automation lanes stay dark, with their curve in the lane's color,
-so they sit behind the clips they shape.
+color. Automation clips stay dark: a body and header tinted with their
+target's color and the curve drawn in it, so they sit behind the clips
+they shape.
 
 Surfaces are flat. Buttons, knob caps, fader caps, step keys and switches
 are solid fills; hover and press change the fill's value, never light or
