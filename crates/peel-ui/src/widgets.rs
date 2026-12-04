@@ -165,6 +165,15 @@ fn is_icon_glyph(label: &str) -> bool {
         .is_some_and(|c| ('\u{e000}'..='\u{f8ff}').contains(&c))
 }
 
+/// Ink that reads on a solid `fill`: dark on light fills, light on dark.
+fn ink_on(t: &crate::theme::Theme, fill: Color) -> Color {
+    if fill.luminance() > 0.38 {
+        t.text_on_accent
+    } else {
+        t.text
+    }
+}
+
 /// Linear peak to a 0..=1 meter position (-60 dB .. +6 dB).
 pub fn meter_pos(peak: f32) -> f32 {
     if peak <= 1e-6 {
@@ -244,15 +253,15 @@ impl Ui {
         let t = self.theme.clone();
         let hot = self.animate_bool(id, resp.hovered);
         let accent = on_color.unwrap_or(t.accent);
+        // On is a solid fill with dark ink; off is quiet until hovered.
         if on {
-            self.scene
-                .rect(r, t.radius_m, accent.with_alpha(0.16 + hot * 0.06));
+            self.scene.rect(r, t.radius_m, accent.lighten(hot * 0.08));
         } else if hot > 0.0 || resp.active {
             let a = if resp.active { 1.0 } else { hot };
             self.scene.rect(r, t.radius_m, t.control.alpha(a));
         }
         let color = if on {
-            accent
+            ink_on(&t, accent)
         } else {
             t.text_dim.mix(t.text, hot)
         };
@@ -279,16 +288,15 @@ impl Ui {
         self.describe_icon_button(id, r, icon, on);
         let t = self.theme.clone();
         let hot = self.animate_bool(id, resp.hovered);
-        // Quiet until hovered; only the on state carries a tint.
+        // Quiet until hovered; on is a solid fill with dark ink.
         if on {
-            self.scene
-                .rect(r, t.radius_m, on_color.with_alpha(0.18 + hot * 0.06));
+            self.scene.rect(r, t.radius_m, on_color.lighten(hot * 0.08));
         } else if hot > 0.0 || resp.active {
             let a = if resp.active { 1.0 } else { hot };
             self.scene.rect(r, t.radius_m, t.control.alpha(a));
         }
         let color = if on {
-            on_color
+            ink_on(&t, on_color)
         } else {
             t.text_dim.mix(t.text, hot)
         };

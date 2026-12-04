@@ -70,17 +70,7 @@ pub fn draw_list(ui: &mut Ui, r: Rect, rows: usize) -> f32 {
                 w,
                 h: row_h - 6.0,
             };
-            ui.scene.rect(cap, 4.0, t.control);
-            ui.scene.rect(
-                Rect {
-                    y: cap.bottom() - 2.0,
-                    h: 2.0,
-                    ..cap
-                }
-                .shrink2(1.0, 0.0),
-                1.0,
-                t.bg.alpha(0.6),
-            );
+            ui.scene.rect(cap, t.radius_s, t.control);
             ui.text(cap, part, t.caption, t.text, Align::Center);
             x += w + 4.0;
         }

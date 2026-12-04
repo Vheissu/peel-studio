@@ -2060,7 +2060,7 @@ fn clips(
         ui.scene.rect_ex(
             header,
             [CLIP_RADIUS, CLIP_RADIUS, 0.0, 0.0],
-            clip_head(&t, pc, lane_muted),
+            clip_head(&t, pc, lane_muted, sel),
             0.0,
             Color::TRANSPARENT,
         );
@@ -2070,7 +2070,7 @@ fn clips(
                     header.shrink2(5.0, 0.0),
                     &pat.name,
                     t.caption,
-                    ink_on(clip_head(&t, pc, lane_muted)),
+                    ink_on(clip_head(&t, pc, lane_muted, sel)),
                     Align::Start,
                 );
             });
@@ -2179,9 +2179,16 @@ fn clip_body(t: &peel_ui::Theme, c: Color, muted: bool) -> Color {
     }
 }
 
-/// A clip's name strip: its full color, or a grey trace when muted.
-fn clip_head(t: &peel_ui::Theme, c: Color, muted: bool) -> Color {
-    if muted { t.control.mix(c, 0.35) } else { c }
+/// A clip's name strip: its full color, a grey trace when muted, and
+/// light when selected so the selection reads on any clip color.
+fn clip_head(t: &peel_ui::Theme, c: Color, muted: bool, sel: bool) -> Color {
+    if sel {
+        t.text
+    } else if muted {
+        t.control.mix(c, 0.35)
+    } else {
+        c
+    }
 }
 
 fn place_clip(s: &mut Session, track: Id, start: Time, pattern: Id) {
@@ -2284,7 +2291,7 @@ fn draw_audio_clip(
     ui.scene.rect_ex(
         header,
         [CLIP_RADIUS, CLIP_RADIUS, 0.0, 0.0],
-        clip_head(&t, wave, muted),
+        clip_head(&t, wave, muted, sel),
         0.0,
         Color::TRANSPARENT,
     );
@@ -2304,7 +2311,7 @@ fn draw_audio_clip(
                 header.shrink2(5.0, 0.0),
                 &label,
                 t.caption,
-                ink_on(clip_head(&t, wave, muted)),
+                ink_on(clip_head(&t, wave, muted, sel)),
                 Align::Start,
             );
         });
