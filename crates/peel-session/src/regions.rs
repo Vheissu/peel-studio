@@ -169,7 +169,7 @@ pub(crate) fn region_pitch(
     let lo = track.times.partition_point(|&t| t < a);
     let hi = track.times.partition_point(|&t| t < b);
     if hi <= lo {
-        return None;
+        return yin_pitch(buf, start, end);
     }
     let mut v: Vec<f32> = track.midi[lo..hi]
         .iter()
@@ -178,11 +178,80 @@ pub(crate) fn region_pitch(
         .collect();
     let n = v.len();
     if n < MIN_VOICED {
-        return None;
+        // The track's detector (tuned for voices) can leave bright or low
+        // instrument notes unvoiced; one pitch for the whole region is a
+        // simpler question.
+        return yin_pitch(buf, start, end);
     }
     v.sort_by(f32::total_cmp);
-    let p = (v[n * 3 / 4] - v[n / 4] <= 0.5).then_some(v[n / 2])?;
-    Some(above_range(buf, start + ATTACK_SKIP_S, end, p))
+    match (v[n * 3 / 4] - v[n / 4] <= 0.5).then_some(v[n / 2]) {
+        Some(p) => Some(above_range(buf, start + ATTACK_SKIP_S, end, p)),
+        None => yin_pitch(buf, start, end),
+    }
+}
+
+/// One pitch for a region from a few windows after its attack (YIN: the
+/// first lag whose normalized difference dips under a threshold), from
+/// about 27 Hz to 2 kHz. The windows must agree within half a semitone.
+fn yin_pitch(buf: &peel_media::SampleBuffer, start: f64, end: f64) -> Option<f32> {
+    let rate = f64::from(buf.sample_rate);
+    let frames = buf.frames();
+    let tau_max = (rate / 27.0) as usize;
+    let tau_min = ((rate / 2_000.0) as usize).max(2);
+    let width = tau_max + 2_048;
+    let mut found: Vec<f32> = Vec::new();
+    for k in 0..6 {
+        let a = ((start + 0.05 + k as f64 * 0.08) * rate) as usize;
+        if a + width > frames || a as f64 / rate + width as f64 / rate > end {
+            break;
+        }
+        let x: Vec<f32> = (a..a + width)
+            .map(|i| buf.channels.iter().map(|c| c[i]).sum::<f32>())
+            .collect();
+        let w = width - tau_max;
+        let energy: f32 = x[..w].iter().map(|v| v * v).sum();
+        if energy / (w as f32) < 1e-7 {
+            continue;
+        }
+        let d: Vec<f32> = (0..=tau_max)
+            .map(|tau| (0..w).map(|j| (x[j] - x[j + tau]).powi(2)).sum())
+            .collect();
+        let mut run = 0.0f32;
+        let cmnd: Vec<f32> = (0..=tau_max)
+            .map(|tau| {
+                if tau == 0 {
+                    return 1.0;
+                }
+                run += d[tau];
+                if run <= 0.0 {
+                    1.0
+                } else {
+                    d[tau] * tau as f32 / run
+                }
+            })
+            .collect();
+        let Some(mut tau) = (tau_min..tau_max).find(|&t| cmnd[t] < 0.15) else {
+            continue;
+        };
+        while tau + 1 < tau_max && cmnd[tau + 1] < cmnd[tau] {
+            tau += 1;
+        }
+        let (y0, y1, y2) = (cmnd[tau - 1], cmnd[tau], cmnd[tau + 1]);
+        let den = y0 - 2.0 * y1 + y2;
+        let shift = if den.abs() > 1e-12 {
+            0.5 * (y0 - y2) / den
+        } else {
+            0.0
+        };
+        let period = tau as f64 + f64::from(shift.clamp(-0.5, 0.5));
+        found.push((69.0 + 12.0 * (rate / period / 440.0).log2()) as f32);
+    }
+    if found.len() < 2 {
+        return None;
+    }
+    found.sort_by(f32::total_cmp);
+    let n = found.len();
+    (found[n - 1] - found[0] <= 0.5).then_some(found[n / 2])
 }
 
 /// The detector stops at about 1 kHz and reads a higher note an octave (or

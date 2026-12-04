@@ -204,7 +204,8 @@ the clip plays it backwards.
 
 **Regions to instrument** turns a recording of single notes, one region
 each, into a playable instrument. It finds each region's pitch (skipping
-the attack, and leaving out hits, noise and notes below about E2), then
+the attack, and leaving out hits and noise), from a bass's low B up past
+C6, then
 adds a Sampler with **Keys: Zones**: every key plays the region whose
 pitch is nearest, retuned to that key, so a note recorded slightly sharp
 plays in tune. Regions on the same note become velocity layers: soft

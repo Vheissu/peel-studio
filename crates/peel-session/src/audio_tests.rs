@@ -1996,9 +1996,9 @@ fn region_pitch_handles_short_notes_and_the_detector_range() {
     // A short pluck, then a rest, in one region (as slicing makes them).
     let short = pitch_of(pluck(52.0, 0.15, 0.95));
     assert!(short.is_some_and(|p| (p - 52.0).abs() < 0.1), "{short:?}");
-    // Below the detector's range: unpitched, never an octave up.
+    // Below the voice detector's range: found from the whole region.
     let low = pitch_of(pluck(33.0, 0.6, 0.6));
-    assert!(low.is_none_or(|p| (p - 33.0).abs() < 0.3), "{low:?}");
+    assert!(low.is_some_and(|p| (p - 33.0).abs() < 0.1), "{low:?}");
     // Above it (the detector reads it an octave low): found from the
     // signal; and a real note just inside it stays where it is.
     let high = pitch_of(pluck(86.0, 0.6, 0.6));
@@ -2026,4 +2026,30 @@ fn slices_carry_each_regions_peak_for_velocity_layers() {
     assert_eq!(slices[0].level, 0.25);
     assert_eq!(slices[1].level, 0.75, "the loudest sample of any channel");
     assert_eq!((slices[1].start, slices[1].end), (24_000, 48_000));
+}
+
+#[test]
+fn region_pitch_finds_real_guitar_and_bass_notes() {
+    // Recorded notes shipped with the app, named by their sounding MIDI
+    // note: from a five-string bass's low B (31 Hz) to the guitar's C#6.
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/strings/recorded");
+    for (kind, root) in [
+        ("bass-pick", 23u8),
+        ("bass-pick", 32),
+        ("bass-pick", 41),
+        ("bass-pick", 62),
+        ("guitar-sustain", 40),
+        ("guitar-sustain", 64),
+        ("guitar-sustain", 76),
+        ("guitar-sustain", 85),
+    ] {
+        let buf = peel_media::decode_file(dir.join(format!("{kind}-{root}-1-1.wav"))).unwrap();
+        let secs = (buf.frames() as f64 / f64::from(buf.sample_rate)).min(2.0);
+        let track = crate::export::pitch_track(&buf);
+        let got = crate::regions::region_pitch(&track, &buf, 0.0, secs);
+        assert!(
+            got.is_some_and(|p| (p - f32::from(root)).abs() < 0.1),
+            "{kind} {root}: {got:?}"
+        );
+    }
 }
