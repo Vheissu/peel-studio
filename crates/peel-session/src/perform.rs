@@ -29,6 +29,11 @@ struct Launch {
     /// Its follow action (or one-shot end) has been played forward, or a
     /// stop ended it: nothing more follows from it.
     followed: bool,
+    /// Queued by a follow action rather than by hand.
+    chained: bool,
+    /// Its stop came from its own launch settings (a follow action or a
+    /// one-shot end), not from a stop or a replacing launch.
+    auto_stop: bool,
 }
 
 #[derive(Default)]
@@ -305,6 +310,7 @@ impl Session {
             if l.stop.is_none_or(|s| s > at) {
                 l.stop = Some(at);
                 l.followed = true;
+                l.auto_stop = false;
             }
         }
         list.push(Launch {
@@ -312,6 +318,8 @@ impl Session {
             start: at,
             stop: None,
             followed: false,
+            chained: false,
+            auto_stop: false,
         });
         self.performance_changed(at);
     }
@@ -342,6 +350,40 @@ impl Session {
                 follow,
             });
         });
+        self.rechain_lane(lane);
+    }
+
+    /// Plays a lane's follow actions forward again from what is sounding
+    /// now, after its launch settings change. Launches queued by hand and
+    /// stops made by hand stay.
+    fn rechain_lane(&mut self, lane: Id) {
+        let now = Time::from_f64(self.position().max(0.0), 960);
+        let Some(perf) = self.perform.as_mut() else {
+            return;
+        };
+        let Some(list) = perf.lanes.get_mut(&lane) else {
+            return;
+        };
+        let dropped: Vec<(Time, Id)> = list
+            .iter()
+            .filter(|l| l.chained && l.start > now)
+            .map(|l| (l.start, l.template.id))
+            .collect();
+        list.retain(|l| !(l.chained && l.start > now));
+        // Still open, or ended by its own settings later on: plan it again.
+        if let Some(last) = list.last_mut()
+            && match last.stop {
+                None => true,
+                Some(s) => last.auto_stop && s > now,
+            }
+        {
+            last.stop = None;
+            last.followed = false;
+            last.auto_stop = false;
+        }
+        perf.log
+            .retain(|(k, l)| !(*k == lane && dropped.contains(&(l.start, l.template.id))));
+        self.performance_changed(now);
     }
 
     /// Waits for the next controller note and maps it to `target`. The
@@ -404,11 +446,22 @@ impl Session {
         let key = (self.doc.revision(), self.project().active_arrangement);
         if self.pads_synced != Some(key) {
             self.pads_synced = Some(key);
+            // Only pads whose slot or scene exists take their note; the
+            // rest play instruments again until the slot comes back (an
+            // undo, say).
+            let slots = lane_slots(self.project());
+            let rows = slots.iter().map(|(_, c)| c.len()).max().unwrap_or(0);
             let notes: Vec<(u8, u8)> = self
                 .project()
                 .arrangement()
                 .pads
                 .iter()
+                .filter(|p| match p.target {
+                    PadTarget::Scene { index } => (index as usize) < rows,
+                    PadTarget::Slot { lane, source } => slots.iter().any(|(l, c)| {
+                        *l == lane && c.iter().any(|c| c.content.source_id() == Some(source))
+                    }),
+                })
                 .map(|p| (p.note.channel, p.note.key))
                 .collect();
             self.io.bridge.pads.set_mapped(notes.into_iter());
@@ -527,17 +580,26 @@ impl Session {
                     .unwrap_or(last.template.length);
                 let once = (opts.mode == LaunchMode::OneShot).then(|| last.start + len);
                 let Some(f) = opts.follow else {
-                    last.stop = last.stop.or(once);
+                    if last.stop.is_none() && once.is_some() {
+                        last.stop = once;
+                        last.auto_stop = true;
+                    }
                     last.followed = true;
                     break;
                 };
                 let at = last.start + times(bar, f.after_bars.max(1));
                 if at >= horizon {
                     // Picked up again when the horizon moves on.
-                    last.stop = last.stop.or(once);
+                    if last.stop.is_none() && once.is_some() {
+                        last.stop = once;
+                        last.auto_stop = true;
+                    }
                     break;
                 }
-                last.stop = Some(once.map_or(at, |o| o.min(at)));
+                if last.stop.is_none_or(|s| last.auto_stop || s > at) {
+                    last.stop = Some(once.map_or(at, |o| o.min(at)));
+                    last.auto_stop = true;
+                }
                 last.followed = true;
                 let here = lane_slots.iter().position(|c| c.id == last.template.id);
                 let n = lane_slots.len();
@@ -561,6 +623,8 @@ impl Session {
                     start: at,
                     stop: None,
                     followed: false,
+                    chained: true,
+                    auto_stop: false,
                 });
             }
         }
@@ -583,6 +647,7 @@ impl Session {
                 if l.stop.is_none_or(|s| s > at) {
                     l.stop = Some(at);
                     l.followed = true;
+                    l.auto_stop = false;
                 }
             }
         }
@@ -687,6 +752,8 @@ impl Session {
                     stop: l.stop.map(|s| s - first),
                     template: l.template.clone(),
                     followed: true,
+                    chained: l.chained,
+                    auto_stop: false,
                 };
                 occurrences(&shifted, shifted.stop.unwrap_or(shifted.start))
             })
@@ -900,6 +967,70 @@ mod tests {
             l.iter()
                 .all(|x| x.1 <= Time::beats(4) || x.0 == b || x.0 == a)
         );
+    }
+
+    #[test]
+    fn changing_a_follow_while_playing_replans_the_chain() {
+        let (mut s, lane, a, b) = two_slots();
+        let next = Some(Follow {
+            after_bars: 2,
+            action: FollowAction::Next,
+        });
+        s.set_slot_launch(lane, a, LaunchMode::Trigger, next);
+        s.set_slot_launch(lane, b, LaunchMode::Trigger, next);
+        s.launch(lane, a);
+        assert!(launches(&s, lane).len() > 10);
+        // A no longer follows: it plays on, and the queued chain goes.
+        s.set_slot_launch(lane, a, LaunchMode::Trigger, None);
+        assert_eq!(launches(&s, lane), vec![(a, Time::beats(0), None)]);
+        // Following again picks the chain back up from A.
+        let stop = Some(Follow {
+            after_bars: 1,
+            action: FollowAction::Stop,
+        });
+        s.set_slot_launch(lane, a, LaunchMode::Trigger, stop);
+        assert_eq!(
+            launches(&s, lane),
+            vec![(a, Time::beats(0), Some(Time::beats(4)))]
+        );
+        // A stop made by hand stays when settings change.
+        s.set_slot_launch(lane, a, LaunchMode::Trigger, None);
+        s.stop_lane_at(lane, Time::beats(12));
+        s.set_slot_launch(lane, a, LaunchMode::Trigger, next);
+        assert_eq!(
+            launches(&s, lane),
+            vec![(a, Time::beats(0), Some(Time::beats(12)))]
+        );
+        let _ = b;
+    }
+
+    #[test]
+    fn a_pad_whose_slot_is_gone_plays_its_note_again() {
+        let (mut s, lane, _, b) = two_slots();
+        let target = s.slot_pad_target(lane, b).unwrap();
+        let note = PadNote {
+            channel: 9,
+            key: 40,
+        };
+        s.doc
+            .edit("Pad", |p| p.arrangement_mut().set_pad(target, Some(note)));
+        s.poll_midi();
+        assert!(
+            s.io.bridge.pads.take(9, 40, true),
+            "mapped while the slot exists"
+        );
+        s.io.bridge.pads.drain();
+        s.doc.edit("Delete", |p| {
+            p.arrangement_mut().clips.retain(|c| c.id != b)
+        });
+        s.poll_midi();
+        assert!(
+            !s.io.bridge.pads.take(9, 40, true),
+            "free once the slot is gone"
+        );
+        s.doc.undo();
+        s.poll_midi();
+        assert!(s.io.bridge.pads.take(9, 40, true), "back with an undo");
     }
 
     #[test]

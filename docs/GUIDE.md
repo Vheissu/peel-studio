@@ -167,7 +167,8 @@ A follow action runs after 1 to 32 bars: Next, Previous or First slot of
 the lane, Random (which may pick the same slot), Other (never the same),
 or Stop. Slots show their settings in a corner tag, such as "Once" or
 "Next 4". Launching a slot by hand replaces whatever the lane had queued.
-A change to a slot's settings applies from its next launch. Settings are
+A change to a slot's settings applies at once: what is queued after it is
+planned again, while launches and stops you made by hand stay. Settings are
 saved with the arrangement.
 
 **Pads.** To launch from a controller, right-click a slot or a scene
@@ -175,7 +176,8 @@ number, choose Learn pad, and hit a pad or key: its note now launches that
 slot or scene instead of playing an instrument. The note shows in the
 slot's tag, such as "C2 ch 10". A gate slot plays while the pad is held.
 Each note launches one thing, so learning a note again moves it. Escape
-stops learning, and Clear pad in the same menu frees the note.
+stops learning, and Clear pad in the same menu frees the note. If a pad's slot
+is deleted, its note plays instruments again until the slot comes back.
 
 ## Export
 
