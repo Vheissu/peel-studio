@@ -58,12 +58,14 @@ web view.
 - **Mixing.** Console strips with inserts, buses, post-fader sends,
   sidechain compression, gain reduction meters and curved automation of
   any parameter.
-- **Performance.** Launch clips by lane and scene on the next bar and
-  record the performance as a new arrangement.
+- **Performance.** Launch clips by lane and scene on the next bar, as
+  triggers, gates or one-shots with follow actions, and record the
+  performance as a new arrangement.
 - **Note tools.** Legato, chop, arpeggiate, strum, flam, humanize and
   more, previewed live before they apply.
 - **Recording.** Computer keyboard and MIDI keyboards (with MPE), note
-  recording, and audio recording onto armed lanes with input monitoring.
+  recording, and audio recording onto armed lanes with input monitoring,
+  count-in, punch, loop takes and comping.
 - **Files.** Open project format with atomic saves, autosave and crash
   recovery. MIDI import and export. WAV, MP3, FLAC and AIFF export of the
   mix or stems.

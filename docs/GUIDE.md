@@ -152,6 +152,23 @@ Right-click an empty lane to paste at that grid position, or point at the
 destination and press Cmd/Ctrl+V. Cmd/Ctrl+A selects every arrangement clip.
 Copies share their source pattern; use Make unique to edit one independently.
 
+## Perform
+
+Each lane's distinct clips are its slots, and slot N of every lane makes
+scene N. A launch starts on the next bar. Right-click a slot to set how it
+launches:
+
+- **Trigger** plays until you stop it or launch another slot on the lane.
+- **Gate** plays while you hold the mouse button and stops on the next
+  beat after you let go.
+- **One shot** plays the clip through once.
+
+A follow action runs after 1 to 32 bars: Next, Previous or First slot of
+the lane, Random (which may pick the same slot), Other (never the same),
+or Stop. Slots show their settings in a corner tag, such as "Once" or
+"Next 4". Launching a slot by hand replaces whatever the lane had queued.
+Settings are saved with the arrangement.
+
 ## Export
 
 Open Export from the toolbar or press Cmd/Ctrl+E. Choose a mix or one file

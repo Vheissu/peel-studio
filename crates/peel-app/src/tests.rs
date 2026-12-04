@@ -5048,3 +5048,54 @@ fn the_comp_editor_swipes_a_take_into_a_range() {
     named_key(&mut h, peel_ui::NamedKey::Escape, peel_ui::KeyCode::Escape);
     assert!(!h.studio.ws.comp.is_open());
 }
+
+#[test]
+fn a_perform_slot_menu_sets_gate_and_follow_and_a_gate_plays_while_held() {
+    let mut h = Harness::new();
+    h.click(W::new(("dock-tab", "Perform")));
+    h.frame();
+    let slots = h.session().performance_slots();
+    let (lane, beat) = (slots[0].0, slots[0].1[0].clip);
+    let cell = h.rect(W::new(("perform-slot", beat))).center();
+    let open_menu = |h: &mut Harness| {
+        h.move_to(cell);
+        h.move_to(cell);
+        h.press(1);
+        h.release(1);
+        h.frame();
+    };
+    let menu = W::new(("perform-slot-menu", beat));
+    // Launch heading, Trigger, Gate, One shot, separator, Follow heading,
+    // None, Next ...
+    open_menu(&mut h);
+    h.click(menu.with(("item", 7usize)));
+    let slot = h.session().performance_slots()[0].1[0].clone();
+    assert_eq!(
+        slot.follow,
+        Some(peel_document::Follow {
+            after_bars: 4,
+            action: peel_document::FollowAction::Next
+        })
+    );
+    open_menu(&mut h);
+    h.click(menu.with(("item", 2usize)));
+    let slot = h.session().performance_slots()[0].1[0].clone();
+    assert_eq!(slot.mode, peel_document::LaunchMode::Gate);
+    assert!(slot.follow.is_some(), "the follow action is kept");
+
+    // Holding the gate launches; letting go stops it within a beat.
+    h.move_to(cell);
+    h.press(0);
+    assert!(h.session().performing());
+    let state = h.session().slot_state(lane, beat);
+    assert!(matches!(
+        state,
+        peel_session::SlotState::Playing | peel_session::SlotState::Queued
+    ));
+    h.release(0);
+    h.frame();
+    assert_ne!(
+        h.session().slot_state(lane, beat),
+        peel_session::SlotState::Playing
+    );
+}

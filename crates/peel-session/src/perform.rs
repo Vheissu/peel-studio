@@ -11,7 +11,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use peel_document::{Arrangement, Clip, ClipContent, Id, Project, Time};
+use peel_document::{
+    Arrangement, Clip, ClipContent, Follow, FollowAction, Id, LaunchMode, Project, SlotLaunch, Time,
+};
 
 use crate::{PlayMode, Session};
 
@@ -42,6 +44,8 @@ pub struct Slot {
     pub clip: Id,
     pub name: String,
     pub color: peel_document::Color,
+    pub mode: LaunchMode,
+    pub follow: Option<Follow>,
 }
 
 /// What a slot is doing.
@@ -84,6 +88,21 @@ pub(crate) fn lane_slots(p: &Project) -> Vec<(Id, Vec<Clip>)> {
             (t.id, out)
         })
         .collect()
+}
+
+/// `t` repeated `n` times.
+fn times(t: Time, n: u32) -> Time {
+    (0..n).fold(Time::ZERO, |acc, _| acc + t)
+}
+
+/// A repeatable pick in `0..n` for a random follow action on `lane` at `at`.
+fn roll(lane: Id, at: Time, n: usize) -> usize {
+    let mut x =
+        lane.as_u128() as u64 ^ ((at.as_f64() * 960.0) as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    x ^= x >> 33;
+    x = x.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    x ^= x >> 33;
+    (x % n.max(1) as u64) as usize
 }
 
 /// A stable id for one occurrence of a launched clip.
@@ -176,10 +195,16 @@ impl Session {
                                 ("Automation".into(), peel_document::PALETTE[3])
                             }
                         };
+                        let launch = c
+                            .content
+                            .source_id()
+                            .map(|src| p.arrangement().launch_for(lane, src));
                         Slot {
                             clip: c.id,
                             name,
                             color,
+                            mode: launch.map_or(LaunchMode::Trigger, |l| l.mode),
+                            follow: launch.and_then(|l| l.follow),
                         }
                     })
                     .collect();
@@ -196,17 +221,29 @@ impl Session {
         let Some(list) = perf.lanes.get(&lane) else {
             return SlotState::Idle;
         };
-        for l in list.iter().rev().filter(|l| l.template.id == clip) {
+        // Follow actions queue launches far ahead; only the next bar's
+        // changes show as queued or stopping.
+        let bar = self.project().time_signature.bar_length();
+        let soon = now + bar;
+        let mut state = SlotState::Idle;
+        for l in list.iter().filter(|l| l.template.id == clip) {
             if l.start > now {
-                return SlotState::Queued;
+                if l.start <= soon && state == SlotState::Idle {
+                    state = SlotState::Queued;
+                }
+                continue;
             }
             match l.stop {
-                Some(s) if s <= now => continue,
-                Some(_) => return SlotState::Stopping,
-                None => return SlotState::Playing,
+                Some(s) if s <= now => {}
+                Some(s)
+                    if s <= soon && !list.iter().any(|x| x.start == s && x.template.id == clip) =>
+                {
+                    return SlotState::Stopping;
+                }
+                _ => return SlotState::Playing,
             }
         }
-        SlotState::Idle
+        state
     }
 
     /// The next bar line after the playhead (or 0 when stopped).
@@ -262,6 +299,136 @@ impl Session {
             stop: None,
         });
         self.performance_changed(at);
+    }
+
+    /// Changes how a slot launches, as one undo step.
+    pub fn set_slot_launch(
+        &mut self,
+        lane: Id,
+        clip: Id,
+        mode: LaunchMode,
+        follow: Option<Follow>,
+    ) {
+        let Some(source) = self
+            .project()
+            .arrangement()
+            .clips
+            .iter()
+            .find(|c| c.id == clip)
+            .and_then(|c| c.content.source_id())
+        else {
+            return;
+        };
+        self.doc.edit("Change launch settings", |p| {
+            p.arrangement_mut().set_launch(SlotLaunch {
+                lane,
+                source,
+                mode,
+                follow,
+            });
+        });
+    }
+
+    /// Releases a gate slot: it stops on the next beat, after sounding for
+    /// at least a beat.
+    pub fn release_gate(&mut self, lane: Id, clip: Id) {
+        let Some(perf) = self.perform.as_ref() else {
+            return;
+        };
+        let beat = Time::new(1, 1);
+        let now = Time::from_f64(self.position().max(0.0), 960);
+        let next_beat = now.floor_to(beat) + beat;
+        let Some(start) = perf
+            .lanes
+            .get(&lane)
+            .and_then(|v| {
+                v.iter()
+                    .find(|l| l.template.id == clip && l.stop.is_none_or(|s| s > now))
+            })
+            .map(|l| l.start)
+        else {
+            return;
+        };
+        self.stop_lane_at(lane, next_beat.max(start + beat));
+    }
+
+    /// Plays follow actions and one-shot ends forward to the horizon: each
+    /// lane's last launch that has no stop yet gets one, and a follow
+    /// action queues the slot it picks.
+    fn chain_follows(&mut self) {
+        let p = self.doc.project();
+        let bar = p.time_signature.bar_length();
+        let arr = p.arrangement().clone();
+        let slots: HashMap<Id, Vec<Clip>> = lane_slots(p).into_iter().collect();
+        let lengths: HashMap<Id, Time> = arr
+            .clips
+            .iter()
+            .map(|c| {
+                let len = match &c.content {
+                    ClipContent::Pattern { pattern } => {
+                        p.pattern(*pattern).map_or(c.length, |pt| pt.length)
+                    }
+                    _ => c.length,
+                };
+                (c.id, len.max(Time::new(1, 4)))
+            })
+            .collect();
+        let Some(perf) = self.perform.as_mut() else {
+            return;
+        };
+        let horizon = perf.horizon;
+        for (lane, list) in perf.lanes.iter_mut() {
+            let lane_slots = slots.get(lane).map(Vec::as_slice).unwrap_or(&[]);
+            for _ in 0..512 {
+                let Some(last) = list.last_mut() else {
+                    break;
+                };
+                if last.stop.is_some() {
+                    break;
+                }
+                let Some(src) = last.template.content.source_id() else {
+                    break;
+                };
+                let opts = arr.launch_for(*lane, src);
+                let len = lengths
+                    .get(&last.template.id)
+                    .copied()
+                    .unwrap_or(last.template.length);
+                let once = (opts.mode == LaunchMode::OneShot).then(|| last.start + len);
+                let Some(f) = opts.follow else {
+                    last.stop = once;
+                    break;
+                };
+                let at = last.start + times(bar, f.after_bars.max(1));
+                if at >= horizon {
+                    last.stop = once;
+                    break;
+                }
+                last.stop = Some(once.map_or(at, |o| o.min(at)));
+                let here = lane_slots.iter().position(|c| c.id == last.template.id);
+                let n = lane_slots.len();
+                let pick = match (f.action, here) {
+                    (_, _) if n == 0 => None,
+                    (FollowAction::Stop, _) => None,
+                    (FollowAction::First, _) => Some(0),
+                    (FollowAction::Next, Some(i)) => Some((i + 1) % n),
+                    (FollowAction::Previous, Some(i)) => Some((i + n - 1) % n),
+                    (FollowAction::Random, _) => Some(roll(*lane, at, n)),
+                    (FollowAction::Other, Some(i)) if n > 1 => {
+                        Some((i + 1 + roll(*lane, at, n - 1)) % n)
+                    }
+                    (_, here) => here,
+                };
+                let Some(k) = pick else {
+                    break;
+                };
+                list.push(Launch {
+                    template: lane_slots[k].clone(),
+                    start: at,
+                    stop: None,
+                });
+            }
+        }
     }
 
     /// Stops a lane on the next bar.
@@ -398,6 +565,7 @@ impl Session {
             clips,
             markers: Vec::new(),
             loop_range: None,
+            launch: Vec::new(),
         };
         let aid = arr.id;
         self.doc.edit("Capture performance", |p| {
@@ -409,18 +577,21 @@ impl Session {
     fn performance_changed(&mut self, at: Time) {
         let ahead = Time::beats(AHEAD);
         if let Some(p) = self.perform.as_mut() {
-            if p.capturing {
-                for (lane, list) in &p.lanes {
-                    for l in list {
-                        if !p.log.iter().any(|(k, x)| {
-                            k == lane && x.start == l.start && x.template.id == l.template.id
-                        }) {
-                            p.log.push((*lane, l.clone()));
-                        }
+            p.horizon = p.horizon.max(at + ahead);
+        }
+        self.chain_follows();
+        if let Some(p) = self.perform.as_mut()
+            && p.capturing
+        {
+            for (lane, list) in &p.lanes {
+                for l in list {
+                    if !p.log.iter().any(|(k, x)| {
+                        k == lane && x.start == l.start && x.template.id == l.template.id
+                    }) {
+                        p.log.push((*lane, l.clone()));
                     }
                 }
             }
-            p.horizon = p.horizon.max(at + ahead);
         }
         self.synced = None;
         if !self.is_playing() {
@@ -436,13 +607,18 @@ impl Session {
 
     /// Keeps the compiled performance ahead of the playhead.
     pub(crate) fn extend_performance(&mut self) {
+        if !self.is_playing() {
+            return;
+        }
         let now = Time::from_f64(self.position().max(0.0), 960);
         let Some(p) = self.perform.as_mut() else {
             return;
         };
         if now + Time::beats(AHEAD / 2) > p.horizon {
             p.horizon = now + Time::beats(AHEAD);
-            self.synced = None;
+            let at = p.horizon - Time::beats(AHEAD);
+            // Follow actions run on into the new stretch.
+            self.performance_changed(at);
         }
     }
 }
@@ -507,6 +683,151 @@ mod tests {
         assert!(d[0].end() <= c[0].start + bar);
         s.stop_performance();
         assert!(!s.performing());
+    }
+
+    /// A project whose first lane offers two slots, A and B, each one bar.
+    fn two_slots() -> (Session, Id, Id, Id) {
+        let mut p = template::beat_and_melody();
+        let lane = p.arrangement().tracks[0].id;
+        let first = p
+            .arrangement()
+            .clips
+            .iter()
+            .find(|c| c.track == lane)
+            .unwrap()
+            .clone();
+        let ClipContent::Pattern { pattern } = first.content else {
+            panic!("pattern clip");
+        };
+        let mut b = (**p.pattern(pattern).unwrap()).clone();
+        b.id = Id::new();
+        b.name = "B".into();
+        b.expression.clear();
+        for n in &mut b.notes {
+            n.id = Id::new();
+        }
+        let bid = b.id;
+        p.patterns.push(Arc::new(b));
+        let arr = p.arrangement_mut();
+        arr.clips.retain(|c| c.track != lane);
+        let a_clip = Clip {
+            id: Id::new(),
+            start: Time::ZERO,
+            ..first.clone()
+        };
+        let b_clip = Clip {
+            id: Id::new(),
+            start: Time::beats(16),
+            content: ClipContent::Pattern { pattern: bid },
+            ..first
+        };
+        let (a, b) = (a_clip.id, b_clip.id);
+        arr.clips.push(a_clip);
+        arr.clips.push(b_clip);
+        (Session::new_silent(p), lane, a, b)
+    }
+
+    fn launches(s: &Session, lane: Id) -> Vec<(Id, Time, Option<Time>)> {
+        s.perform.as_ref().unwrap().lanes[&lane]
+            .iter()
+            .map(|l| (l.template.id, l.start, l.stop))
+            .collect()
+    }
+
+    #[test]
+    fn a_follow_action_alternates_slots_on_its_bars() {
+        let (mut s, lane, a, b) = two_slots();
+        let follow = Some(Follow {
+            after_bars: 2,
+            action: FollowAction::Next,
+        });
+        s.set_slot_launch(lane, a, LaunchMode::Trigger, follow);
+        s.set_slot_launch(lane, b, LaunchMode::Trigger, follow);
+        assert_eq!(s.doc.undo_label(), Some("Change launch settings"));
+        assert_eq!(s.performance_slots()[0].1[0].follow, follow);
+        s.launch(lane, a);
+        let l = launches(&s, lane);
+        assert!(l.len() > 10, "chained to the horizon");
+        for (k, (clip, start, stop)) in l.iter().take(6).enumerate() {
+            let at = Time::beats(8 * k as i64);
+            assert_eq!(*clip, if k % 2 == 0 { a } else { b });
+            assert_eq!(*start, at);
+            assert_eq!(*stop, Some(at + Time::beats(8)));
+        }
+        // Launching by hand drops the queued chain from that bar on.
+        s.launch(lane, b);
+        let l = launches(&s, lane);
+        assert!(
+            l.iter()
+                .all(|x| x.1 <= Time::beats(4) || x.0 == b || x.0 == a)
+        );
+    }
+
+    #[test]
+    fn a_one_shot_plays_its_length_once_and_stop_ends_a_chain() {
+        let (mut s, lane, a, b) = two_slots();
+        s.set_slot_launch(lane, a, LaunchMode::OneShot, None);
+        s.set_slot_launch(
+            lane,
+            b,
+            LaunchMode::Trigger,
+            Some(Follow {
+                after_bars: 1,
+                action: FollowAction::Stop,
+            }),
+        );
+        s.launch(lane, a);
+        let len = {
+            let p = s.project();
+            let ClipContent::Pattern { pattern } = p
+                .arrangement()
+                .clips
+                .iter()
+                .find(|c| c.id == a)
+                .unwrap()
+                .content
+            else {
+                unreachable!()
+            };
+            p.pattern(pattern).unwrap().length
+        };
+        assert_eq!(launches(&s, lane), vec![(a, Time::ZERO, Some(len))]);
+        s.launch(lane, b);
+        let l = launches(&s, lane);
+        let (_, start, stop) = *l.last().unwrap();
+        assert_eq!(stop, Some(start + Time::beats(4)));
+        // Defaults store nothing.
+        s.set_slot_launch(lane, a, LaunchMode::Trigger, None);
+        s.set_slot_launch(lane, b, LaunchMode::Trigger, None);
+        assert!(s.project().arrangement().launch.is_empty());
+    }
+
+    #[test]
+    fn random_and_other_pick_slots_of_the_lane() {
+        let (mut s, lane, a, b) = two_slots();
+        let other = Some(Follow {
+            after_bars: 1,
+            action: FollowAction::Other,
+        });
+        s.set_slot_launch(lane, a, LaunchMode::Trigger, other);
+        s.set_slot_launch(lane, b, LaunchMode::Trigger, other);
+        s.launch(lane, a);
+        let l = launches(&s, lane);
+        // With two slots, Other always switches.
+        for w in l.windows(2) {
+            assert_ne!(w[0].0, w[1].0);
+        }
+        let random = Some(Follow {
+            after_bars: 1,
+            action: FollowAction::Random,
+        });
+        s.stop_performance();
+        s.set_slot_launch(lane, a, LaunchMode::Trigger, random);
+        s.set_slot_launch(lane, b, LaunchMode::Trigger, random);
+        s.launch(lane, a);
+        let l = launches(&s, lane);
+        assert!(l.iter().any(|x| x.0 == a) && l.iter().any(|x| x.0 == b));
+        assert!(l.windows(2).any(|w| w[0].0 == w[1].0), "Random may repeat");
     }
 
     #[test]

@@ -24,8 +24,11 @@ pub const TAKES_SCHEMA: u32 = 3;
 /// First schema that stores note-level pitch edits on audio clips. Older
 /// readers would drop them and play the clip uncorrected.
 pub const PITCH_SCHEMA: u32 = 4;
+/// First schema that stores Perform launch modes and follow actions. Older
+/// readers would drop them and every slot would launch as a trigger.
+pub const LAUNCH_SCHEMA: u32 = 5;
 /// Newest project schema this reader supports.
-pub const SCHEMA_VERSION: u32 = PITCH_SCHEMA;
+pub const SCHEMA_VERSION: u32 = LAUNCH_SCHEMA;
 
 /// Key used for a step that has not been given a pitch (C5 in Peel's
 /// convention, MIDI 60).
@@ -353,9 +356,82 @@ pub struct Arrangement {
     /// Half-open loop range in quarter notes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loop_range: Option<(Time, Time)>,
+    /// How slots launch in Perform, for slots not left at the default.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub launch: Vec<SlotLaunch>,
+}
+
+/// How a Perform slot plays once launched.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LaunchMode {
+    /// Plays until stopped or replaced.
+    #[default]
+    Trigger,
+    /// Plays while held.
+    Gate,
+    /// Plays through once, then stops.
+    OneShot,
+}
+
+/// What a slot does after its follow time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FollowAction {
+    Next,
+    Previous,
+    First,
+    /// Any slot of the lane, this one included.
+    Random,
+    /// Any other slot of the lane.
+    Other,
+    Stop,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Follow {
+    /// Bars after the launch, 1 to 64.
+    pub after_bars: u32,
+    pub action: FollowAction,
+}
+
+/// Launch settings of one slot: the clips of `source` (a pattern or an
+/// audio file) on lane `lane`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlotLaunch {
+    pub lane: Id,
+    pub source: Id,
+    #[serde(default)]
+    pub mode: LaunchMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow: Option<Follow>,
 }
 
 impl Arrangement {
+    /// The launch settings of `source`'s slot on `lane` (the default when
+    /// none are stored).
+    pub fn launch_for(&self, lane: Id, source: Id) -> SlotLaunch {
+        self.launch
+            .iter()
+            .find(|l| l.lane == lane && l.source == source)
+            .copied()
+            .unwrap_or(SlotLaunch {
+                lane,
+                source,
+                mode: LaunchMode::Trigger,
+                follow: None,
+            })
+    }
+
+    /// Stores launch settings, dropping them when they are the default.
+    pub fn set_launch(&mut self, l: SlotLaunch) {
+        self.launch
+            .retain(|x| !(x.lane == l.lane && x.source == l.source));
+        if l.mode != LaunchMode::Trigger || l.follow.is_some() {
+            self.launch.push(l);
+        }
+    }
+
     /// Takes that do not show: in each take group every clip but the active
     /// one (or, if none is marked active, but the highest numbered).
     pub fn hidden_takes(&self) -> std::collections::HashSet<Id> {
@@ -819,6 +895,16 @@ impl ClipContent {
             source_bpm: None,
             take: None,
             pitch: Vec::new(),
+        }
+    }
+
+    /// What the clip plays: its pattern or audio file. `None` for
+    /// automation.
+    pub fn source_id(&self) -> Option<Id> {
+        match self {
+            ClipContent::Pattern { pattern } => Some(*pattern),
+            ClipContent::Audio { asset, .. } => Some(*asset),
+            ClipContent::Automation { .. } => None,
         }
     }
 

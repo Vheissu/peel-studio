@@ -217,6 +217,12 @@ pub fn validate(p: &Project) -> Vec<Issue> {
         for t in &a.tracks {
             unique(t.id, "playlist track", &mut issues);
         }
+        if a.launch
+            .iter()
+            .any(|l| l.follow.is_some_and(|f| !(1..=64).contains(&f.after_bars)))
+        {
+            issues.push(Issue::error("follow action time out of range"));
+        }
         for c in &a.clips {
             unique(c.id, "clip", &mut issues);
             if !lanes.contains(&c.track) {

@@ -133,7 +133,9 @@ pub fn save_with(project: &Project, path: &Path, opts: &SaveOptions) -> Result<S
         // Older readers discard unknown fields. Raising the minimum schema
         // keeps them from opening or overwriting recorded expression or
         // loop-recording takes.
-        schema: project.schema.max(if has_pitch_edits(project) {
+        schema: project.schema.max(if has_launch_settings(project) {
+            peel_document::LAUNCH_SCHEMA
+        } else if has_pitch_edits(project) {
             peel_document::PITCH_SCHEMA
         } else if has_takes(project) {
             peel_document::TAKES_SCHEMA
@@ -245,6 +247,9 @@ pub fn required_capabilities(project: &Project) -> Vec<String> {
     if has_pitch_edits(project) {
         ids.push("pitch_edits".to_string());
     }
+    if has_launch_settings(project) {
+        ids.push("launch_settings".to_string());
+    }
     ids.sort();
     ids.dedup();
     ids
@@ -255,6 +260,10 @@ fn has_takes(project: &Project) -> bool {
         .arrangements
         .iter()
         .any(|a| a.clips.iter().any(|c| c.content.take().is_some()))
+}
+
+fn has_launch_settings(project: &Project) -> bool {
+    project.arrangements.iter().any(|a| !a.launch.is_empty())
 }
 
 fn has_pitch_edits(project: &Project) -> bool {

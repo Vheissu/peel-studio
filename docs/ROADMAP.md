@@ -40,7 +40,7 @@ processing, persistence and tests all exist.
 
 ## Phase 2: recording and deeper editing
 
-Take lanes and comping, sample and waveform editor, dedicated Core
+Take lanes and comping are done. Still to come: a sample and waveform editor, dedicated Core
 Audio / WASAPI / ASIO backends, engine process isolation.
 
 ## Phase 3: plugins
@@ -50,7 +50,8 @@ isolated plugin workers and Audio Units on macOS.
 
 ## Phase 4: the rest of the specification
 
-Launch options (gate, one-shot, follow actions), controller pads, stem
+Launch options (gate, one-shot, follow actions) are done. Still to
+come: controller pads, stem
 separation and analysis,
 controller SDK, remote control, video, mastering assistant,
 localization, signed installers and auto-update.

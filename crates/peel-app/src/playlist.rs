@@ -1194,6 +1194,7 @@ fn shown_ids(clips: &[Clip]) -> HashSet<Id> {
         clips: clips.to_vec(),
         markers: Vec::new(),
         loop_range: None,
+        launch: Vec::new(),
     };
     let hidden = arr.hidden_takes();
     clips
@@ -2999,6 +3000,7 @@ fn arrangement_menu(ui: &mut Ui, anchor: Rect, s: &mut Session) {
                 clips: Vec::new(),
                 markers: Vec::new(),
                 loop_range: None,
+                launch: Vec::new(),
             };
             let aid = arr.id;
             s.doc.edit("New arrangement", |p| {
@@ -3037,6 +3039,16 @@ fn arrangement_menu(ui: &mut Ui, anchor: Rect, s: &mut Session) {
                 clips,
                 markers: src.markers.clone(),
                 loop_range: src.loop_range,
+                launch: src
+                    .launch
+                    .iter()
+                    .filter_map(|l| {
+                        Some(peel_document::SlotLaunch {
+                            lane: *lane_map.get(&l.lane)?,
+                            ..*l
+                        })
+                    })
+                    .collect(),
             };
             let aid = arr.id;
             s.doc.edit("Duplicate arrangement", |p| {

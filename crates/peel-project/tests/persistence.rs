@@ -743,3 +743,32 @@ fn pitch_edits_round_trip_and_raise_the_schema() {
     p.schema = manifest.schema;
     assert_eq!(load(&path).unwrap().project, p);
 }
+
+#[test]
+fn launch_settings_round_trip_and_raise_the_schema() {
+    let dir = tempdir().unwrap();
+    let (mut p, path) = project_with_media(dir.path());
+    let arr = std::sync::Arc::make_mut(&mut p.arrangements[0]);
+    let lane = arr.tracks[0].id;
+    let source = arr.clips[0].content.source_id().unwrap();
+    arr.set_launch(peel_document::SlotLaunch {
+        lane,
+        source,
+        mode: peel_document::LaunchMode::OneShot,
+        follow: Some(peel_document::Follow {
+            after_bars: 4,
+            action: peel_document::FollowAction::Other,
+        }),
+    });
+    save(&p, &path).unwrap();
+    let manifest = read_manifest(&path).unwrap();
+    assert_eq!(manifest.schema, peel_document::LAUNCH_SCHEMA);
+    assert!(
+        manifest
+            .required_capabilities
+            .iter()
+            .any(|c| c == "launch_settings")
+    );
+    p.schema = manifest.schema;
+    assert_eq!(load(&path).unwrap().project, p);
+}
