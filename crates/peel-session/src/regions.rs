@@ -95,7 +95,7 @@ fn write_regions(
     let rate = buf.sample_rate.round() as u32;
     let frames = buf.channels.first().map_or(0, Vec::len);
     let at = |s: f64| ((s.max(0.0) * f64::from(rate)).round() as usize).min(frames);
-    let mut out = Vec::new();
+    let mut out: Vec<Written> = Vec::new();
     for (name, a, b) in regions {
         let (i, j) = (at(*a), at(*b));
         if j <= i {
@@ -103,8 +103,14 @@ fn write_regions(
         }
         let chans: Vec<&[f32]> = buf.channels.iter().map(|c| &c[i..j]).collect();
         let path = free_path(dir, stem, name);
-        peel_media::write_wav(&path, &chans, rate, WavFormat::FLOAT32)
-            .map_err(|e| format!("Could not write {}: {e}", path.display()))?;
+        if let Err(e) = peel_media::write_wav(&path, &chans, rate, WavFormat::FLOAT32) {
+            // Leave nothing half done: no partial file, none of the others.
+            let _ = std::fs::remove_file(&path);
+            for w in &out {
+                let _ = std::fs::remove_file(&w.path);
+            }
+            return Err(format!("Could not write {}: {e}", path.display()));
+        }
         out.push(Written {
             name: name.clone(),
             path,

@@ -1576,6 +1576,26 @@ fn slicing_at_transients_makes_a_region_per_hit() {
     s.doc.undo();
     assert_eq!(s.project().channel(ch).unwrap().device.sample, Some(a));
     assert!(hears(&mut s, 39), "undo brings the four slices back");
+    // With another clip still playing the file, an edit to one leaves the
+    // Sampler on the file the other plays.
+    assert_eq!(s.regions_to_clips(clip), Ok(4));
+    let other = s
+        .project()
+        .arrangement()
+        .clips
+        .iter()
+        .find(|c| {
+            c.id != clip && matches!(c.content, ClipContent::Audio { asset, .. } if asset == a)
+        })
+        .expect("a clip of a region")
+        .id;
+    s.edit_audio(other, None, crate::AudioEdit::FadeIn).unwrap();
+    wait(&mut s, "edit", |s| !s.audio_edit_busy());
+    assert_eq!(s.doc.undo_label(), Some("Fade in"));
+    assert_eq!(s.project().channel(ch).unwrap().device.sample, Some(a));
+    assert!(hears(&mut s, 39), "the Sampler keeps its four slices");
+    s.doc.undo();
+    s.doc.undo();
     // Saved and reopened, the Sampler gets its slices once the file loads.
     let saved = s.save(Some(dir.path("sliced.peelproj"))).expect("save");
     let mut t = session();
@@ -1735,6 +1755,23 @@ fn slicing_at_transients_makes_a_region_per_hit() {
     });
     let pat_out = read_wav(&export_to(&mut s, &dir.path("rev-pat.wav"), 48_000).unwrap());
     assert!(swells(&pat_out), "the pattern of its slices");
+    s.doc.undo();
+    s.doc.undo();
+    // Reversed and following the tempo from a 60 bpm file: a second of the
+    // file is a beat.
+    s.doc.edit("Follow", |p| {
+        for c in &mut p.arrangement_mut().clips {
+            if let ClipContent::Audio { source_bpm, .. } = &mut c.content {
+                *source_bpm = Some(60.0);
+            }
+        }
+    });
+    let pid = s.regions_to_pattern(clip).unwrap();
+    let pat = s.project().pattern(pid).unwrap().clone();
+    let starts: Vec<f64> = pat.notes.iter().map(|n| n.start.as_f64()).collect();
+    for (got, want) in starts.iter().zip([0.0, 0.4, 0.9, 1.4]) {
+        assert!((got - want).abs() < 0.02, "{starts:?}");
+    }
     s.doc.undo();
     s.doc.undo();
     s.doc.undo();

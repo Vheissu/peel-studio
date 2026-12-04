@@ -190,7 +190,9 @@ where each slice starts. The slices are the regions, so adding,
 removing or moving a region in the audio editor changes what the keys
 play, and the keys after it shift. An edit in the audio editor makes a
 new file for the clip, and a sliced Sampler playing the old file moves
-to the new one with it, so a cut that removes a region removes its key.
+to the new one with it, unless another clip still plays the old file.
+A cut that removes a region shifts the keys after it down one, while
+the pattern's notes stay where they were.
 Tune, Reverse, Loop, the envelope and the filter work on each slice,
 Start begins that far into it, and Key Track has no effect. Loading a
 preset keeps slice mode on. For a reversed clip the Sampler starts
