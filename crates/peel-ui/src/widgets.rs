@@ -223,15 +223,10 @@ impl Ui {
         resp
     }
 
-    /// A raised control surface: `fill` lit slightly from above, so a
-    /// button reads as something to press. Pressed, the light goes flat.
-    pub fn keycap(&mut self, r: Rect, radius: f32, fill: Color, pressed: bool) {
-        if pressed {
-            self.scene.rect(r, radius, fill);
-        } else {
-            self.scene
-                .rect_gradient_v(r, radius, fill.lighten(0.06), fill.darken(0.08));
-        }
+    /// A control surface: a flat fill. Hover and press read through the
+    /// fill's value, never through light or depth.
+    pub fn keycap(&mut self, r: Rect, radius: f32, fill: Color, _pressed: bool) {
+        self.scene.rect(r, radius, fill);
     }
 
     /// Square icon button; `on` shows the toggled state in `on_color`.
@@ -366,29 +361,16 @@ impl Ui {
         });
         let t = self.theme.clone();
         let c = r.center();
-        let rad = (r.w.min(r.h) * 0.5 - 1.0).clamp(3.0, 5.0);
+        let rad = (r.w.min(r.h) * 0.5 - 1.5).clamp(3.0, 4.5);
         let k = self.animate_bool(id.with("led"), on);
-        // A lamp set into the panel: dark when off, and when lit a small
-        // spill of its own color onto the surface around it.
-        if k > 0.01 {
-            let halo = Rect::from_center(c, rad * 2.0, rad * 2.0);
-            self.scene
-                .shadow(halo, rad, rad * 0.9, color.with_alpha(0.3 * k));
-        }
+        // A flat switch: an outline when off, a solid fill when on.
         let fill = t.well.mix(color, k);
         let stroke = if resp.hovered {
             t.text_dim
         } else {
-            t.line_strong.mix(color.lighten(0.25), k)
+            t.line_strong.mix(color, k)
         };
         self.scene.circle_stroke(c, rad, fill, 1.0, stroke);
-        if k > 0.01 {
-            self.scene.circle(
-                vec2(c.x - rad * 0.25, c.y - rad * 0.3),
-                rad * 0.3,
-                Color::WHITE.with_alpha(0.45 * k),
-            );
-        }
         if resp.hovered {
             self.set_cursor(CursorIcon::Pointer);
         }
@@ -590,10 +572,9 @@ impl Ui {
         let t = self.theme.clone();
         let size = r.w.min(r.h);
         let c = r.center();
-        // A value arc in a dark groove around a cap you could take hold
-        // of: the arc and the cream pointer carry the value, the cap is
-        // lit from above so it sits proud of the panel.
-        let thick = (size * 0.1).clamp(2.0, 3.5);
+        // A thin value arc in a dark groove around a flat cap; the arc and
+        // the pointer carry the value.
+        let thick = (size * 0.08).clamp(2.0, 3.0);
         let ring = size * 0.5 - thick * 0.5 - 0.5;
         let h = self.animate_bool(id.with("hot"), hot);
         self.scene.arc(c, ring, thick, KNOB_START, KNOB_SWEEP, t.bg);
@@ -608,21 +589,15 @@ impl Ui {
             self.scene
                 .arc(c, ring, thick, KNOB_START, KNOB_SWEEP * v, col);
         }
-        let body = (ring - thick * 0.5 - 1.5).max(2.0);
-        let cap = t.control_hover.mix(t.control_active, h * 0.7);
-        self.scene.circle(c, body + 1.0, t.bg);
-        self.scene.rect_gradient_v(
-            Rect::from_center(c, body * 2.0, body * 2.0),
-            body,
-            cap.lighten(0.1),
-            cap.darken(0.22),
-        );
+        let body = (ring - thick * 0.5 - 2.0).max(2.0);
+        let cap = t.control.mix(t.control_hover, h);
+        self.scene.circle(c, body, cap);
         let a = KNOB_START + KNOB_SWEEP * v;
         let dir = vec2(a.sin(), -a.cos());
         self.scene.line(
             c + dir * (body * 0.3),
             c + dir * (body - 1.0),
-            (size * 0.07).clamp(1.5, 2.5),
+            (size * 0.06).clamp(1.5, 2.0),
             t.text,
         );
     }
@@ -669,12 +644,12 @@ impl Ui {
             h: travel,
         };
         let groove = Rect {
-            x: cx - 2.5,
-            y: track.y - 2.0,
-            w: 5.0,
-            h: travel + 4.0,
+            x: cx - 2.0,
+            y: track.y - 1.0,
+            w: 4.0,
+            h: travel + 2.0,
         };
-        self.scene.rect(groove, 2.5, t.bg);
+        self.scene.rect(groove, 0.0, t.bg);
         // Scale ticks on the left only, longer at the ends and the middle.
         for i in 0..=10 {
             let y = track.y + travel * i as f32 / 10.0;
@@ -706,12 +681,11 @@ impl Ui {
             w: 24.0,
             h: cap_h,
         };
-        // A fader cap: a dark rim so it reads over the fill, lit from
-        // above, with a cream index line at the exact position.
-        let body = t.control_active.lighten(0.1 + hot * 0.08);
-        self.scene.rect(cap.expand(1.0), t.radius_s + 1.0, t.bg);
-        self.scene
-            .rect_gradient_v(cap, t.radius_s, body.lighten(0.14), body.darken(0.2));
+        // A flat fader cap with a dark rim so it reads over the fill, and
+        // an index line at the exact position.
+        let body = t.control_active.lighten(hot * 0.08);
+        self.scene.rect(cap.expand(1.0), t.radius_s, t.bg);
+        self.scene.rect(cap, t.radius_s, body);
         self.scene.rect(
             Rect {
                 x: cap.x + 2.0,

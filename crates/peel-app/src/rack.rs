@@ -1006,17 +1006,16 @@ fn step_row(
             )
         };
         let resp = ui.interact_button(id, target, &label);
-        // An unlit key is a dark tint of its beat's color; a hit lights
-        // it, dimmer the softer it is played.
+        // An unlit key is a neutral cell with a trace of its beat's
+        // color; a hit fills it, dimmer the softer it is played.
         let key = t.step_keys[l.key_color(i)];
-        let off_fill = t.panel.mix(key, if l.pulse_start(i) { 0.2 } else { 0.15 });
+        let off_fill = t.raised.mix(key, if l.pulse_start(i) { 0.1 } else { 0.06 });
         let hot = resp.hovered as i32 as f32;
         if let Some(n) = note {
             let fill = key
                 .mix(off_fill, (1.0 - n.velocity) * 0.6)
                 .lighten(hot * 0.1);
-            ui.scene
-                .rect_gradient_v(cell, t.radius_s, fill.lighten(0.12), fill.darken(0.1));
+            ui.scene.rect(cell, t.radius_s, fill);
         } else {
             ui.scene
                 .rect(cell, t.radius_s, off_fill.lighten(hot * 0.08));

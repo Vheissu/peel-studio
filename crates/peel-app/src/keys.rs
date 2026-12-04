@@ -108,8 +108,8 @@ pub fn overlay(ui: &mut Ui) -> bool {
         let panel = Rect::from_center(screen.center(), 460.0, h);
         ui.interact(peel_ui::Id::new("keys-panel"), panel);
         ui.scene
-            .shadow(panel.translate(vec2(0.0, 8.0)), 12.0, 24.0, t.shadow);
-        ui.scene.rect(panel, 12.0, t.panel);
+            .shadow(panel.translate(vec2(0.0, 8.0)), t.radius_l, 24.0, t.shadow);
+        ui.scene.rect(panel, t.radius_l, t.panel);
         let mut body = panel.shrink(24.0);
         ui.text(
             body.cut_top(28.0),
