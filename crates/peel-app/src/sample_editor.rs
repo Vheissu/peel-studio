@@ -27,6 +27,8 @@ pub struct SampleState {
     pub cursor: Option<f64>,
     /// Level figures for (asset, selection), kept until either changes.
     stats: Option<(StatsKey, AudioStats)>,
+    /// Where an asset's sound starts and ends, kept per asset.
+    span: Option<(Id, Option<(f64, f64)>)>,
     /// The stretch of the file in view, in seconds; the whole file when
     /// `None`.
     pub view: Option<(f64, f64)>,
@@ -283,11 +285,21 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
         }
         let stereo = channels_of(&info) >= 2;
         // Trimming crops the file to where its sound starts and ends.
-        let trim = ui
-            .is_popup_open(menu_id)
-            .then(|| s.audio_sound_span(asset))
-            .flatten()
-            .filter(|&(a, b)| {
+        let span = if ui.is_popup_open(menu_id) {
+            match ws.sample.span {
+                Some((k, v)) if k == asset => v,
+                _ => {
+                    let v = s.audio_sound_span(asset);
+                    if s.sample(asset).is_some() {
+                        ws.sample.span = Some((asset, v));
+                    }
+                    v
+                }
+            }
+        } else {
+            None
+        };
+        let trim = span.filter(|&(a, b)| {
             (a > 1e-4 || b < duration - 1e-4)
                 && s.cut_refusal(clip_id, (a, b), AudioEdit::Crop).is_none()
         });

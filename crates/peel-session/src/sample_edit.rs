@@ -398,6 +398,19 @@ pub fn apply_edit(
         .any(|(c, old)| c[a..b] != old[..])
 }
 
+/// Moves pitch edits inside a reversed stretch (file seconds) to where
+/// their audio now is. One that straddles an edge no longer has its note
+/// in one piece, so it goes.
+fn mirror_pitch_edits(pitch: &mut Vec<peel_document::PitchEdit>, (a, b): (f64, f64)) {
+    pitch.retain(|e| e.end <= a || e.start >= b || (e.start >= a && e.end <= b));
+    for e in pitch.iter_mut() {
+        if e.start >= a && e.end <= b {
+            (e.start, e.end) = (a + b - e.end, a + b - e.start);
+        }
+    }
+    pitch.sort_by(|x, y| x.start.total_cmp(&y.start));
+}
+
 /// Level below which the ends of a file count as silence, in dBFS.
 pub const SILENCE_DBFS: f32 = -60.0;
 
@@ -582,6 +595,15 @@ impl Session {
         let paste = (edit == AudioEdit::Paste)
             .then(|| self.audio_clipboard.clone())
             .flatten();
+        // Reversing the whole file would make a clip that plays part of it
+        // play other audio: with nothing selected, reverse the clip's part.
+        let range = match (edit, range) {
+            (AudioEdit::Reverse, None) => Some(
+                self.clip_file_window(clip)
+                    .ok_or("That is not an audio clip")?,
+            ),
+            _ => range,
+        };
         let source = self
             .project()
             .arrangement()
@@ -652,6 +674,23 @@ impl Session {
             loop_range: None,
         }));
         Ok(())
+    }
+
+    /// The stretch of its file `clip` plays, in file seconds (the end may
+    /// run past the file's).
+    pub fn clip_file_window(&self, clip: Id) -> Option<(f64, f64)> {
+        let c = self
+            .project()
+            .arrangement()
+            .clips
+            .iter()
+            .find(|c| c.id == clip)?;
+        let tempo = TempoMap::from_segments(&self.project().tempo);
+        let ratio = crate::compile::stretch_ratio(&tempo, c).unwrap_or(1.0);
+        let w0 = crate::compile::clip_source_start_seconds(&tempo, c) / ratio;
+        let sounding =
+            tempo.beat_to_seconds(c.end().as_f64()) - tempo.beat_to_seconds(c.start.as_f64());
+        Some((w0, w0 + sounding / ratio))
     }
 
     /// Adds a clip that plays seconds `range` of `clip`'s file, with the
@@ -907,8 +946,11 @@ impl Session {
                 if let Some(moved) = &remapped {
                     *c = moved.clone();
                 }
-                if let ClipContent::Audio { asset, .. } = &mut c.content {
+                if let ClipContent::Audio { asset, pitch, .. } = &mut c.content {
                     *asset = asset_id;
+                    if job.edit == AudioEdit::Reverse {
+                        mirror_pitch_edits(pitch, done.cut);
+                    }
                 }
             }
         });

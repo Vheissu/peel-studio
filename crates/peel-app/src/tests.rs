@@ -5494,6 +5494,18 @@ fn the_audio_editor_menu_swaps_channels_and_trims_silence() {
         }
     };
     let menu = W::new(("sample-more-menu", id));
+    // Reverse and Mix to mono on an off-centre stretch (the file is
+    // symmetric), each undone again.
+    h.studio.ws.sample.selection = Some((0.2, 0.5));
+    for (item, label) in [(0usize, "Reverse audio"), (2, "Mix to mono")] {
+        h.click(W::new(("sample-more", id)));
+        h.click(menu.with(("item", item)));
+        finish(&mut h);
+        assert_eq!(h.session().doc.undo_label(), Some(label));
+        h.studio.session.doc.undo();
+        h.frame();
+    }
+    h.studio.ws.sample.selection = None;
     h.click(W::new(("sample-more", id)));
     h.click(menu.with(("item", 1usize)));
     finish(&mut h);

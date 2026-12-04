@@ -1171,3 +1171,57 @@ fn a_selection_becomes_a_new_clip_after_the_clip() {
         out[i]
     );
 }
+
+#[test]
+fn reverse_turns_the_clips_part_around_and_its_pitch_edits_with_it() {
+    let dir = Scratch::new();
+    let wav = dir.path("ramp.wav");
+    write_ramp(&wav, 48_000, 96_000);
+    let mut s = session();
+    s.set_recordings_dir(Some(dir.path("edits")));
+    let l0 = lane(&s, 0);
+    let id = s.add_audio_clip(l0, Time::beats(2), &wav).unwrap();
+    let edit = |start: f64, end: f64| peel_document::PitchEdit {
+        start,
+        end,
+        shift: 1.0,
+        flatten: 0.0,
+        centre: 60.0,
+    };
+    // Plays file 0.5..1.5 s, with an edit inside and one across its end.
+    s.doc.edit("Setup", |p| {
+        let c = p
+            .arrangement_mut()
+            .clips
+            .iter_mut()
+            .find(|c| c.id == id)
+            .unwrap();
+        c.offset = Time::beats(1);
+        c.length = Time::beats(2);
+        if let ClipContent::Audio { pitch, .. } = &mut c.content {
+            *pitch = vec![edit(0.6, 0.7), edit(1.4, 1.6)];
+        }
+    });
+    assert_eq!(s.clip_file_window(id), Some((0.5, 1.5)));
+    s.edit_audio(id, None, crate::AudioEdit::Reverse).unwrap();
+    wait(&mut s, "reverse", |s| !s.audio_edit_busy());
+    assert_eq!(s.doc.undo_label(), Some("Reverse audio"));
+    let c = first_clip(&s);
+    assert_eq!((c.offset, c.length), (Time::beats(1), Time::beats(2)));
+    let ClipContent::Audio { asset, pitch, .. } = &c.content else {
+        unreachable!()
+    };
+    assert_eq!(pitch.len(), 1, "the straddling edit goes: {pitch:?}");
+    assert!((pitch[0].start - 1.3).abs() < 1e-9 && (pitch[0].end - 1.4).abs() < 1e-9);
+    // Only the clip's part of the file turned around.
+    let asset = *asset;
+    wait(&mut s, "decode", |s| s.sample(asset).is_some());
+    let buf = s.sample(asset).unwrap();
+    let ramp = ramp_data(96_000);
+    assert_eq!(buf.channels[0][10_000], ramp[10_000], "before the part");
+    assert_eq!(buf.channels[0][90_000], ramp[90_000], "after it");
+    assert!(
+        (buf.channels[0][48_000] - ramp[47_999]).abs() < 1e-6,
+        "the middle"
+    );
+}

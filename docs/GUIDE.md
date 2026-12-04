@@ -160,7 +160,9 @@ and Delete (or the Delete key) removes it; both need a selection. Copy
 Paste (Cmd/Ctrl+V) puts the copy over the selection or, with nothing
 selected, in at the cursor a click leaves. A paste can come from another
 clip's file; its rate and channels are matched to this one. **More**
-holds Reverse, Swap channels and Mix to mono (stereo files), and Trim
+holds Reverse (with nothing selected, the clip's part of the file; pitch
+edits inside turn around with their notes), Swap channels and Mix to
+mono (stereo files), and Trim
 silence, which crops the file to where its sound starts and ends (above
 −60 dBFS). **New clip from selection** adds a clip that plays just the
 selection, with this clip's settings, on the same lane at the first bar
