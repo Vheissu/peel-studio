@@ -787,10 +787,9 @@ impl Synth for Sampler {
     }
 
     fn set_slices(&mut self, slices: Option<Slices>) -> Option<Slices> {
-        // Voices play within the old slices, so stop them before swapping.
-        if self.slice_mode {
-            self.pool.kill_all();
-        }
+        // Sounding voices keep the bounds they started with (the buffer is
+        // the same), so moving a slice edge never cuts a note; the next
+        // note plays the new slice.
         std::mem::replace(&mut self.slices, slices)
     }
 }

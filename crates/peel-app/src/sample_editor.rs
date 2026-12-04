@@ -33,9 +33,10 @@ pub struct SampleState {
     mark_menu: Option<(usize, Rect)>,
     /// The marker being renamed.
     renaming: Option<Id>,
-    /// Where a marker being dragged whole was grabbed, in seconds after
-    /// its start.
-    mark_grab: f64,
+    /// A press on a marker, region or region edge: the widget, where it
+    /// went down (x, pixels), how far the grabbed point is from what it
+    /// moves (seconds), and whether it has moved far enough to drag.
+    mark_press: Option<(W, f32, f64, bool)>,
     /// The stretch of the file in view, in seconds; the whole file when
     /// `None`.
     pub view: Option<(f64, f64)>,
@@ -702,21 +703,52 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
                 "Click to go there, drag to move; right-click to rename or remove",
             );
             let gesture = W::new(("sample-mark-drag", m.id)).0;
-            if resp.pressed
-                && let Some(p) = ui.input.pointer
-            {
-                ws.sample.mark_grab = sec_of(p.x) - m.start;
-            }
-            if resp.dragging
-                && let Some(p) = ui.input.pointer
-            {
-                ui.set_cursor(CursorIcon::Grabbing);
-                let to = sec_of(p.x) - ws.sample.mark_grab;
-                s.drag_audio_marker(asset, m.id, MarkerEdge::Whole, to, gesture);
-            }
-            if resp.released {
-                s.doc.end_gesture();
-            }
+            let span = (m.start, m.end);
+            // Pressing grabs; only moving a few pixels makes it a drag, so
+            // a click never nudges a marker or parts joined slices.
+            let drag = |ui: &mut Ui,
+                        s: &mut Session,
+                        st: &mut SampleState,
+                        r: &peel_ui::Response,
+                        edge: MarkerEdge,
+                        at: f64| {
+                if r.released {
+                    s.doc.end_gesture();
+                }
+                let (Some(p), id) = (ui.input.pointer, r.id) else {
+                    return;
+                };
+                if r.pressed {
+                    st.mark_press = Some((id, p.x, sec_of(p.x) - at, false));
+                }
+                let Some((pid, x, grab, moving)) = st.mark_press else {
+                    return;
+                };
+                if pid != id || !r.dragging {
+                    return;
+                }
+                let moving = moving || (p.x - x).abs() >= 3.0;
+                st.mark_press = Some((pid, x, grab, moving));
+                if !moving {
+                    return;
+                }
+                if edge == MarkerEdge::Whole {
+                    ui.set_cursor(CursorIcon::Grabbing);
+                }
+                s.drag_audio_marker(asset, m.id, edge, sec_of(p.x) - grab, gesture);
+                // A selection of the region follows it.
+                if let (Some(old_end), Some(sel)) = (span.1, st.selection)
+                    && sel == (span.0, old_end)
+                    && let Some(now) = s
+                        .project()
+                        .asset(asset)
+                        .and_then(|a| a.markers.iter().find(|x| x.id == m.id))
+                    && let Some(e) = now.end
+                {
+                    st.selection = Some((now.start, e));
+                }
+            };
+            drag(ui, s, &mut ws.sample, &resp, MarkerEdge::Whole, m.start);
             // A region's edges drag on their own; an edge shared with the
             // next region moves both.
             if let Some(e) = m.end {
@@ -732,14 +764,7 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
                         ui.scene.vline(x, hit.y, plot.bottom(), colour.alpha(0.9));
                         ui.tooltip(&r, &format!("{at:.3} s"));
                     }
-                    if r.dragging
-                        && let Some(p) = ui.input.pointer
-                    {
-                        s.drag_audio_marker(asset, m.id, edge, sec_of(p.x), gesture);
-                    }
-                    if r.released {
-                        s.doc.end_gesture();
-                    }
+                    drag(ui, s, &mut ws.sample, &r, edge, at);
                 }
             }
             if resp.clicked {
@@ -804,6 +829,7 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
         }
         if !ui.input.down[0] {
             ws.sample.drag_from = None;
+            ws.sample.mark_press = None;
         }
         if resp.double_clicked {
             // The second press is not the start of a drag.

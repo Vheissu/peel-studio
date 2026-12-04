@@ -130,6 +130,24 @@ fn sampler_slice_mode_plays_one_slice_per_key_from_c2() {
         tail(&la),
         tail(&lb)
     );
+    // New slices (a region edge dragged) leave a sounding note alone; the
+    // next note plays the new bounds.
+    d.reset();
+    let _ = render(d.as_mut(), &[note_on(0, 37, 1.0, 1)], n, 256);
+    let moved: peel_dsp::Slices = vec![(0, n), (2 * n, 3 * n)].into();
+    let old = d.set_slices(Some(moved)).expect("old slices");
+    let held = render(d.as_mut(), &[], n, 256).0;
+    assert!(
+        (rms(&held) / tail(&la) - 2.5).abs() < 0.15,
+        "still its old slice"
+    );
+    d.reset();
+    let next = render(d.as_mut(), &[note_on(0, 37, 1.0, 2)], 2 * n, 256).0;
+    assert!(
+        rms(&next[n / 4..n * 3 / 4]) / level(&a) > 4.0,
+        "the new second slice"
+    );
+    assert!(d.set_slices(Some(old)).is_some());
     set(d.as_mut(), "sample.loop", 0.0);
     // With slice mode off the key plays the whole sample again.
     set(d.as_mut(), "sample.slice", 0.0);

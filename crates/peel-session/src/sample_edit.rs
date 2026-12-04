@@ -839,7 +839,8 @@ impl Session {
     /// Moves `edge` of a marker or region of `asset` to `to` (file
     /// seconds), within the file. A region keeps at least a millisecond,
     /// and a region whose end is the moved start (or whose start is the
-    /// moved end) moves with it, so adjacent slices stay joined. Calls with
+    /// moved end, to within half a sample) moves with it, so adjacent
+    /// slices stay joined. Calls with
     /// the same `gesture` make one undo step.
     pub fn drag_audio_marker(
         &mut self,
@@ -859,6 +860,8 @@ impl Session {
             return;
         }
         let dur = a.frames as f64 / f64::from(a.sample_rate.max(1));
+        // Edges within half a sample of each other are joined.
+        let tol = 0.5 / f64::from(a.sample_rate.max(1));
         let mut moves: Vec<(Id, f64, Option<f64>)> = Vec::new();
         match (edge, m.end) {
             (_, None) => moves.push((marker, to.clamp(0.0, dur), None)),
@@ -871,7 +874,9 @@ impl Session {
                 let joined: Vec<&AudioMarker> = a
                     .markers
                     .iter()
-                    .filter(|o| o.id != marker && o.end == Some(m.start))
+                    .filter(|o| {
+                        o.id != marker && o.end.is_some_and(|oe| (oe - m.start).abs() <= tol)
+                    })
                     .collect();
                 let lo = joined
                     .iter()
@@ -885,7 +890,7 @@ impl Session {
                 let joined: Vec<&AudioMarker> = a
                     .markers
                     .iter()
-                    .filter(|o| o.id != marker && o.end.is_some() && o.start == e)
+                    .filter(|o| o.id != marker && o.end.is_some() && (o.start - e).abs() <= tol)
                     .collect();
                 let hi = joined
                     .iter()

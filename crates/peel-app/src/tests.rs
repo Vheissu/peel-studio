@@ -5606,8 +5606,36 @@ fn the_audio_editor_menu_swaps_channels_and_trims_silence() {
         h.studio.ws.sample.selection,
         Some((region.start, region.end.unwrap()))
     );
-    // A click makes no undo step; dragging the region's end edge moves it.
+    // A click makes no undo step, even an unsteady one held a while, on
+    // the region or off centre on its edge.
     assert_eq!(h.session().doc.undo_label(), Some("Add region"));
+    let before = marks(&h);
+    let body = h.rect(W::new(("sample-mark", region.id))).center();
+    let edge = h
+        .rect(W::new(("sample-mark-edge", region.id, 1u8)))
+        .center();
+    for (at, selects) in [(body, true), (edge + vec2(3.0, 0.0), false)] {
+        h.studio.ws.sample.selection = None;
+        h.move_to(at);
+        h.move_to(at);
+        h.press(0);
+        h.frame();
+        h.move_to(at + vec2(1.0, 0.0));
+        h.frame();
+        h.release(0);
+        h.frame();
+        assert_eq!(h.session().doc.undo_label(), Some("Add region"));
+        assert_eq!(marks(&h), before, "nothing moved");
+        if selects {
+            assert_eq!(
+                h.studio.ws.sample.selection,
+                Some((region.start, region.end.unwrap())),
+                "the click on the region still selects it"
+            );
+        }
+    }
+    h.studio.ws.sample.selection = None;
+    // Dragging the region's end edge moves it.
     let edge = h
         .rect(W::new(("sample-mark-edge", region.id, 1u8)))
         .center();
