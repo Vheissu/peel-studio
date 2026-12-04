@@ -54,6 +54,7 @@ pub mod gate;
 pub mod glitch;
 pub mod limiter;
 pub mod mastering;
+pub mod melody;
 pub mod multiband;
 pub mod phaser;
 pub mod pitch;
