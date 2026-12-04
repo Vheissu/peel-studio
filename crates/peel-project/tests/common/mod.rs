@@ -92,6 +92,7 @@ pub fn rich_project(managed_asset: Option<peel_document::AudioAsset>) -> Project
         sample_rate: 48_000,
         channels: 2,
         frames: 1_234_567_890,
+        markers: Vec::new(),
     });
 
     p.channels = vec![kick.clone(), lead.clone(), sampler.clone()];

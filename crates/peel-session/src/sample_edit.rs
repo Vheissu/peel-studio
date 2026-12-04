@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
-use peel_document::{AudioAsset, Clip, ClipContent, Id, Time};
+use peel_document::{AudioAsset, AudioMarker, Clip, ClipContent, Id, Time};
 use peel_media::{Peaks, SampleBuffer, WavFormat};
 use peel_time::TempoMap;
 
@@ -398,6 +398,80 @@ pub fn apply_edit(
         .any(|(c, old)| c[a..b] != old[..])
 }
 
+/// Where a file's markers land once `edit` has processed stretch `(a, b)`
+/// (file seconds), `inserted` seconds coming in for a paste. A point in
+/// audio that is cut away goes; a region keeps what is left of it.
+pub fn remap_markers(
+    markers: &[AudioMarker],
+    edit: AudioEdit,
+    (a, b): (f64, f64),
+    inserted: f64,
+) -> Vec<AudioMarker> {
+    let inside = |t: f64| t > a && t < b;
+    markers
+        .iter()
+        .filter_map(|m| {
+            let mut m = m.clone();
+            match (edit, m.end) {
+                (AudioEdit::Reverse, None) if inside(m.start) => m.start = a + b - m.start,
+                (AudioEdit::Reverse, Some(e)) if m.start >= a && e <= b => {
+                    (m.start, m.end) = (a + b - e, Some(a + b - m.start));
+                }
+                (AudioEdit::Crop, None) => {
+                    if !(a..=b).contains(&m.start) {
+                        return None;
+                    }
+                    m.start -= a;
+                }
+                (AudioEdit::Crop, Some(e)) => {
+                    let (s, e) = (m.start.max(a) - a, e.min(b) - a);
+                    if e <= s {
+                        return None;
+                    }
+                    (m.start, m.end) = (s, Some(e));
+                }
+                (AudioEdit::Delete | AudioEdit::Paste, end) => {
+                    let ins = if edit == AudioEdit::Paste {
+                        inserted
+                    } else {
+                        0.0
+                    };
+                    let after = |t: f64| t - (b - a) + ins;
+                    match end {
+                        None if inside(m.start) => return None,
+                        // A point right at an insert stays before the
+                        // pasted audio.
+                        None if m.start > b || (m.start == b && b > a) => m.start = after(m.start),
+                        None => {}
+                        Some(e) => {
+                            let s = if m.start <= a {
+                                m.start
+                            } else if m.start < b {
+                                a
+                            } else {
+                                after(m.start)
+                            };
+                            let e = if e <= a {
+                                e
+                            } else if e < b {
+                                a + ins
+                            } else {
+                                after(e)
+                            };
+                            if e <= s {
+                                return None;
+                            }
+                            (m.start, m.end) = (s, Some(e));
+                        }
+                    }
+                }
+                _ => {}
+            }
+            Some(m)
+        })
+        .collect()
+}
+
 /// Moves pitch edits inside a reversed stretch (file seconds) to where
 /// their audio now is. One that straddles an edge no longer has its note
 /// in one piece, so it goes.
@@ -676,6 +750,121 @@ impl Session {
         Ok(())
     }
 
+    /// Adds a marker at `start` (seconds into `asset`'s file), or a region
+    /// to `end`, named by its number. Returns its id.
+    pub fn add_audio_marker(
+        &mut self,
+        asset: Id,
+        start: f64,
+        end: Option<f64>,
+    ) -> Result<Id, String> {
+        let a = self.project().asset(asset).ok_or("That audio is missing")?;
+        let (start, end) = match end {
+            Some(e) if (e - start).abs() >= 1e-3 => (start.min(e), Some(start.max(e))),
+            Some(_) => return Err("Select a stretch for the region".into()),
+            None => (start, None),
+        };
+        if !start.is_finite() || start < 0.0 {
+            return Err("That is outside the file".into());
+        }
+        let n = a
+            .markers
+            .iter()
+            .filter(|m| m.end.is_some() == end.is_some())
+            .count()
+            + 1;
+        let name = if end.is_some() {
+            format!("Region {n}")
+        } else {
+            format!("Marker {n}")
+        };
+        let id = Id::new();
+        let label = if end.is_some() {
+            "Add region"
+        } else {
+            "Add marker"
+        };
+        self.doc.edit(label, |p| {
+            if let Some(a) = p.assets.iter_mut().find(|a| a.id == asset) {
+                a.markers.push(AudioMarker {
+                    id,
+                    name,
+                    start,
+                    end,
+                });
+                a.markers.sort_by(|x, y| x.start.total_cmp(&y.start));
+            }
+        });
+        Ok(id)
+    }
+
+    /// Renames a marker or region.
+    pub fn rename_audio_marker(&mut self, asset: Id, marker: Id, name: &str) {
+        let name = name.trim().to_string();
+        if name.is_empty() {
+            return;
+        }
+        self.doc.edit("Rename marker", |p| {
+            if let Some(m) = p
+                .assets
+                .iter_mut()
+                .find(|a| a.id == asset)
+                .and_then(|a| a.markers.iter_mut().find(|m| m.id == marker))
+            {
+                m.name = name;
+            }
+        });
+    }
+
+    /// Removes a marker or region.
+    pub fn remove_audio_marker(&mut self, asset: Id, marker: Id) {
+        self.doc.edit("Remove marker", |p| {
+            if let Some(a) = p.assets.iter_mut().find(|a| a.id == asset) {
+                a.markers.retain(|m| m.id != marker);
+            }
+        });
+    }
+
+    /// A new clip for each region of `clip`'s file, in order along the
+    /// lane after it. Returns how many were made.
+    pub fn regions_to_clips(&mut self, clip: Id) -> Result<usize, String> {
+        let asset = self
+            .project()
+            .arrangement()
+            .clips
+            .iter()
+            .find(|c| c.id == clip)
+            .and_then(|c| match c.content {
+                ClipContent::Audio { asset, .. } => Some(asset),
+                _ => None,
+            })
+            .ok_or("That is not an audio clip")?;
+        let regions: Vec<(f64, f64)> = self
+            .project()
+            .asset(asset)
+            .map(|a| {
+                a.markers
+                    .iter()
+                    .filter_map(|m| Some((m.start, m.end?)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if regions.is_empty() {
+            return Err("Add a region first".into());
+        }
+        // Each goes after the one before, all as one undo step.
+        let mut planned: Vec<Clip> = Vec::new();
+        for r in &regions {
+            let c = self.plan_clip_from_audio(clip, *r, &planned)?;
+            planned.push(c);
+        }
+        let n = planned.len();
+        self.doc.edit("Regions to clips", |p| {
+            p.arrangement_mut().clips.extend(planned);
+        });
+        Ok(n)
+    }
+
     /// The stretch of its file `clip` plays, in file seconds (the end may
     /// run past the file's).
     pub fn clip_file_window(&self, clip: Id) -> Option<(f64, f64)> {
@@ -697,6 +886,23 @@ impl Session {
     /// clip's settings, on the same lane at the first bar after it where
     /// it fits. Returns the new clip.
     pub fn clip_from_audio(&mut self, clip: Id, range: (f64, f64)) -> Result<Id, String> {
+        let c = self.plan_clip_from_audio(clip, range, &[])?;
+        let id = c.id;
+        self.doc.edit("New clip from selection", |p| {
+            p.arrangement_mut().clips.push(c);
+        });
+        Ok(id)
+    }
+
+    /// The clip [`clip_from_audio`](Session::clip_from_audio) would add,
+    /// placed after `clip` and clear of the arrangement's clips and
+    /// `planned`.
+    fn plan_clip_from_audio(
+        &self,
+        clip: Id,
+        range: (f64, f64),
+        planned: &[Clip],
+    ) -> Result<Clip, String> {
         let (a, b) = (range.0.min(range.1).max(0.0), range.0.max(range.1));
         if b - a < 1e-3 {
             return Err("Select the audio for the new clip first".into());
@@ -725,12 +931,17 @@ impl Session {
             c.length = end - start;
             c.offset = Time::from_f64(a * ratio * tempo.bpm_at(start.as_f64()) / 60.0, FINE);
         };
-        let mut start = src.end().ceil_to(bar);
+        let mut start = planned
+            .last()
+            .map_or(src.end(), Clip::end)
+            .max(src.end())
+            .ceil_to(bar);
         for _ in 0..4096 {
             fit(&mut c, start);
             let blocker = arr
                 .clips
                 .iter()
+                .chain(planned)
                 .filter(|o| o.track == c.track && o.start < c.end() && c.start < o.end())
                 .map(Clip::end)
                 .max();
@@ -746,11 +957,7 @@ impl Session {
             *fade_in = (*fade_in).min(c.length);
             *fade_out = (*fade_out).min(c.length - *fade_in);
         }
-        let id = c.id;
-        self.doc.edit("New clip from selection", |p| {
-            p.arrangement_mut().clips.push(c);
-        });
-        Ok(id)
+        Ok(c)
     }
 
     /// The stretch of `asset` from where its sound starts to where it
@@ -920,7 +1127,10 @@ impl Session {
             (self.audio_edit_targets(job.clip), None)
         };
         let mut asset = match self.derived_asset(&done, &source) {
-            Ok(a) => a,
+            Ok(mut a) => {
+                a.markers = remap_markers(&source.markers, job.edit, done.cut, done.inserted);
+                a
+            }
             Err(e) => {
                 let _ = std::fs::remove_file(&done.path);
                 return Err(e);
@@ -994,6 +1204,7 @@ impl Session {
             sample_rate: done.sample_rate,
             channels: done.channels,
             frames: done.frames,
+            markers: Vec::new(),
         })
     }
 }
@@ -1324,6 +1535,53 @@ mod tests {
         let moved = remap_cut_clip(&late, &tempo, (0.25, 0.75), AudioEdit::Paste, 1.0).unwrap();
         assert_eq!(moved.length, Time::beats(2));
         assert_eq!(moved.offset, Time::beats(3), "1 s + the 0.5 s it grew");
+    }
+
+    #[test]
+    fn markers_follow_their_audio_through_edits() {
+        let m = |start: f64, end: Option<f64>| AudioMarker {
+            id: Id::new(),
+            name: "m".into(),
+            start,
+            end,
+        };
+        let marks = vec![m(0.2, None), m(0.6, None), m(1.2, None), m(0.4, Some(0.8))];
+        let at = |v: &[AudioMarker]| -> Vec<(f64, Option<f64>)> {
+            v.iter()
+                .map(|m| {
+                    let r = |x: f64| (x * 1e6).round() / 1e6;
+                    (r(m.start), m.end.map(r))
+                })
+                .collect()
+        };
+        // Crop to 0.5..1.0: only what is inside stays, shifted.
+        let c = remap_markers(&marks, AudioEdit::Crop, (0.5, 1.0), 0.0);
+        assert_eq!(at(&c), vec![(0.1, None), (0.0, Some(0.3))]);
+        // Delete 0.5..1.0: the point inside goes, the rest closes up.
+        let d = remap_markers(&marks, AudioEdit::Delete, (0.5, 1.0), 0.0);
+        assert_eq!(at(&d), vec![(0.2, None), (0.7, None), (0.4, Some(0.5))]);
+        // Insert 0.25 s at 0.6: the point there stays, later ones move.
+        let p = remap_markers(&marks, AudioEdit::Paste, (0.6, 0.6), 0.25);
+        assert_eq!(
+            at(&p),
+            vec![(0.2, None), (0.6, None), (1.45, None), (0.4, Some(1.05))]
+        );
+        // Reverse 0.3..0.9: what is wholly inside turns around.
+        let v = remap_markers(&marks, AudioEdit::Reverse, (0.3, 0.9), 0.0);
+        assert_eq!(
+            at(&v),
+            vec![(0.2, None), (0.6, None), (1.2, None), (0.4, Some(0.8))]
+        );
+        let v = remap_markers(&marks, AudioEdit::Reverse, (0.0, 1.0), 0.0);
+        assert_eq!(
+            at(&v),
+            vec![(0.8, None), (0.4, None), (1.2, None), (0.2, Some(0.6))]
+        );
+        // Same-length edits leave them be.
+        assert_eq!(
+            remap_markers(&marks, AudioEdit::Silence, (0.0, 1.0), 0.0),
+            marks
+        );
     }
 
     #[test]

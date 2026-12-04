@@ -523,6 +523,7 @@ fn resolve_asset_path_never_leaves_the_data_directory() {
         sample_rate: 0,
         channels: 0,
         frames: 0,
+        markers: Vec::new(),
     };
     assert_eq!(
         resolve_asset_path(root, &asset),

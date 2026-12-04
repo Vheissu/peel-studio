@@ -272,6 +272,7 @@ mod tests {
             sample_rate: 48_000,
             channels: 1,
             frames: 48_000,
+            markers: Vec::new(),
         };
         let lane = p.arrangement().tracks[0].id;
         let clip = |fade_in: Time| Clip {

@@ -29,6 +29,10 @@ pub struct SampleState {
     stats: Option<(StatsKey, AudioStats)>,
     /// Where an asset's sound starts and ends, kept per asset.
     span: Option<(Id, Option<(f64, f64)>)>,
+    /// The marker whose menu is open, and where.
+    mark_menu: Option<(usize, Rect)>,
+    /// The marker being renamed.
+    renaming: Option<Id>,
     /// The stretch of the file in view, in seconds; the whole file when
     /// `None`.
     pub view: Option<(f64, f64)>,
@@ -311,13 +315,34 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
             MenuItem::new("Trim silence").enabled(trim.is_some()),
             MenuItem::Separator,
             MenuItem::new("New clip from selection").enabled(ws.sample.selection.is_some()),
+            MenuItem::Separator,
+            MenuItem::new(if ws.sample.selection.is_some() {
+                "Add region"
+            } else {
+                "Add marker"
+            })
+            .shortcut("M")
+            .enabled(ws.sample.selection.is_some() || ws.sample.cursor.is_some()),
+            MenuItem::new("Regions to clips").enabled(
+                info.as_ref()
+                    .is_some_and(|a| a.markers.iter().any(|m| m.end.is_some())),
+            ),
         ];
+        let mut add_mark = false;
         let mut trim_chosen = false;
         match ui.menu(menu_id, vec2(more_r.x, more_r.bottom() + 4.0), &items) {
             Some(0) => chosen = Some(AudioEdit::Reverse),
             Some(1) => chosen = Some(AudioEdit::SwapChannels),
             Some(2) => chosen = Some(AudioEdit::MixToMono),
             Some(4) if trim.is_some() => trim_chosen = true,
+            Some(8) => add_mark = true,
+            Some(9) => match s.regions_to_clips(clip_id) {
+                Ok(n) => s.notify(
+                    format!("Added {n} clip{}", if n == 1 { "" } else { "s" }),
+                    false,
+                ),
+                Err(e) => s.notify(e, true),
+            },
             Some(6) => {
                 if let Some(range) = ws.sample.selection {
                     match s.clip_from_audio(clip_id, range) {
@@ -343,6 +368,19 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
             trim_chosen = false;
         }
         let keys = !busy && !ui.any_popup() && !ui.text_focus();
+        if keys && ui.input.take_key(&peel_ui::Key::Character("m".into()), false, Some(false)) {
+            add_mark = true;
+        }
+        if add_mark {
+            let made = match (ws.sample.selection, ws.sample.cursor) {
+                (Some((a, b)), _) => Some(s.add_audio_marker(asset, a, Some(b))),
+                (None, Some(c)) => Some(s.add_audio_marker(asset, c, None)),
+                (None, None) => None,
+            };
+            if let Some(Err(e)) = made {
+                s.notify(e, true);
+            }
+        }
         let copy_key = keys && ui.input.take_command("c", false);
         let cut_key = keys && ui.input.take_command("x", false);
         let paste_key = keys && ui.input.take_command("v", false);
@@ -396,6 +434,7 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
 
         let foot = body.cut_bottom(40.0);
         let ruler = body.cut_top(20.0);
+        let mark_lane = body.cut_top(20.0);
         let channels = info.as_ref().map_or(1, |a| a.channels.max(1)) as usize;
         let plot = body;
         // Zoom with Cmd/Ctrl+wheel or a pinch, around the pointer; scroll
@@ -574,6 +613,83 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
             t.text_dim,
             Align::End,
         );
+        }
+
+        // Markers and regions, in their own lane under the ruler.
+        let marks = info.as_ref().map(|a| a.markers.clone()).unwrap_or_default();
+        let mark_menu = W::new(("sample-mark-menu", clip_id));
+        for (i, m) in marks.iter().enumerate() {
+            let x0 = x_of(m.start);
+            let x1 = m.end.map_or(x0, x_of);
+            let label_w = ui.measure(&m.name, t.caption).x + 8.0;
+            let hit = Rect {
+                x: x0,
+                y: mark_lane.y + 2.0,
+                w: (x1 - x0).max(label_w + 4.0),
+                h: mark_lane.h - 4.0,
+            };
+            if hit.right() < plot.x || hit.x > plot.right() {
+                continue;
+            }
+            let colour = t.text;
+            match m.end {
+                Some(_) => {
+                    ui.scene.rect(hit, 3.0, colour.alpha(0.10));
+                    ui.scene.vline(x0, hit.y, plot.bottom(), colour.alpha(0.35));
+                    ui.scene.vline(x1, hit.y, plot.bottom(), colour.alpha(0.35));
+                }
+                None => {
+                    ui.scene.vline(x0, hit.y, plot.bottom(), colour.alpha(0.55));
+                }
+            }
+            ui.text(
+                Rect {
+                    x: x0 + 4.0,
+                    w: (hit.w - 6.0).max(0.0),
+                    ..hit
+                },
+                &m.name,
+                t.caption,
+                t.text_dim,
+                Align::Start,
+            );
+            let resp = ui.interact(W::new(("sample-mark", m.id)), hit);
+            ui.tooltip(&resp, "Click to go there; right-click to rename or remove");
+            if resp.clicked {
+                match m.end {
+                    Some(e) => {
+                        ws.sample.selection = Some((m.start, e));
+                        ws.sample.cursor = None;
+                    }
+                    None => {
+                        ws.sample.selection = None;
+                        ws.sample.cursor = Some(m.start);
+                    }
+                }
+            }
+            if resp.secondary_clicked {
+                ws.sample.mark_menu = Some((i, hit));
+                ui.open_popup(mark_menu, hit);
+            }
+        }
+        if let Some((i, at)) = ws.sample.mark_menu
+            && let Some(m) = marks.get(i)
+        {
+            let items = [MenuItem::new("Rename…"), MenuItem::new("Remove")];
+            match ui.menu(mark_menu, vec2(at.x, at.bottom() + 4.0), &items) {
+                Some(0) => crate::rename::open(ui, W::new(("sample-mark-rename", clip_id)), at, &m.name),
+                Some(1) => s.remove_audio_marker(asset, m.id),
+                _ => {}
+            }
+            if !ui.is_popup_open(mark_menu) {
+                ws.sample.renaming = Some(m.id);
+                ws.sample.mark_menu = None;
+            }
+        }
+        if let Some(name) = crate::rename::show(ui, W::new(("sample-mark-rename", clip_id)))
+            && let Some(id) = ws.sample.renaming
+        {
+            s.rename_audio_marker(asset, id, &name);
         }
 
         // Selecting: drag across the lanes; a click clears.

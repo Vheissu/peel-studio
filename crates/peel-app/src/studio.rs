@@ -788,7 +788,8 @@ impl Studio {
             (KeyCode::Digit0, 27),
             (KeyCode::KeyP, 28),
         ];
-        if !self.ws.keys_enabled {
+        // The audio editor has its own letter keys (M adds a marker).
+        if !self.ws.keys_enabled || self.ws.sample.is_open() {
             self.release_held();
             return;
         }

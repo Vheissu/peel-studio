@@ -329,6 +329,7 @@ fn expression_and_fine_pitch_are_preserved_but_pan_and_audio_are_reported() {
         sample_rate: 44_100,
         channels: 2,
         frames: 100,
+        markers: Vec::new(),
     });
     let arr = p.arrangement_mut();
     arr.clips.push(Clip {

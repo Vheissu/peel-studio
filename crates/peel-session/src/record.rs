@@ -1282,6 +1282,7 @@ impl Session {
                 sample_rate: wav.sample_rate,
                 channels: wav.channels,
                 frames: wav.frames,
+                markers: Vec::new(),
             },
             warning,
         )

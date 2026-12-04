@@ -28,8 +28,11 @@ pub const PITCH_SCHEMA: u32 = 4;
 /// comp ids on takes. Older readers would drop them: every slot would
 /// launch as a trigger and a comp's segments would come apart.
 pub const LAUNCH_SCHEMA: u32 = 5;
+/// First schema that stores markers and regions on audio files. Older
+/// readers would drop them.
+pub const AUDIO_MARKERS_SCHEMA: u32 = 6;
 /// Newest project schema this reader supports.
-pub const SCHEMA_VERSION: u32 = LAUNCH_SCHEMA;
+pub const SCHEMA_VERSION: u32 = AUDIO_MARKERS_SCHEMA;
 
 /// Key used for a step that has not been given a pitch (C5 in Peel's
 /// convention, MIDI 60).
@@ -1113,6 +1116,20 @@ pub struct AudioAsset {
     pub sample_rate: u32,
     pub channels: u16,
     pub frames: u64,
+    /// Named points and regions in the file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub markers: Vec<AudioMarker>,
+}
+
+/// A named point, or a region when it has an end, in an audio file.
+/// Times are seconds into the file.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AudioMarker {
+    pub id: Id,
+    pub name: String,
+    pub start: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<f64>,
 }
 
 impl Project {

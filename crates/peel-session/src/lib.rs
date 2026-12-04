@@ -1440,6 +1440,7 @@ impl Session {
             sample_rate: 0,
             channels: 0,
             frames: 0,
+            markers: Vec::new(),
         })
     }
 

@@ -5568,5 +5568,75 @@ fn the_audio_editor_menu_swaps_channels_and_trims_silence() {
         h.session().doc.undo_label(),
         Some("New clip from selection")
     );
+
+    // M adds a marker at the cursor, or a region over a selection.
+    let press_m = |h: &mut Harness| {
+        h.ui.input.keys.push(peel_ui::input::KeyPress {
+            key: peel_ui::Key::Character("m".into()),
+            code: Some(peel_ui::KeyCode::KeyM),
+            repeat: false,
+            modifiers: peel_ui::Modifiers::default(),
+            consumed: false,
+        });
+        h.frame();
+    };
+    let marks = |h: &Harness| {
+        h.session()
+            .project()
+            .asset(asset_of(h))
+            .map(|a| a.markers.clone())
+            .unwrap_or_default()
+    };
+    h.studio.ws.sample.selection = None;
+    h.studio.ws.sample.cursor = Some(0.1);
+    press_m(&mut h);
+    assert_eq!(h.session().doc.undo_label(), Some("Add marker"));
+    h.studio.ws.sample.selection = Some((0.2, 0.3));
+    press_m(&mut h);
+    assert_eq!(h.session().doc.undo_label(), Some("Add region"));
+    let m = marks(&h);
+    assert_eq!(m.len(), 2);
+    let region = m.iter().find(|m| m.end.is_some()).unwrap().clone();
+    // Clicking the region in the marker lane selects it.
+    h.studio.ws.sample.selection = None;
+    h.frame();
+    h.click(W::new(("sample-mark", region.id)));
+    assert_eq!(
+        h.studio.ws.sample.selection,
+        Some((region.start, region.end.unwrap()))
+    );
+    // Regions to clips.
+    let clips = h.session().project().arrangement().clips.len();
+    h.click(W::new(("sample-more", id)));
+    h.click(menu.with(("item", 9usize)));
+    assert_eq!(h.session().project().arrangement().clips.len(), clips + 1);
+    // Right-click, Rename: the field takes the new name.
+    let point = m.iter().find(|m| m.end.is_none()).unwrap().clone();
+    let mark_menu = W::new(("sample-mark-menu", id));
+    let right_click = |h: &mut Harness, mark: peel_document::Id| {
+        let at = h.rect(W::new(("sample-mark", mark))).center();
+        h.move_to(at);
+        h.move_to(at);
+        h.press(1);
+        h.release(1);
+        h.frame();
+    };
+    right_click(&mut h, point.id);
+    h.click(mark_menu.with(("item", 0usize)));
+    h.ui.input.text = "Verse".into();
+    h.frame();
+    named_key(&mut h, peel_ui::NamedKey::Enter, peel_ui::KeyCode::Enter);
+    h.frame();
+    assert!(
+        marks(&h)
+            .iter()
+            .any(|m| m.id == point.id && m.name == "Verse"),
+        "{:?}",
+        marks(&h)
+    );
+    // Right-click, Remove.
+    right_click(&mut h, point.id);
+    h.click(mark_menu.with(("item", 1usize)));
+    assert!(marks(&h).iter().all(|m| m.id != point.id), "removed");
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -327,6 +327,7 @@ fn a_file_that_cannot_be_decoded_is_reported_once_and_not_retried() {
             sample_rate: 48_000,
             channels: 1,
             frames: 48_000,
+            markers: Vec::new(),
         });
         p.arrangement_mut().clips.push(Clip {
             id: Id::new(),
@@ -473,6 +474,7 @@ fn the_cli_style_render_includes_clips_too() {
         sample_rate: 48_000,
         channels: 1,
         frames: 48_000,
+        markers: Vec::new(),
     });
     p.arrangement_mut().clips.push(Clip {
         id: Id::new(),
@@ -1224,4 +1226,91 @@ fn reverse_turns_the_clips_part_around_and_its_pitch_edits_with_it() {
         (buf.channels[0][48_000] - ramp[47_999]).abs() < 1e-6,
         "the middle"
     );
+}
+
+#[test]
+fn markers_and_regions_save_follow_edits_and_become_clips() {
+    let dir = Scratch::new();
+    let wav = dir.path("ramp.wav");
+    write_ramp(&wav, 48_000, 96_000);
+    let mut s = session();
+    s.set_recordings_dir(Some(dir.path("edits")));
+    let l0 = lane(&s, 0);
+    let id = s.add_audio_clip(l0, Time::beats(2), &wav).unwrap();
+    let asset = |s: &Session| match first_clip(s).content {
+        ClipContent::Audio { asset, .. } => asset,
+        _ => unreachable!(),
+    };
+    let a = asset(&s);
+    let m = s.add_audio_marker(a, 0.25, None).unwrap();
+    assert_eq!(s.doc.undo_label(), Some("Add marker"));
+    s.add_audio_marker(a, 1.5, Some(1.0)).unwrap();
+    s.add_audio_marker(a, 0.5, Some(0.75)).unwrap();
+    assert!(
+        s.add_audio_marker(a, 0.5, Some(0.5)).is_err(),
+        "an empty region"
+    );
+    s.rename_audio_marker(a, m, "Downbeat");
+    let names: Vec<String> = s
+        .project()
+        .asset(a)
+        .unwrap()
+        .markers
+        .iter()
+        .map(|m| m.name.clone())
+        .collect();
+    assert_eq!(names, ["Downbeat", "Region 2", "Region 1"], "in file order");
+
+    // Two regions, two clips, one undo step.
+    let before = s.project().arrangement().clips.len();
+    assert_eq!(s.regions_to_clips(id), Ok(2));
+    assert_eq!(s.doc.undo_label(), Some("Regions to clips"));
+    assert_eq!(s.project().arrangement().clips.len(), before + 2);
+    s.doc.undo();
+
+    // A crop to 0.4..1.6 s keeps the regions, shifted; the marker before
+    // goes.
+    s.edit_audio(id, Some((0.4, 1.6)), crate::AudioEdit::Crop)
+        .unwrap();
+    wait(&mut s, "crop", |s| !s.audio_edit_busy());
+    let b = asset(&s);
+    assert_ne!(a, b);
+    let spans: Vec<(f64, Option<f64>)> = s
+        .project()
+        .asset(b)
+        .unwrap()
+        .markers
+        .iter()
+        .map(|m| {
+            (
+                (m.start * 1e6).round() / 1e6,
+                m.end.map(|e| (e * 1e6).round() / 1e6),
+            )
+        })
+        .collect();
+    assert_eq!(spans, [(0.1, Some(0.35)), (0.6, Some(1.1))]);
+    assert_eq!(
+        s.project().asset(a).unwrap().markers.len(),
+        3,
+        "the original keeps its own"
+    );
+
+    // Saved, they come back, and the file says it needs a newer reader.
+    let saved = s.save(Some(dir.path("song.peelproj"))).expect("save");
+    let manifest = peel_project::read_manifest(&saved).expect("manifest");
+    assert_eq!(manifest.schema, peel_document::AUDIO_MARKERS_SCHEMA);
+    assert!(
+        manifest
+            .required_capabilities
+            .iter()
+            .any(|c| c == "audio_markers")
+    );
+    let mut t = session();
+    t.open(&saved).expect("reopen");
+    let back = t
+        .project()
+        .assets
+        .iter()
+        .find(|x| !x.markers.is_empty() && x.markers.len() == 2);
+    assert!(back.is_some(), "markers reopen");
 }

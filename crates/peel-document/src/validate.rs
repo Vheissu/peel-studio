@@ -314,6 +314,17 @@ pub fn validate(p: &Project) -> Vec<Issue> {
     }
     for a in &p.assets {
         unique(a.id, "asset", &mut issues);
+        for m in &a.markers {
+            let ok = m.start.is_finite()
+                && m.start >= 0.0
+                && m.end.is_none_or(|e| e.is_finite() && e > m.start);
+            if !ok {
+                issues.push(Issue::error(format!(
+                    "marker \"{}\" in {} has invalid times",
+                    m.name, a.name
+                )));
+            }
+        }
     }
     issues
 }
