@@ -20,9 +20,9 @@ const MIN_CELL_W: f32 = 68.0;
 /// Space between groups on one flowed line.
 const GROUP_GAP: f32 = 16.0;
 /// Group heading block, including the space below it.
-pub(crate) const HEAD_H: f32 = 30.0;
+pub(crate) const HEAD_H: f32 = 26.0;
 /// One full-width choice row, including the space below it.
-pub(crate) const WIDE_H: f32 = 34.0;
+pub(crate) const WIDE_H: f32 = 26.0;
 /// Space after each group.
 const GROUP_PAD: f32 = 6.0;
 /// Cells a group with a wide choice needs at least, so its selector has room.

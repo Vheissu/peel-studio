@@ -15,7 +15,7 @@ use crate::workspace::{Focus, Workspace};
 /// inspector lays out three 90 px columns: wide enough for names such as
 /// "Hammer Noise" without truncation. Longer names still fit-and-tooltip.
 pub(crate) const CELL_W: f32 = 76.0;
-pub(crate) const CELL_H: f32 = 54.0;
+pub(crate) const CELL_H: f32 = 50.0;
 
 #[derive(Default)]
 struct WaveCache {
@@ -270,7 +270,7 @@ fn channel(ui: &mut Ui, r: Rect, id: Id, s: &mut Session, ws: &mut Workspace) {
         s.doc.end_gesture();
     }
     body.cut_top(4.0);
-    let mut route_row = body.cut_top(28.0);
+    let mut route_row = body.cut_top(22.0);
     prop_label(ui, &mut route_row, "Output");
     let route_r = route_row;
     let track_name = s
@@ -312,7 +312,7 @@ fn channel(ui: &mut Ui, r: Rect, id: Id, s: &mut Session, ws: &mut Workspace) {
         });
     }
     body.cut_top(4.0);
-    let mut key_row = body.cut_top(28.0);
+    let mut key_row = body.cut_top(22.0);
     prop_label(ui, &mut key_row, "Step key");
     let key_r = key_row;
     let mut key = ch.root_key as f64;
@@ -354,7 +354,7 @@ fn channel(ui: &mut Ui, r: Rect, id: Id, s: &mut Session, ws: &mut Workspace) {
     if k.released {
         s.doc.end_gesture();
     }
-    body.cut_top(12.0);
+    body.cut_top(4.0);
 
     let Some(desc) = desc else {
         ui.text(
@@ -394,7 +394,7 @@ fn track(ui: &mut Ui, r: Rect, id: Id, s: &mut Session, ws: &mut Workspace) {
 
     // Output routing (not for the master).
     if !is_master {
-        let row = body.cut_top(28.0);
+        let row = body.cut_top(22.0);
         let mut rr = row;
         prop_label(ui, &mut rr, "Output");
         let out_id = tr.output.unwrap_or(s.project().mixer.tracks[0].id);
@@ -603,7 +603,7 @@ pub(crate) fn device_panel(
     // Presets.
     let presets = peel_devices::presets(desc.type_id);
     if !presets.is_empty() {
-        device_layout::preset_row(ui, body.cut_top(28.0), dev, desc, presets, s);
+        device_layout::preset_row(ui, body.cut_top(22.0), dev, desc, presets, s);
         body.cut_top(10.0);
     }
     if desc.type_id == "peel.sampler" {
@@ -645,9 +645,9 @@ pub(crate) fn device_panel(
             pl.w
         };
         let (hy, hh, first) = if pl.first || pl.line_start {
-            (y, 26.0, pl.first)
+            (y, 22.0, pl.first)
         } else {
-            (y + 6.0, 20.0, true)
+            (y + 4.0, 18.0, true)
         };
         ui.group_heading(
             Rect {
@@ -665,7 +665,7 @@ pub(crate) fn device_panel(
                 x: gx,
                 y,
                 w: pl.w,
-                h: 28.0,
+                h: 22.0,
             };
             y += device_layout::WIDE_H;
             let value = dev.params.get(p.key).copied().unwrap_or(p.default);
@@ -722,10 +722,10 @@ pub(crate) fn device_panel(
                     // Two-state switch.
                     let on = value >= 0.5;
                     let mut cr = cell;
-                    let led_r = cr.cut_top(40.0);
+                    let led_r = cr.cut_top(34.0);
                     let resp = ui.led(
                         W::new(("toggle", dev.id, p.id)),
-                        Rect::from_center(led_r.center(), 22.0, 22.0),
+                        Rect::from_center(led_r.center(), 16.0, 16.0),
                         on,
                         accent,
                     );
@@ -818,12 +818,12 @@ pub(crate) fn knob_cell(
 ) -> peel_ui::Response {
     let t = ui.theme.clone();
     let mut c = cell;
-    let kr = c.cut_top(40.0);
-    let knob = Rect::from_center(kr.center(), 30.0, 30.0);
+    let kr = c.cut_top(34.0);
+    let knob = Rect::from_center(kr.center(), 28.0, 28.0);
     let resp = ui.knob(id, knob, norm, default, color, bipolar);
     ui.name(&resp, name);
     ui.value_text(&resp, value);
-    let label_r = c.cut_top(18.0);
+    let label_r = c.cut_top(16.0);
     if resp.hovered || resp.active {
         ui.text(label_r, value, t.readout_small, t.text, Align::Center);
     } else {
@@ -1740,7 +1740,7 @@ fn audio_clip(ui: &mut Ui, r: Rect, id: Id, s: &mut Session) {
     }
 
     // Mixer output.
-    let mut row = body.cut_top(28.0);
+    let mut row = body.cut_top(22.0);
     ui.text(
         row.cut_left(60.0),
         "Output",

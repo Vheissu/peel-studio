@@ -235,7 +235,7 @@ pub fn rows(ui: &mut Ui, rows: &mut Rows, s: &mut Session, ws: &mut Workspace, c
     let range = s.pitch_bend_range();
 
     // Pitch: springs back to the centre.
-    let mut row = rows.row(28.0);
+    let mut row = rows.row(22.0);
     let label = row.cut_left(70.0);
     ui.text(label, "Pitch", t.caption, t.text_faint, Align::Start);
     let readout = row.cut_right(40.0);
@@ -260,7 +260,7 @@ pub fn rows(ui: &mut Ui, rows: &mut Rows, s: &mut Session, ws: &mut Workspace, c
     rows.gap(4.0);
 
     // Pressure: aftertouch for held notes, back to zero on release.
-    let mut row = rows.row(28.0);
+    let mut row = rows.row(22.0);
     ui.text(
         row.cut_left(70.0),
         "Pressure",

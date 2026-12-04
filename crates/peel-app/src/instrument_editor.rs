@@ -674,7 +674,7 @@ fn rail_content(
 ) {
     let t = ui.theme.clone();
     let mine = mappings_for(s, ch);
-    let content_h = 430.0 + 34.0 * mine.len() as f32 + 200.0;
+    let content_h = 400.0 + 28.0 * mine.len() as f32 + 200.0;
     let mut off = vec2(0.0, ws.inst.rail_scroll);
     if content_h > rail.h {
         ui.scroll_area(
@@ -696,7 +696,7 @@ fn rail_content(
     section(ui, &mut rows, "Play");
     rows.gap(6.0);
     // Velocity.
-    let mut row = rows.row(28.0);
+    let mut row = rows.row(22.0);
     ui.text(
         row.cut_left(70.0),
         "Velocity",
@@ -718,7 +718,7 @@ fn rail_content(
     ws.inst.velocity = norm.clamp(0.05, 1.0);
     rows.gap(4.0);
     // Octave.
-    let mut row = rows.row(28.0);
+    let mut row = rows.row(22.0);
     ui.text(
         row.cut_left(70.0),
         "Octave",
@@ -759,7 +759,7 @@ fn rail_content(
     rows.gap(4.0);
     crate::expression::rows(ui, &mut rows, s, ws, col(ch.color));
     // Computer keyboard and sustain.
-    let mut row = rows.row(28.0);
+    let mut row = rows.row(22.0);
     let half = (row.w - 6.0) * 0.5;
     let kb = row.cut_left(half);
     row.cut_left(6.0);
@@ -870,7 +870,7 @@ fn midi_status(
         return;
     }
     // Channel filter.
-    let mut row = rows.row(28.0);
+    let mut row = rows.row(22.0);
     ui.text(
         row.cut_left(70.0),
         "Channel",
@@ -901,7 +901,7 @@ fn midi_status(
     }
     rows.gap(4.0);
     // Pitch wheel sensitivity, shared by hardware and the Pitch control.
-    let mut row = rows.row(28.0);
+    let mut row = rows.row(22.0);
     ui.text(
         row.cut_left(70.0),
         "Bend",
@@ -993,7 +993,7 @@ fn pick_row(
     items: &[MenuItem],
 ) -> (Option<usize>, peel_ui::Response) {
     let t = ui.theme.clone();
-    let mut row = rows.row(28.0);
+    let mut row = rows.row(22.0);
     ui.text(
         row.cut_left(70.0),
         label,
@@ -1151,7 +1151,7 @@ fn mapper(
     }
     let mut remove = None;
     for (index, m) in mine {
-        let mut row = rows.row(30.0);
+        let mut row = rows.row(24.0);
         let x = ui.icon_button(
             W::new(("inst-unmap", *index)),
             row.cut_right(28.0).shrink2(0.0, 2.0),
@@ -1217,7 +1217,7 @@ fn mapper(
     let params: Vec<&'static peel_dsp::ParamDescriptor> = desc
         .map(|d| d.params.iter().filter(|p| p.automatable).collect())
         .unwrap_or_default();
-    let mut row = rows.row(28.0);
+    let mut row = rows.row(22.0);
     let pick_label = ws
         .inst
         .pick

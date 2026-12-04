@@ -276,14 +276,14 @@ Related quiet controls share a `well` with 1 px `line_strong` dividers
 between groups (transport, time, editing tools, pattern length). A tool
 that is one of a set (Draw, Select, Erase) shows the selection the way
 the segmented control does. Tabs are text with a 2 px accent underline.
-Property rows put a 72 px caption label left of the value.
+Property rows are 22 px and put a 72 px caption label left of the value.
 
 Knobs are a thin value arc in a dark groove around a flat cap, with a
 light pointer. The arc carries the value in the control's color, and
 bipolar knobs fill from the top. Sizes: 20 px in the rack, 28 px for mixer
-pan, 30 px in the inspector. Inspector knob cells are at least 76 px and
-stretch to fill the row, so a default inspector shows three columns with
-whole parameter names. A name that still does not fit is cut and shown in
+pan and in the inspector. Inspector knob cells are 50 px tall, at least
+76 px wide, and stretch to fill the row, so a default inspector shows
+three columns with whole parameter names. A name that still does not fit is cut and shown in
 full in the knob's tooltip. Faders run in a 4 px groove filled in the
 track's color below the cap, with ticks on one side and a flat cap with a
 light index line. Switches are small squares: an outline when off, a solid
