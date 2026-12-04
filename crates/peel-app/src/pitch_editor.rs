@@ -445,6 +445,50 @@ fn grid(
         ui.scene.vline(x, plot.y, plot.bottom(), t.line.alpha(0.5));
         sec += step;
     }
+    // The recording itself, faint behind the notes, so a note can be
+    // matched to the sound it came from.
+    let asset = s
+        .project()
+        .arrangement()
+        .clips
+        .iter()
+        .find(|c| c.id == clip)
+        .and_then(|c| match &c.content {
+            peel_document::ClipContent::Audio { asset, .. } => Some(*asset),
+            _ => None,
+        });
+    if let Some(peaks) = asset.and_then(|a| s.audio_peaks(a)) {
+        let rate = s.sample_rate() as f64;
+        let frames = peaks.frames() as f64;
+        let (mid, amp) = (plot.center().y, plot.h * 0.42);
+        let shade = t.text.alpha(0.07);
+        let cols = plot.w.max(1.0) as usize;
+        let frame = |x: f32| (((x - plot.x) / plot.w) as f64 * (w1 - w0) + w0) * rate;
+        for i in 0..cols {
+            let x = plot.x + i as f32;
+            let (f0, f1) = (
+                frame(x).clamp(0.0, frames),
+                frame(x + 1.0).clamp(0.0, frames),
+            );
+            if f1 - f0 < 1.0 {
+                continue;
+            }
+            if let Some((lo, hi)) = peaks.query(f0 as usize, f1 as usize, 1).next() {
+                let peak = hi.abs().max(lo.abs()).min(1.0);
+                let h = (peak * amp).max(0.5);
+                ui.scene.rect(
+                    Rect {
+                        x,
+                        y: mid - h,
+                        w: 1.0,
+                        h: h * 2.0,
+                    },
+                    0.0,
+                    shade,
+                );
+            }
+        }
+    }
     ui.scene.pop_clip();
 
     // Ruler and key names.
@@ -518,23 +562,20 @@ fn grid(
         let id = W::new(("pe-note", clip, i));
         let resp = ui.interact(id, blob);
         let hot = resp.hovered || resp.active;
-        ui.scene.rect(
-            blob,
-            4.0,
-            accent.alpha(if selected {
-                0.55
-            } else if hot {
-                0.42
-            } else {
-                0.3
-            }),
-        );
-        ui.scene.outline(
-            blob,
-            4.0,
-            1.0,
-            accent.alpha(if selected { 1.0 } else { 0.7 }),
-        );
+        // Solid blobs: grey while untouched, the accent once retuned or
+        // flattened, so edited notes stand out at a glance.
+        let edited = shift.abs() > 1e-3 || flatten > 1e-3;
+        let base = if edited {
+            accent.mix(t.raised, 0.15)
+        } else {
+            t.control_active
+        };
+        let fill = if hot { base.lighten(0.07) } else { base };
+        ui.scene.rect(blob, 4.0, fill);
+        if selected {
+            ui.scene.outline(blob, 4.0, 1.5, t.text);
+        }
+        let ink = crate::util::ink_on(fill);
         // The sung pitch through the note, as it will sound.
         let pts: Vec<_> = a
             .track
@@ -550,7 +591,7 @@ fn grid(
             })
             .collect();
         if pts.len() > 1 {
-            ui.scene.polyline(&pts, 1.5, t.text.alpha(0.85));
+            ui.scene.polyline(&pts, 1.5, ink.alpha(0.85));
         }
         if resp.hovered {
             ui.set_cursor(CursorIcon::Grab);
