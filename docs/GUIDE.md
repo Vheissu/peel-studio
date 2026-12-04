@@ -167,7 +167,8 @@ A follow action runs after 1 to 32 bars: Next, Previous or First slot of
 the lane, Random (which may pick the same slot), Other (never the same),
 or Stop. Slots show their settings in a corner tag, such as "Once" or
 "Next 4". Launching a slot by hand replaces whatever the lane had queued.
-Settings are saved with the arrangement.
+A change to a slot's settings applies from its next launch. Settings are
+saved with the arrangement.
 
 ## Export
 

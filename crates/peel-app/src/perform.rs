@@ -235,6 +235,12 @@ pub fn draw(ui: &mut Ui, r: Rect, tools: Rect, s: &mut Session, _ws: &mut Worksp
                 }
                 if resp.released {
                     s.release_gate(*lane, slot.clip);
+                } else if resp.clicked {
+                    // Keyboard activation cannot hold, so it toggles.
+                    match state {
+                        SlotState::Playing => s.stop_lane(*lane),
+                        _ => s.launch(*lane, slot.clip),
+                    }
                 }
             } else if resp.clicked {
                 match state {

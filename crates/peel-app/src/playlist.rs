@@ -991,6 +991,7 @@ fn track_heads(ui: &mut Ui, r: Rect, v: &View, tracks: &[Track], s: &mut Session
                 let arr = p.arrangement_mut();
                 arr.tracks.retain(|t| t.id != lane_id);
                 arr.clips.retain(|c| c.track != lane_id);
+                arr.launch.retain(|l| l.lane != lane_id);
             }),
             _ => {}
         }

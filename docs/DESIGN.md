@@ -385,6 +385,15 @@ Nodes: drag for frequency and gain, scroll for Q, double-click to switch a
 band, Shift for fine, arrow keys for gain. The rail repeats every value as
 a numeric field, with presets, A/B compare and Reset above the plot.
 
+The pitch and comp sheets share one treatment: the recording drawn in
+the background (a faint waveform behind pitch notes, a waveform per take
+row when comping), solid shapes for what can be chosen, and the accent
+only for what changed or plays. Pitch notes are `control-active` until
+retuned and the accent after, with an outline left at the original pitch;
+comp segments are `panel-alt` with a faint waveform until they play, then
+`raised` with an accent waveform and a 2 px accent top edge. A result lane
+above the takes shows the playing take numbers on solid accent.
+
 The Resonance tab lists up to three sustained narrow peaks as candidates
 to check by ear. Preview draws the curve a cut would make; audio does not
 change. Apply writes a bounded bell cut (at most 6 dB) to the selected

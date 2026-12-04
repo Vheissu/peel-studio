@@ -272,24 +272,29 @@ pub fn compile(p: &Project, ctx: &CompileContext) -> (RenderPlan, PlanIndex) {
 fn comp_tails(arr: &peel_document::Arrangement) -> std::collections::HashSet<Id> {
     let fades = |c: &Clip| match &c.content {
         ClipContent::Audio {
+            asset,
             take: Some(_),
             reversed: false,
             fade_in,
             fade_out,
             ..
-        } if !c.muted => Some((*fade_in, *fade_out)),
+        } if !c.muted => Some((*asset, *fade_in, *fade_out)),
         _ => None,
     };
     arr.clips
         .iter()
         .filter(|l| {
-            fades(l).is_some_and(|(_, out)| out.is_positive())
-                && arr.clips.iter().any(|r| {
-                    r.id != l.id
-                        && r.track == l.track
-                        && r.start == l.start + l.length
-                        && fades(r).is_some_and(|(fade_in, _)| fade_in.is_positive())
-                })
+            // Only a join inside one recording: the same file on both sides.
+            fades(l).is_some_and(|(asset, _, out)| {
+                out.is_positive()
+                    && arr.clips.iter().any(|r| {
+                        r.id != l.id
+                            && r.track == l.track
+                            && r.start == l.start + l.length
+                            && fades(r)
+                                .is_some_and(|(a, fade_in, _)| a == asset && fade_in.is_positive())
+                    })
+            })
         })
         .map(|l| l.id)
         .collect()

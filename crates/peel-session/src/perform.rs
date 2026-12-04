@@ -25,6 +25,9 @@ struct Launch {
     template: Clip,
     start: Time,
     stop: Option<Time>,
+    /// Its follow action (or one-shot end) has been played forward, or a
+    /// stop ended it: nothing more follows from it.
+    followed: bool,
 }
 
 #[derive(Default)]
@@ -36,6 +39,8 @@ pub(crate) struct Performance {
     log: Vec<(Id, Launch)>,
     capturing: bool,
     horizon: Time,
+    /// Seeds Random and Other follow actions, fresh for each performance.
+    salt: u64,
 }
 
 /// A launchable clip in the performance grid.
@@ -95,10 +100,12 @@ fn times(t: Time, n: u32) -> Time {
     (0..n).fold(Time::ZERO, |acc, _| acc + t)
 }
 
-/// A repeatable pick in `0..n` for a random follow action on `lane` at `at`.
-fn roll(lane: Id, at: Time, n: usize) -> usize {
-    let mut x =
-        lane.as_u128() as u64 ^ ((at.as_f64() * 960.0) as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+/// A pick in `0..n` for a random follow action on `lane` at `at`: the
+/// same within one performance, different in the next.
+fn roll(salt: u64, lane: Id, at: Time, n: usize) -> usize {
+    let mut x = salt
+        ^ lane.as_u128() as u64
+        ^ ((at.as_f64() * 960.0) as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
     x ^= x >> 33;
     x = x.wrapping_mul(0xff51_afd7_ed55_8ccd);
     x ^= x >> 33;
@@ -259,7 +266,10 @@ impl Session {
         if self.perform.is_none() {
             // Launches play from the top of a fresh, free-running timeline.
             self.stop();
-            self.perform = Some(Performance::default());
+            self.perform = Some(Performance {
+                salt: Id::new().as_u128() as u64,
+                ..Performance::default()
+            });
             self.set_mode(PlayMode::Song);
         }
     }
@@ -291,12 +301,14 @@ impl Session {
         for l in list.iter_mut() {
             if l.stop.is_none_or(|s| s > at) {
                 l.stop = Some(at);
+                l.followed = true;
             }
         }
         list.push(Launch {
             template,
             start: at,
             stop: None,
+            followed: false,
         });
         self.performance_changed(at);
     }
@@ -376,14 +388,14 @@ impl Session {
         let Some(perf) = self.perform.as_mut() else {
             return;
         };
-        let horizon = perf.horizon;
+        let (horizon, salt) = (perf.horizon, perf.salt);
         for (lane, list) in perf.lanes.iter_mut() {
             let lane_slots = slots.get(lane).map(Vec::as_slice).unwrap_or(&[]);
             for _ in 0..512 {
                 let Some(last) = list.last_mut() else {
                     break;
                 };
-                if last.stop.is_some() {
+                if last.followed {
                     break;
                 }
                 let Some(src) = last.template.content.source_id() else {
@@ -396,15 +408,18 @@ impl Session {
                     .unwrap_or(last.template.length);
                 let once = (opts.mode == LaunchMode::OneShot).then(|| last.start + len);
                 let Some(f) = opts.follow else {
-                    last.stop = once;
+                    last.stop = last.stop.or(once);
+                    last.followed = true;
                     break;
                 };
                 let at = last.start + times(bar, f.after_bars.max(1));
                 if at >= horizon {
-                    last.stop = once;
+                    // Picked up again when the horizon moves on.
+                    last.stop = last.stop.or(once);
                     break;
                 }
                 last.stop = Some(once.map_or(at, |o| o.min(at)));
+                last.followed = true;
                 let here = lane_slots.iter().position(|c| c.id == last.template.id);
                 let n = lane_slots.len();
                 let pick = match (f.action, here) {
@@ -413,9 +428,9 @@ impl Session {
                     (FollowAction::First, _) => Some(0),
                     (FollowAction::Next, Some(i)) => Some((i + 1) % n),
                     (FollowAction::Previous, Some(i)) => Some((i + n - 1) % n),
-                    (FollowAction::Random, _) => Some(roll(*lane, at, n)),
+                    (FollowAction::Random, _) => Some(roll(salt, *lane, at, n)),
                     (FollowAction::Other, Some(i)) if n > 1 => {
-                        Some((i + 1 + roll(*lane, at, n - 1)) % n)
+                        Some((i + 1 + roll(salt, *lane, at, n - 1)) % n)
                     }
                     (_, here) => here,
                 };
@@ -426,6 +441,7 @@ impl Session {
                     template: lane_slots[k].clone(),
                     start: at,
                     stop: None,
+                    followed: false,
                 });
             }
         }
@@ -446,6 +462,7 @@ impl Session {
             for l in list.iter_mut() {
                 if l.stop.is_none_or(|s| s > at) {
                     l.stop = Some(at);
+                    l.followed = true;
                 }
             }
         }
@@ -549,6 +566,7 @@ impl Session {
                     start: l.start - first,
                     stop: l.stop.map(|s| s - first),
                     template: l.template.clone(),
+                    followed: true,
                 };
                 occurrences(&shifted, shifted.stop.unwrap_or(shifted.start))
             })
@@ -800,6 +818,30 @@ mod tests {
         s.set_slot_launch(lane, a, LaunchMode::Trigger, None);
         s.set_slot_launch(lane, b, LaunchMode::Trigger, None);
         assert!(s.project().arrangement().launch.is_empty());
+    }
+
+    #[test]
+    fn a_one_shot_chain_carries_on_past_the_horizon() {
+        let (mut s, lane, a, b) = two_slots();
+        let next = Some(Follow {
+            after_bars: 4,
+            action: FollowAction::Next,
+        });
+        s.set_slot_launch(lane, a, LaunchMode::OneShot, next);
+        s.set_slot_launch(lane, b, LaunchMode::OneShot, next);
+        s.launch(lane, a);
+        let before = launches(&s, lane).last().unwrap().1;
+        let horizon = s.perform.as_ref().unwrap().horizon;
+        assert!(before < horizon);
+        // The playhead moves on: the chain resumes from where it paused.
+        s.perform.as_mut().unwrap().horizon = horizon + Time::beats(AHEAD);
+        s.chain_follows();
+        let l = launches(&s, lane);
+        assert!(l.last().unwrap().1 > horizon, "{:?}", l.last());
+        for w in l.windows(2) {
+            assert_eq!(w[1].1 - w[0].1, Time::beats(16), "one every 4 bars");
+            assert_ne!(w[0].0, w[1].0);
+        }
     }
 
     #[test]

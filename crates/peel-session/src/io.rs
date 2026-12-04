@@ -520,7 +520,13 @@ impl Session {
         let _ = self
             .engine
             .send(EngineCommand::Metronome { enabled: metronome });
-        let _ = self.engine.send(EngineCommand::Seek { beat: position });
+        if self
+            .engine
+            .send(EngineCommand::Seek { beat: position })
+            .is_ok()
+        {
+            self.moved_to(position);
+        }
 
         self.io.bridge.set(self.engine.take_live_input());
         self.engine.set_live_timing(self.io.timing);
