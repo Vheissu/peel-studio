@@ -62,6 +62,10 @@ pub(crate) trait Synth: Send + 'static {
     fn set_slices(&mut self, slices: Option<peel_dsp::Slices>) -> Option<peel_dsp::Slices> {
         slices
     }
+
+    /// Called at the start of each block, before its notes, with whether
+    /// the transport is playing.
+    fn transport(&mut self, _playing: bool) {}
 }
 
 /// Adapts a [`Synth`] to the `Device` trait.
@@ -226,6 +230,7 @@ impl<S: Synth> Device for Instrument<S> {
         left: &mut [f32],
         right: &mut [f32],
     ) {
+        self.synth.transport(ctx.playing);
         let frames = left.len().min(right.len());
         let mut pos = 0usize;
         let mut next_event = 0usize;

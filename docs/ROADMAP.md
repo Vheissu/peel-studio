@@ -49,8 +49,7 @@ and regions on audio files are done, with dragging, snapping to hits and
 slicing at transients; regions export as files and become clips, Sampler
 channels, a Sampler in slice mode with a pattern that plays them back, or
 one instrument with a zone per note mapped by detected pitch, with
-regions on the same note as velocity layers. Round robins for zones are
-still to come. Also still to come: dedicated Core
+regions on the same note as velocity layers or round robins. Also still to come: dedicated Core
 Audio / WASAPI / ASIO backends, engine process isolation.
 
 ## Phase 3: plugins

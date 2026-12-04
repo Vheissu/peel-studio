@@ -39,6 +39,12 @@ const TUNE: ParamId = 5;
 const FINE: ParamId = 6;
 const KEYTRACK: ParamId = 7;
 const SLICE: ParamId = 8;
+const ROUND_ROBIN: ParamId = 9;
+
+/// In round robin, recordings of a note within this level ratio (3 dB) of
+/// the next quieter one take turns; a larger step starts a new velocity
+/// layer.
+const ROUND_ROBIN_RATIO: f32 = 1.413;
 
 /// Slices within this many semitones of each other are one note's
 /// velocity layers in zone mode.
@@ -63,7 +69,7 @@ const GAIN: ParamId = 30;
 const PAN: ParamId = 31;
 const VELOCITY: ParamId = 32;
 
-static PARAMS: [ParamDescriptor; 17] = [
+static PARAMS: [ParamDescriptor; 18] = [
     ParamDescriptor::linear(
         START,
         "sample.start",
@@ -120,6 +126,7 @@ static PARAMS: [ParamDescriptor; 17] = [
         &["Pitch", "Slices", "Zones"],
         0,
     ),
+    ParamDescriptor::toggle(ROUND_ROBIN, "sample.rr", "Round Robin", "Sample", false),
     ParamDescriptor::log(
         ATTACK,
         "amp.attack",
@@ -494,6 +501,12 @@ pub(crate) struct Sampler {
     /// What keys play: the sample at their pitch, a slice each, or the
     /// slice whose pitch is nearest.
     key_map: KeyMap,
+    /// Same-level recordings of a note take turns (zone mode).
+    round_robin: bool,
+    /// Each key's next turn among its round-robin recordings.
+    turns: [u32; 128],
+    /// The transport was playing at the last block.
+    was_playing: bool,
     start: f32,
     reverse: bool,
     gate_mode: bool,
@@ -530,6 +543,9 @@ impl Sampler {
             sample: None,
             slices: None,
             key_map: KeyMap::Pitch,
+            round_robin: false,
+            turns: [0; 128],
+            was_playing: false,
             start: 0.0,
             reverse: false,
             gate_mode: false,
@@ -607,6 +623,7 @@ impl Synth for Sampler {
     fn reset(&mut self) {
         self.pool.kill_all();
         self.ctrl = 0;
+        self.turns = [0; 128];
     }
 
     fn param_changed(&mut self, id: ParamId, v: f32, imm: bool) {
@@ -624,6 +641,7 @@ impl Synth for Sampler {
             TUNE => self.tune = v,
             FINE => self.fine = v,
             KEYTRACK => self.keytrack = v >= 0.5,
+            ROUND_ROBIN => self.round_robin = v >= 0.5,
             SLICE => {
                 self.key_map = match v.round() as i32 {
                     1 => KeyMap::Slices,
@@ -695,6 +713,8 @@ impl Synth for Sampler {
                     .map(|(_, p)| p);
                 // Slices on the nearest note are velocity layers, quietest
                 // first: the velocity picks one (no allocation here).
+                let rr = self.round_robin;
+                let turn = self.turns[usize::from(key.min(127))];
                 nearest.and_then(|note| {
                     let layer = |p: f32| (p - note).abs() <= LAYER_SEMITONES;
                     // Ties (same level) go by place in the list, so every
@@ -705,22 +725,41 @@ impl Synth for Sampler {
                             .filter(move |&(_, (_, p))| layer(p))
                             .map(|(i, (s, _))| (i, s))
                     };
-                    let below = |i: usize, s: &Slice| {
+                    let rank_of = |i: usize, s: &Slice| {
                         layers()
                             .filter(|&(j, o)| o.level < s.level || (o.level == s.level && j < i))
                             .count()
                     };
+                    let by_rank = |r: usize| layers().find(|&(i, s)| rank_of(i, &s) == r);
                     let n = layers().count();
-                    let rank = ((velocity.clamp(0.0, 1.0) * n as f32) as usize).min(n - 1);
-                    layers()
-                        .find(|&(i, s)| below(i, &s) == rank)
-                        .map(|(_, s)| s)
+                    // Round robin: a step of more than 3 dB from the next
+                    // quieter recording starts a new velocity layer.
+                    let gap = |r: usize| {
+                        rr && r > 0
+                            && match (by_rank(r - 1), by_rank(r)) {
+                                (Some((_, a)), Some((_, b))) => {
+                                    b.level > a.level.max(1e-9) * ROUND_ROBIN_RATIO
+                                }
+                                _ => true,
+                            }
+                    };
+                    let starts = |r: usize| r == 0 || !rr || gap(r);
+                    let groups = (0..n).filter(|&r| starts(r)).count();
+                    let g = ((velocity.clamp(0.0, 1.0) * groups as f32) as usize).min(groups - 1);
+                    let first = (0..n).filter(|&r| starts(r)).nth(g)?;
+                    let size = (first + 1..n).take_while(|&r| !starts(r)).count() + 1;
+                    let pick = first + turn as usize % size;
+                    by_rank(pick).map(|(_, s)| s)
                 })
             }
         };
         if self.key_map != KeyMap::Pitch && picked.is_none() {
             self.pool.voices[slot].active = false;
             return;
+        }
+        if self.key_map == KeyMap::Zones && self.round_robin {
+            let t = &mut self.turns[usize::from(key.min(127))];
+            *t = t.wrapping_add(1);
         }
         let bounds = picked.map_or((0, frames), |s| (s.start, s.end));
         let root = match (self.key_map, picked.and_then(|s| s.pitch)) {
@@ -857,6 +896,15 @@ impl Synth for Sampler {
         // Voices read the old buffer, so stop them before swapping.
         self.pool.kill_all();
         std::mem::replace(&mut self.sample, sample)
+    }
+
+    fn transport(&mut self, playing: bool) {
+        // Round-robin turns start over with playback, so a song plays the
+        // same takes each time.
+        if playing && !self.was_playing {
+            self.turns = [0; 128];
+        }
+        self.was_playing = playing;
     }
 
     fn set_slices(&mut self, slices: Option<Slices>) -> Option<Slices> {

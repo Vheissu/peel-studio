@@ -275,6 +275,77 @@ fn sampler_zone_mode_picks_velocity_layers_quietest_first() {
 }
 
 #[test]
+fn sampler_round_robin_alternates_takes_of_a_similar_level() {
+    // Two soft takes 1 dB apart (220 and 225 Hz) and a loud one (240 Hz),
+    // all labelled A3.
+    let n = (SR * 0.5) as usize;
+    let tone = |hz: f32, amp: f32| {
+        (0..n).map(move |i| amp * (i as f32 * hz * std::f32::consts::TAU / SR).sin())
+    };
+    let ch: Vec<f32> = tone(220.0, 0.2)
+        .chain(tone(225.0, 0.224))
+        .chain(tone(240.0, 0.8))
+        .collect();
+    let mut d = sampler_with(Arc::new(SampleBuffer::new(
+        "takes",
+        SR,
+        vec![ch.clone(), ch],
+    )));
+    let take = |i: usize, level: f32| peel_dsp::Slice {
+        start: i * n,
+        end: (i + 1) * n,
+        pitch: Some(57.0),
+        level,
+    };
+    let _ = d.set_slices(Some(
+        vec![take(0, 0.2), take(1, 0.224), take(2, 0.8)].into(),
+    ));
+    set(d.as_mut(), "sample.slice", 2.0);
+    set(d.as_mut(), "sample.rr", 1.0);
+    // Notes in a row without a reset between them, as when playing.
+    let play = |d: &mut Box<dyn Device>, vel: f32| {
+        let (l, _) = render(d.as_mut(), &[note_on(0, 57, vel, 1)], n, 256);
+        let f = detect_pitch(&l[2_000..n - 4_000], SR);
+        let _ = render(d.as_mut(), &[note_off(0, 57, 1)], n / 2, 256);
+        f
+    };
+    let near = |f: f32, want: f32| (f / want - 1.0).abs() < 0.006;
+    d.reset();
+    let soft: Vec<f32> = (0..4).map(|_| play(&mut d, 0.3)).collect();
+    assert!(near(soft[0], 220.0) && near(soft[1], 225.0), "{soft:?}");
+    assert!(near(soft[2], 220.0) && near(soft[3], 225.0), "{soft:?}");
+    // The loud take is a velocity layer of its own.
+    for _ in 0..2 {
+        let f = play(&mut d, 1.0);
+        assert!(near(f, 240.0), "{f}");
+    }
+    // A reset starts the turns again, so renders repeat; so does the
+    // transport starting to play.
+    d.reset();
+    assert!(near(play(&mut d, 0.3), 220.0));
+    // (The helper renders with the transport playing: a stopped block
+    // between notes makes the next one a fresh start.)
+    let stopped = peel_dsp::ProcessContext::new(SR);
+    let (mut l, mut r) = (vec![0.0; 256], vec![0.0; 256]);
+    d.process(&stopped, &[], &mut l, &mut r);
+    assert!(
+        near(play(&mut d, 0.3), 220.0),
+        "turns restart with playback"
+    );
+    assert!(
+        near(play(&mut d, 0.3), 225.0),
+        "and carry on while it plays"
+    );
+    // Off: three velocity layers, the quieter soft take for soft playing.
+    set(d.as_mut(), "sample.rr", 0.0);
+    d.reset();
+    for _ in 0..2 {
+        assert!(near(play(&mut d, 0.1), 220.0));
+    }
+    assert!(near(play(&mut d, 0.5), 225.0));
+}
+
+#[test]
 fn sampler_is_silent_without_a_sample() {
     let mut d = peel_instruments::create("peel.sampler").unwrap();
     d.prepare(SR, 256);
