@@ -15,6 +15,7 @@
 //! at each edit's ends.
 
 use crate::pitch_core::{Detection, Detector, GrainSpec, MIN_HZ, Psola};
+pub use crate::pitch_core::{KEYS, SCALES, in_scale, nearest_in_scale};
 
 /// A pitch track: fractional MIDI note numbers (NaN where unvoiced) for
 /// frames centred at `times` (source samples).

@@ -715,6 +715,9 @@ impl Studio {
         if self.ws.io_open && !ui.any_popup() && ui.input.take_named(NamedKey::Escape) {
             self.ws.io_open = false;
         }
+        if self.ws.pitch.is_open() && !ui.any_popup() && ui.input.take_named(NamedKey::Escape) {
+            crate::pitch_editor::close(&mut self.ws);
+        }
         if ui.input.take_named(NamedKey::Escape) {
             self.session.stop_preview();
         }
@@ -1458,6 +1461,7 @@ impl Studio {
             &mut self.ws,
             &mut self.prefs,
         );
+        crate::pitch_editor::draw(ui, sheet_area, &mut self.session, &mut self.ws);
         crate::audio_io::draw(
             ui,
             sheet_area,

@@ -229,6 +229,8 @@ pub struct Workspace {
     pub io_open: bool,
     /// The large effect editor (insert, EQ, mastering) and its view state.
     pub fx: crate::fx_editor::FxState,
+    /// The pitch editor for an audio clip and its view state.
+    pub pitch: crate::pitch_editor::PitchState,
     pub rack_scroll: f32,
     /// Horizontal scroll of the step grid, in pixels.
     pub rack_scroll_x: f32,
@@ -317,6 +319,7 @@ impl Default for Workspace {
             mixer_size: MixerSize::default(),
             mixer_restore_h: None,
             fx: Default::default(),
+            pitch: Default::default(),
             rack_scroll: 0.0,
             rack_scroll_x: 0.0,
             rack_step: Time::new(1, 4),

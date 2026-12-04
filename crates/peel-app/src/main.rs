@@ -23,6 +23,7 @@ mod note_expr;
 mod note_tools;
 mod perform;
 mod piano_roll;
+mod pitch_editor;
 mod playlist;
 mod prefs;
 mod project;

@@ -552,7 +552,7 @@ impl Psola {
 }
 
 /// Scales by name, as semitone masks from the root (bit n = n semitones up).
-pub(crate) const SCALES: &[&str] = &[
+pub const SCALES: &[&str] = &[
     "Chromatic",
     "Major",
     "Minor",
@@ -574,12 +574,12 @@ const SCALE_MASKS: [u16; 8] = [
     0b0100_1110_1001,
 ];
 
-pub(crate) const KEYS: &[&str] = &[
+pub const KEYS: &[&str] = &[
     "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
 ];
 
 /// Whether MIDI note `note` belongs to `scale` rooted at `key` (0 = C).
-pub(crate) fn in_scale(note: i32, key: usize, scale: usize) -> bool {
+pub fn in_scale(note: i32, key: usize, scale: usize) -> bool {
     let mask = SCALE_MASKS[scale.min(SCALE_MASKS.len() - 1)];
     let degree = (note - key as i32).rem_euclid(12);
     mask & (1 << degree) != 0
@@ -587,7 +587,7 @@ pub(crate) fn in_scale(note: i32, key: usize, scale: usize) -> bool {
 
 /// The scale note nearest `midi` (fractional MIDI note number). Ties go
 /// down.
-pub(crate) fn nearest_in_scale(midi: f32, key: usize, scale: usize) -> i32 {
+pub fn nearest_in_scale(midi: f32, key: usize, scale: usize) -> i32 {
     let base = midi.round() as i32;
     let mut best = base;
     let mut best_d = f32::MAX;

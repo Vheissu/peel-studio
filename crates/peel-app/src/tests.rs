@@ -649,7 +649,7 @@ fn playlist_clip_menus_duplicate_every_content_type() {
         clip_menu(&mut h, &source);
         let index: usize = match kind {
             0 => 7,
-            1 => 5,
+            1 => 6,
             _ => 4,
         };
         h.click(W::new("pl-clip-menu").with(("item", index)));
@@ -4893,8 +4893,8 @@ fn a_take_stack_clicks_as_its_shown_take_and_its_menu_picks_another() {
         h.studio.ws.playlist.selection,
         [ids[2]].into_iter().collect()
     );
-    // Reverse, a separator, then Take 1..3.
-    h.click(W::new("pl-clip-menu").with(("item", 2usize)));
+    // Edit pitch, Reverse, a separator, then Take 1..3.
+    h.click(W::new("pl-clip-menu").with(("item", 3usize)));
     let arr = h.session().project().arrangement();
     let take1 = arr.clips.iter().find(|c| c.id == ids[0]).unwrap();
     assert_eq!(take1.content.take().map(|t| t.active), Some(true));
@@ -4906,4 +4906,75 @@ fn a_take_stack_clicks_as_its_shown_take_and_its_menu_picks_another() {
         [ids[0]].into_iter().collect()
     );
     h.frames(1);
+}
+
+#[test]
+fn the_pitch_editor_retunes_a_dragged_note() {
+    let mut h = Harness::new();
+    h.studio.ws.playlist.fit = 0;
+    let dir = temp_scripts_dir("pitch");
+    std::fs::create_dir_all(&dir).unwrap();
+    let wav = dir.join("voice.wav");
+    let x: Vec<f32> = (0..48_000)
+        .map(|i| {
+            let t = i as f64 / 48_000.0;
+            (1..=10)
+                .map(|k| 0.2 / k as f64 * (std::f64::consts::TAU * 220.0 * k as f64 * t).sin())
+                .sum::<f64>() as f32
+        })
+        .collect();
+    peel_media::write_wav(&wav, &[&x], 48_000, peel_media::WavFormat::FLOAT32).unwrap();
+    let lane = h.session().project().arrangement().tracks[0].id;
+    let id = h
+        .studio
+        .session
+        .add_audio_clip(lane, Time::beats(40), &wav)
+        .unwrap();
+    h.studio.ws.playlist.scroll_beats = 36.0;
+    h.frames(2);
+    let clip = h
+        .session()
+        .project()
+        .arrangement()
+        .clips
+        .iter()
+        .find(|c| c.id == id)
+        .cloned()
+        .unwrap();
+    clip_menu(&mut h, &clip);
+    h.click(W::new("pl-clip-menu").with(("item", 0usize)));
+    assert_eq!(h.studio.ws.pitch.clip, Some(id));
+
+    // The notes arrive from a background analysis.
+    let note = W::new(("pe-note", id, 0usize));
+    let t0 = std::time::Instant::now();
+    while h.ui.widget_rect(note).is_none() {
+        assert!(t0.elapsed().as_secs() < 10, "no notes shown");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.frame();
+    }
+    let r = h.rect(note);
+    let row_h = r.h / 0.84;
+    h.drag(r.center(), r.center() - vec2(0.0, 2.0 * row_h), 6);
+    let edits = h
+        .session()
+        .project()
+        .arrangement()
+        .clips
+        .iter()
+        .find(|c| c.id == id)
+        .unwrap()
+        .content
+        .pitch_edits()
+        .to_vec();
+    assert_eq!(edits.len(), 1, "{edits:?}");
+    assert!(
+        ((edits[0].centre + edits[0].shift) - 59.0).abs() < 1e-3,
+        "{edits:?}"
+    );
+    assert_eq!(h.session().doc.undo_label(), Some("Move note"));
+
+    named_key(&mut h, peel_ui::NamedKey::Escape, peel_ui::KeyCode::Escape);
+    assert!(!h.studio.ws.pitch.is_open());
+    let _ = std::fs::remove_dir_all(&dir);
 }

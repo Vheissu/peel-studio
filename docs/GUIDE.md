@@ -128,6 +128,20 @@ Silk Lift, Diva Vibrato, Late Night Croon and Helium Sparkle.
 
 Both report their latency, and the mixer compensates for it.
 
+**Pitch editing** retunes a recorded vocal or solo note by note. Right-click
+an audio clip and choose Edit pitch: the clip's notes appear as blobs on a
+piano grid, with the sung pitch drawn through each. Drag a note up or down
+to retune it. Snap lands it on the nearest semitone or, with Scale, on a
+note of the chosen key; hold Alt to tune freely, and double-click a note to
+snap it where it is. Flatten holds a note's drift and vibrato on its centre.
+Snap all moves every note at once, and Reset removes every edit.
+
+Edits keep the voice's character and leave the original recording alone:
+the clip plays a corrected copy that renders in the background, and the
+original plays until the copy is ready. Edits follow the audio when the
+clip is trimmed, sliced or moved, and they are included in exports. This
+version edits pitch only, not timing, note splits or formant.
+
 ## Clip editing
 
 Right-click an arrangement clip for Duplicate, Copy or Cut. Use the Select

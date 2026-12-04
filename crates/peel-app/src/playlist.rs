@@ -82,6 +82,7 @@ enum ClipAction {
     Render,
     Chop,
     Take(u32),
+    EditPitch,
 }
 
 struct View {
@@ -1540,10 +1541,13 @@ fn clips(
                         (MenuItem::new("Rename pattern"), ClipAction::Rename),
                     ]);
                 }
-                ClipContent::Audio { reversed, .. } => entries.push((
-                    MenuItem::new(if reversed { "Play forwards" } else { "Reverse" }),
-                    ClipAction::Reverse,
-                )),
+                ClipContent::Audio { reversed, .. } => entries.extend([
+                    (MenuItem::new("Edit pitch"), ClipAction::EditPitch),
+                    (
+                        MenuItem::new(if reversed { "Play forwards" } else { "Reverse" }),
+                        ClipAction::Reverse,
+                    ),
+                ]),
                 ClipContent::Automation { .. } => {}
             }
             // Pick which take of a loop recording plays.
@@ -1701,6 +1705,7 @@ fn clips(
                         }
                     });
                 }
+                ClipAction::EditPitch => crate::pitch_editor::open(ws, c.id),
                 ClipAction::Render => {
                     if let Err(e) = s.render_clip_to_audio(c.id) {
                         s.notify(e, true);
