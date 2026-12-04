@@ -438,6 +438,131 @@ impl Arrangement {
         true
     }
 
+    /// The take groups recorded together with `clip`, in time order: every
+    /// take group on its lane that plays the same audio. Comping splits one
+    /// recording into several groups, one per segment; this gathers them
+    /// back. Empty when `clip` is not a take.
+    pub fn comp_family(&self, clip: Id) -> Vec<Id> {
+        let Some(c) = self.clips.iter().find(|c| c.id == clip) else {
+            return Vec::new();
+        };
+        let (ClipContent::Audio { asset, .. }, Some(_)) = (&c.content, c.content.take()) else {
+            return Vec::new();
+        };
+        let (asset, lane) = (*asset, c.track);
+        let mut starts: BTreeMap<Id, Time> = BTreeMap::new();
+        for x in &self.clips {
+            if x.track != lane {
+                continue;
+            }
+            if let ClipContent::Audio {
+                asset: a,
+                take: Some(t),
+                ..
+            } = &x.content
+                && *a == asset
+            {
+                starts
+                    .entry(t.group)
+                    .and_modify(|s| *s = (*s).min(x.start))
+                    .or_insert(x.start);
+            }
+        }
+        let mut groups: Vec<(Time, Id)> = starts.into_iter().map(|(g, s)| (s, g)).collect();
+        groups.sort();
+        groups.into_iter().map(|(_, g)| g).collect()
+    }
+
+    /// Splits every clip of take group `group` that spans `at`. The right
+    /// pieces form a new group (returned), and both sides of the cut get a
+    /// short crossfade so the join does not click.
+    fn split_take_group(&mut self, group: Id, at: Time) -> Option<Id> {
+        let in_group = |c: &Clip| c.content.take().is_some_and(|t| t.group == group);
+        if !self
+            .clips
+            .iter()
+            .any(|c| in_group(c) && c.start < at && at < c.start + c.length)
+        {
+            return None;
+        }
+        let new_group = Id::new();
+        let mut right = Vec::new();
+        for c in self.clips.iter_mut().filter(|c| in_group(c)) {
+            if !(c.start < at && at < c.start + c.length) {
+                continue;
+            }
+            let cut = at - c.start;
+            let mut r = c.clone();
+            r.id = Id::new();
+            r.start = at;
+            r.offset = c.offset + cut;
+            r.length = c.length - cut;
+            c.length = cut;
+            if let ClipContent::Audio { fade_out, .. } = &mut c.content {
+                *fade_out = COMP_FADE.min(cut);
+            }
+            if let ClipContent::Audio { fade_in, take, .. } = &mut r.content {
+                *fade_in = COMP_FADE.min(r.length);
+                if let Some(t) = take {
+                    t.group = new_group;
+                }
+            }
+            right.push(r);
+        }
+        self.clips.extend(right);
+        Some(new_group)
+    }
+
+    /// Plays take `number` from `from` to `to` across `clip`'s comp family,
+    /// splitting segments at the two edges. Segments outside the range keep
+    /// their take. Returns false when nothing changed.
+    pub fn comp_take(&mut self, clip: Id, from: Time, to: Time, number: u32) -> bool {
+        if from >= to {
+            return false;
+        }
+        let family = self.comp_family(clip);
+        if family.is_empty() {
+            return false;
+        }
+        let before = self.clips.clone();
+        for g in family {
+            if let Some(right) = self.split_take_group(g, from) {
+                self.split_take_group(right, to);
+            } else {
+                self.split_take_group(g, to);
+            }
+        }
+        // Every segment now lies inside the range or outside it.
+        let anchor = self.clips.iter().find(|c| c.id == clip).cloned();
+        let Some(anchor) = anchor else {
+            return false;
+        };
+        let lane = anchor.track;
+        let asset = match &anchor.content {
+            ClipContent::Audio { asset, .. } => *asset,
+            _ => return false,
+        };
+        let mut inside: BTreeMap<Id, Id> = BTreeMap::new();
+        for c in &self.clips {
+            if let ClipContent::Audio {
+                asset: a,
+                take: Some(t),
+                ..
+            } = &c.content
+                && c.track == lane
+                && *a == asset
+                && c.start >= from
+                && c.start + c.length <= to
+            {
+                inside.entry(t.group).or_insert(c.id);
+            }
+        }
+        for (_, c) in inside {
+            self.select_take(c, number);
+        }
+        self.clips != before
+    }
+
     /// End of the last clip, or zero.
     pub fn end(&self) -> Time {
         self.clips
@@ -656,6 +781,9 @@ pub struct PitchEdit {
     /// at.
     pub centre: f32,
 }
+
+/// Crossfade on each side of a comp join, in quarter notes.
+pub const COMP_FADE: Time = Time::new_const(1, 64);
 
 /// A pass of a loop recording. The passes of one recording on one lane share
 /// a `group` and sit on top of each other; the `active` one is the take that

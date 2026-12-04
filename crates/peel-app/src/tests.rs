@@ -4978,3 +4978,64 @@ fn the_pitch_editor_retunes_a_dragged_note() {
     assert!(!h.studio.ws.pitch.is_open());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_comp_editor_swipes_a_take_into_a_range() {
+    let mut h = Harness::new();
+    h.studio.ws.playlist.fit = 0;
+    let lane = h.session().project().arrangement().tracks[0].id;
+    let track = h.session().project().mixer.master().id;
+    let (asset, group) = (peel_document::Id::new(), peel_document::Id::new());
+    let takes: Vec<peel_document::Clip> = (1..=3u32)
+        .map(|n| {
+            let mut content = ClipContent::audio(asset, track);
+            if let ClipContent::Audio { take, .. } = &mut content {
+                *take = Some(peel_document::Take {
+                    group,
+                    number: n,
+                    active: n == 3,
+                });
+            }
+            peel_document::Clip {
+                id: peel_document::Id::new(),
+                track: lane,
+                start: Time::beats(40),
+                length: Time::beats(4),
+                offset: Time::beats(4 * (n as i64 - 1)),
+                muted: n != 3,
+                content,
+            }
+        })
+        .collect();
+    h.studio
+        .session
+        .doc
+        .edit("Takes", |p| p.arrangement_mut().clips.extend(takes.clone()));
+    h.studio.ws.playlist.scroll_beats = 36.0;
+    h.frames(2);
+    clip_menu(&mut h, &takes[2]);
+    // Edit pitch, Reverse, a separator, Take 1..3, then Comp takes.
+    h.click(W::new("pl-clip-menu").with(("item", 6usize)));
+    assert_eq!(h.studio.ws.comp.clip, Some(takes[2].id));
+    h.frames(1);
+    let row = h.rect(W::new(("comp-row", takes[2].id, 1u32)));
+    let x = |b: f32| row.x + (b - 40.0) / 4.0 * row.w;
+    h.drag(
+        vec2(x(41.0), row.center().y),
+        vec2(x(43.0), row.center().y),
+        5,
+    );
+    assert_eq!(h.session().doc.undo_label(), Some("Comp take 1"));
+    let arr = h.session().project().arrangement();
+    let hidden = arr.hidden_takes();
+    let mut playing: Vec<(f64, u32)> = arr
+        .clips
+        .iter()
+        .filter(|c| c.content.take().is_some() && !hidden.contains(&c.id))
+        .map(|c| (c.start.as_f64(), c.content.take().unwrap().number))
+        .collect();
+    playing.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert_eq!(playing, vec![(40.0, 3), (41.0, 1), (43.0, 3)]);
+    named_key(&mut h, peel_ui::NamedKey::Escape, peel_ui::KeyCode::Escape);
+    assert!(!h.studio.ws.comp.is_open());
+}

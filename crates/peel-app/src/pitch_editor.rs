@@ -51,6 +51,7 @@ pub fn open(ws: &mut Workspace, clip: Id) {
     ws.fx.close();
     ws.io_open = false;
     ws.inst.target = None;
+    ws.comp.clip = None;
     if ws.pitch.clip != Some(clip) {
         ws.pitch.selected = None;
         ws.pitch.drag = None;

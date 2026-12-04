@@ -83,6 +83,7 @@ enum ClipAction {
     Chop,
     Take(u32),
     EditPitch,
+    Comp,
 }
 
 struct View {
@@ -1568,6 +1569,7 @@ fn clips(
                         ClipAction::Take(t.number),
                     ));
                 }
+                entries.push((MenuItem::new("Comp takes"), ClipAction::Comp));
             }
         }
         entries.extend([
@@ -1706,6 +1708,7 @@ fn clips(
                     });
                 }
                 ClipAction::EditPitch => crate::pitch_editor::open(ws, c.id),
+                ClipAction::Comp => crate::comp_editor::open(ws, c.id),
                 ClipAction::Render => {
                     if let Err(e) = s.render_clip_to_audio(c.id) {
                         s.notify(e, true);
@@ -2575,7 +2578,9 @@ fn draw_audio_clip(
                 Color::WHITE.alpha(0.7),
             );
         }
-        if hovered || sel || fi > 1.0 || fo > 1.0 {
+        // Too narrow for two handles (a short comp segment when zoomed
+        // out): skip them rather than overlap.
+        if (hovered || sel || fi > 1.0 || fo > 1.0) && cr.w >= 12.0 {
             for x in [cr.x + fi, cr.right() - fo] {
                 ui.scene.rect(
                     Rect::from_center(

@@ -410,3 +410,113 @@ mod pitch_edit_tests {
         assert!(back.pitch_edits().is_empty());
     }
 }
+
+#[cfg(test)]
+mod comp_tests {
+    use super::*;
+
+    /// Three takes of one recording at beats 4..12 on one lane, take 3
+    /// playing; pass n reads the audio 8 beats further in.
+    fn recording() -> (Arrangement, Vec<Id>) {
+        let group = Id::new();
+        let (asset, track, lane) = (Id::new(), Id::new(), Id::new());
+        let clips: Vec<Clip> = (1..=3)
+            .map(|n| {
+                let mut content = ClipContent::audio(asset, track);
+                if let ClipContent::Audio { take, .. } = &mut content {
+                    *take = Some(Take {
+                        group,
+                        number: n,
+                        active: n == 3,
+                    });
+                }
+                Clip {
+                    id: Id::new(),
+                    track: lane,
+                    start: Time::beats(4),
+                    length: Time::beats(8),
+                    offset: Time::beats(8 * (n as i64 - 1)),
+                    muted: n != 3,
+                    content,
+                }
+            })
+            .collect();
+        let ids = clips.iter().map(|c| c.id).collect();
+        let a = Arrangement {
+            id: Id::new(),
+            name: "A".into(),
+            tracks: Vec::new(),
+            clips,
+            markers: Vec::new(),
+            loop_range: None,
+        };
+        (a, ids)
+    }
+
+    /// (start, length, offset) of what plays, in time order.
+    fn playing(a: &Arrangement) -> Vec<(Time, Time, Time, u32)> {
+        let hidden = a.hidden_takes();
+        let mut v: Vec<_> = a
+            .clips
+            .iter()
+            .filter(|c| !hidden.contains(&c.id) && !c.muted)
+            .map(|c| {
+                (
+                    c.start,
+                    c.length,
+                    c.offset,
+                    c.content.take().unwrap().number,
+                )
+            })
+            .collect();
+        v.sort_by_key(|x| x.0);
+        v
+    }
+
+    #[test]
+    fn comping_a_range_plays_that_take_there_and_keeps_the_rest() {
+        let (mut a, ids) = recording();
+        assert!(a.comp_take(ids[0], Time::beats(6), Time::beats(8), 1));
+        assert_eq!(
+            playing(&a),
+            vec![
+                (Time::beats(4), Time::beats(2), Time::beats(16), 3),
+                (Time::beats(6), Time::beats(2), Time::beats(2), 1),
+                (Time::beats(8), Time::beats(4), Time::beats(20), 3),
+            ]
+        );
+        // Three segments of three takes, each its own group.
+        assert_eq!(a.clips.len(), 9);
+        assert_eq!(a.comp_family(ids[0]).len(), 3);
+        // Joins crossfade; the outer ends do not.
+        let first = a.clips.iter().find(|c| c.id == ids[2]).unwrap();
+        if let ClipContent::Audio {
+            fade_in, fade_out, ..
+        } = first.content
+        {
+            assert_eq!((fade_in, fade_out), (Time::ZERO, COMP_FADE));
+        }
+    }
+
+    #[test]
+    fn a_second_comp_across_segments_and_take_numbers_reach_every_piece() {
+        let (mut a, ids) = recording();
+        a.comp_take(ids[0], Time::beats(6), Time::beats(8), 1);
+        // Take 2 over beats 5..10 covers parts of all three segments.
+        assert!(a.comp_take(ids[1], Time::beats(5), Time::beats(10), 2));
+        let numbers: Vec<(Time, u32)> = playing(&a).iter().map(|x| (x.0, x.3)).collect();
+        assert_eq!(
+            numbers,
+            vec![
+                (Time::beats(4), 3),
+                (Time::beats(5), 2),
+                (Time::beats(6), 2),
+                (Time::beats(8), 2),
+                (Time::beats(10), 3),
+            ]
+        );
+        // Comping the same again changes nothing.
+        assert!(!a.comp_take(ids[1], Time::beats(5), Time::beats(10), 2));
+        assert!(!a.comp_take(ids[1], Time::beats(5), Time::beats(5), 1));
+    }
+}

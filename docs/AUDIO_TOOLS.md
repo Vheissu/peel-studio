@@ -393,6 +393,15 @@ the whole stack. A pass Stop cuts off near its start is dropped.
 Recording the same loop again adds its passes to the lane's stack, and
 the new run's take plays. Punch
 takes priority: with both on, the range is used as punch points.
+
+**Comp takes** in the same menu builds one performance from the best
+parts of each pass. Every take gets a row with its waveform, and the
+parts that play are lit. Swipe across a take to play it over that range
+(snapped to sixteenths; hold Alt for free edges), or click a lit or dim
+segment to switch the whole segment. The recording splits at each edge
+with a short crossfade, and every take stays whole underneath, so a
+later swipe can widen, narrow or undo any choice. After comping, each
+segment is its own stack in the playlist.
 In Pattern mode, Record captures accepted hardware, computer-keyboard,
 mouse-piano and scripted notes through the same performance feed. Pitch
 bend, channel/polyphonic aftertouch and MPE slide are saved with each note,

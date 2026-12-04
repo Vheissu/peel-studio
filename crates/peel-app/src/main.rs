@@ -3,6 +3,7 @@
 mod analysis_view;
 mod audio_io;
 mod browser;
+mod comp_editor;
 mod dev_take;
 mod device_layout;
 mod dialogs;
