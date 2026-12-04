@@ -113,6 +113,24 @@ fn sampler_slice_mode_plays_one_slice_per_key_from_c2() {
     assert!((level(&r) / level(&a) - 2.5).abs() < 0.1);
     assert!(rms(&r[n + 64..]) < 1e-4);
     set(d.as_mut(), "sample.reverse", 0.0);
+    // Start begins that far into the slice: half of it plays.
+    set(d.as_mut(), "sample.start", 0.5);
+    let half = play(&mut d, 37);
+    assert!((rms(&half[n / 8..n * 3 / 8]) / level(&a) - 2.5).abs() < 0.1);
+    assert!(rms(&half[n / 2 + 64..]) < 1e-4, "plays past its slice");
+    set(d.as_mut(), "sample.start", 0.0);
+    // A loop stays within the slice: held keys keep their own level.
+    set(d.as_mut(), "sample.loop", 1.0);
+    let (la, lb) = (play(&mut d, 36), play(&mut d, 37));
+    let tail = |out: &[f32]| rms(&out[2 * n..3 * n]);
+    assert!(tail(&la) > 0.05, "the loop keeps playing");
+    assert!(
+        (tail(&lb) / tail(&la) - 2.5).abs() < 0.1,
+        "{} {}",
+        tail(&la),
+        tail(&lb)
+    );
+    set(d.as_mut(), "sample.loop", 0.0);
     // With slice mode off the key plays the whole sample again.
     set(d.as_mut(), "sample.slice", 0.0);
     let whole = play(&mut d, 60);

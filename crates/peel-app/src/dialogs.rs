@@ -23,9 +23,19 @@ pub fn open(filters: &[(&str, &[&str])]) -> Option<PathBuf> {
     d.pick_file()
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The folder a test's next folder dialog picks.
+    pub static TEST_FOLDER: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 pub fn folder(start: &Path) -> Option<PathBuf> {
-    if cfg!(test) {
-        return None;
+    #[cfg(test)]
+    {
+        let _ = start;
+        TEST_FOLDER.with(|f| f.borrow_mut().take())
     }
+    #[cfg(not(test))]
     rfd::FileDialog::new().set_directory(start).pick_folder()
 }

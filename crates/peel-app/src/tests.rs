@@ -5675,6 +5675,30 @@ fn the_audio_editor_menu_swaps_channels_and_trims_silence() {
     right_click(&mut h, point.id);
     h.click(mark_menu.with(("item", 1usize)));
     assert!(marks(&h).iter().all(|m| m.id != point.id), "removed");
+    // The Regions menu adds a marker at the cursor too.
+    h.studio.ws.sample.selection = None;
+    h.studio.ws.sample.cursor = Some(0.05);
+    let before = marks(&h).len();
+    h.click(W::new(("sample-regions", id)));
+    h.click(regions.with(("item", 0usize)));
+    assert_eq!(h.session().doc.undo_label(), Some("Add marker"));
+    assert_eq!(marks(&h).len(), before + 1);
+    // Export regions writes a file per region to the chosen folder.
+    let out = dir.join("exported");
+    std::fs::create_dir_all(&out).unwrap();
+    crate::dialogs::TEST_FOLDER.with(|f| *f.borrow_mut() = Some(out.clone()));
+    h.click(W::new(("sample-regions", id)));
+    h.click(regions.with(("item", 6usize)));
+    let t0 = std::time::Instant::now();
+    while h.session().region_job_busy() {
+        assert!(t0.elapsed().as_secs() < 10, "regions never written");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.frame();
+    }
+    let regions_now = marks(&h).iter().filter(|m| m.end.is_some()).count();
+    let written = std::fs::read_dir(&out).unwrap().count();
+    assert!(written > 0);
+    assert_eq!(written, regions_now, "a file per region");
     // Slice at transients: the file's one burst becomes a slice.
     h.studio.ws.sample.selection = None;
     h.click(W::new(("sample-regions", id)));
