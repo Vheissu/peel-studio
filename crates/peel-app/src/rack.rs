@@ -427,7 +427,7 @@ pub fn draw(ui: &mut Ui, r: Rect, tools: Rect, s: &mut Session, ws: &mut Workspa
         let mut cells = row;
         // Mute LED.
         let led_r = cells.cut_left(20.0);
-        let led = ui.led(W::new(("rack-led", ch.id)), led_r, !ch.muted, t.play);
+        let led = ui.led(W::new(("rack-led", ch.id)), led_r, !ch.muted, t.text_dim);
         ui.tooltip(&led, if ch.muted { "Unmute" } else { "Mute" });
         if led.clicked {
             let cid = ch.id;

@@ -828,10 +828,6 @@ fn track_heads(ui: &mut Ui, r: Rect, v: &View, tracks: &[Track], s: &mut Session
         if row.bottom() < r.y || row.y > r.bottom() {
             continue;
         }
-        if ui.pointer_in(row) {
-            ui.scene.rect(row, 0.0, t.raised.alpha(0.5));
-        }
-        ui.scene.hline(row.x, r.right(), row.bottom(), t.line);
         let stripe = tr.color.map(col).unwrap_or_else(|| {
             let first = s
                 .project()
@@ -847,14 +843,23 @@ fn track_heads(ui: &mut Ui, r: Rect, v: &View, tracks: &[Track], s: &mut Session
                 });
             first.unwrap_or(t.text_faint)
         });
+        // The header is filled with the lane's color and named in dark
+        // ink; a muted lane drops to a grey trace of it.
+        let fill = if tr.muted {
+            t.raised.mix(stripe, 0.2)
+        } else {
+            stripe.mix(t.panel_alt, 0.12)
+        };
+        let hot = ui.pointer_in(row);
         ui.scene.rect(
             Rect {
-                w: 3.0,
-                ..row.shrink2(0.0, 1.0)
+                h: row.h - 1.0,
+                ..row
             },
             0.0,
-            stripe,
+            if hot { fill.lighten(0.06) } else { fill },
         );
+        let ink = crate::util::ink_on(fill);
         let mut inner = row.shrink2(10.0, 0.0);
         inner.cut_right(2.0);
         let led_r = inner.cut_right(20.0);
@@ -892,7 +897,7 @@ fn track_heads(ui: &mut Ui, r: Rect, v: &View, tracks: &[Track], s: &mut Session
                 s.arm_lane(tr.id, !armed);
             }
         }
-        let led = ui.led(W::new(("pl-led", tr.id)), led_r, !tr.muted, t.play);
+        let led = ui.led(W::new(("pl-led", tr.id)), led_r, !tr.muted, ink);
         ui.tooltip(&led, if tr.muted { "Unmute lane" } else { "Mute lane" });
         if led.clicked {
             let tid = tr.id;
@@ -908,11 +913,7 @@ fn track_heads(ui: &mut Ui, r: Rect, v: &View, tracks: &[Track], s: &mut Session
             inner,
             &name,
             t.label,
-            if tr.muted {
-                t.text_faint
-            } else {
-                t.text.mix(t.text_dim, 0.2)
-            },
+            if tr.muted { t.text_faint } else { ink },
             Align::Start,
         );
         let name_resp = ui.interact(W::new(("pl-lane-name", tr.id)), inner);
@@ -1000,7 +1001,7 @@ fn track_heads(ui: &mut Ui, r: Rect, v: &View, tracks: &[Track], s: &mut Session
 }
 
 /// Corner radius of a clip.
-const CLIP_RADIUS: f32 = 3.0;
+const CLIP_RADIUS: f32 = 1.0;
 
 fn clip_rect(v: &View, lane: usize, c: &Clip) -> Rect {
     let x0 = v.x(c.start.as_f64());
@@ -2045,9 +2046,9 @@ fn clips(
         let sel = ws.playlist.selection.contains(&c.id);
         let hovered = hit.as_ref().is_some_and(|(h, _)| h.id == c.id);
         let lane_muted = tracks.get(lane).is_some_and(|t| t.muted) || c.muted;
-        // A dark body tinted with the pattern color under a full-color
-        // name strip, so the notes inside are the brightest part.
-        let body = t.bg.mix(pc, if lane_muted { 0.12 } else { 0.32 });
+        // The clip is filled with its pattern color, a shade darker
+        // under the name strip, and its notes are drawn in dark ink.
+        let body = clip_body(&t, pc, lane_muted);
         ui.scene.rect(
             cr,
             CLIP_RADIUS,
@@ -2060,17 +2061,17 @@ fn clips(
         ui.scene.rect_ex(
             header,
             [CLIP_RADIUS, CLIP_RADIUS, 0.0, 0.0],
-            if lane_muted { t.bg.mix(pc, 0.4) } else { pc },
+            clip_head(&t, pc, lane_muted),
             0.0,
             Color::TRANSPARENT,
         );
         if cr.w > 26.0 {
             ui.with_clip(header, |ui| {
                 ui.text(
-                    header.shrink2(6.0, 0.0),
+                    header.shrink2(5.0, 0.0),
                     &pat.name,
-                    t.caption.weight(peel_ui::FontWeight::SemiBold),
-                    ink_on(pc),
+                    t.caption,
+                    ink_on(clip_head(&t, pc, lane_muted)),
                     Align::Start,
                 );
             });
@@ -2118,6 +2119,7 @@ fn clips(
                 }
             };
             let l = pat.length.as_f64();
+            let ink = ink_on(body);
             ui.scene.push_clip(cr);
             let mut k = 0i64;
             loop {
@@ -2128,7 +2130,7 @@ fn clips(
                 if k > 0 {
                     let x = v.x(origin);
                     ui.scene
-                        .vline(x, notes_r.y, notes_r.bottom(), Color::WHITE.alpha(0.08));
+                        .vline(x, notes_r.y, notes_r.bottom(), ink.alpha(0.15));
                 }
                 for n in &pat.notes {
                     let b0 = origin + n.start.as_f64();
@@ -2140,9 +2142,9 @@ fn clips(
                     let y = notes_r.bottom() - notes_r.h * (row_of(n) + 0.5) / span;
                     let nh = (notes_r.h / span * 0.7).clamp(1.5, 5.0);
                     let alpha = if lane_muted {
-                        0.3
+                        0.35
                     } else {
-                        0.55 + 0.4 * n.velocity
+                        0.55 + 0.35 * n.velocity
                     };
                     ui.scene.rect(
                         Rect {
@@ -2151,8 +2153,8 @@ fn clips(
                             w: (x1 - x0 - 1.0).max(1.5),
                             h: nh,
                         },
-                        1.0,
-                        pc.lighten(0.4).alpha(alpha),
+                        0.0,
+                        ink.alpha(alpha),
                     );
                 }
                 k += 1;
@@ -2163,11 +2165,24 @@ fn clips(
             ui.scene.outline(cr, CLIP_RADIUS, 1.5, t.text);
         }
         if hovered && !sel {
-            ui.scene
-                .outline(cr, CLIP_RADIUS, 1.0, pc.lighten(0.3).alpha(0.6));
+            ui.scene.outline(cr, CLIP_RADIUS, 1.0, t.text.alpha(0.5));
         }
     }
     ui.scene.pop_clip();
+}
+
+/// A clip's body: its color a shade down, or a grey trace when muted.
+fn clip_body(t: &peel_ui::Theme, c: Color, muted: bool) -> Color {
+    if muted {
+        t.raised.mix(c, 0.25)
+    } else {
+        c.mix(t.panel_alt, 0.22)
+    }
+}
+
+/// A clip's name strip: its full color, or a grey trace when muted.
+fn clip_head(t: &peel_ui::Theme, c: Color, muted: bool) -> Color {
+    if muted { t.control.mix(c, 0.35) } else { c }
 }
 
 fn place_clip(s: &mut Session, track: Id, start: Time, pattern: Id) {
@@ -2257,7 +2272,7 @@ fn draw_audio_clip(
 ) {
     let t = ui.theme.clone();
     let wave = col(peel_document::PALETTE[5]);
-    let body = t.bg.mix(wave, if muted { 0.10 } else { 0.24 });
+    let body = clip_body(&t, wave, muted);
     ui.scene.rect(
         cr,
         CLIP_RADIUS,
@@ -2270,7 +2285,7 @@ fn draw_audio_clip(
     ui.scene.rect_ex(
         header,
         [CLIP_RADIUS, CLIP_RADIUS, 0.0, 0.0],
-        if muted { t.bg.mix(wave, 0.4) } else { wave },
+        clip_head(&t, wave, muted),
         0.0,
         Color::TRANSPARENT,
     );
@@ -2287,10 +2302,10 @@ fn draw_audio_clip(
         };
         ui.with_clip(header, |ui| {
             ui.text(
-                header.shrink2(6.0, 0.0),
+                header.shrink2(5.0, 0.0),
                 &label,
-                t.caption.weight(peel_ui::FontWeight::SemiBold),
-                ink_on(wave),
+                t.caption,
+                ink_on(clip_head(&t, wave, muted)),
                 Align::Start,
             );
         });
@@ -2350,7 +2365,7 @@ fn draw_audio_clip(
     };
     let (mut prev_end, color) = (
         frame_at(x0),
-        wave.lighten(0.3).alpha(if muted { 0.35 } else { 0.9 }),
+        ink_on(body).alpha(if muted { 0.4 } else { 0.8 }),
     );
     for i in 0..cols {
         let x = x0 + i as f32;
@@ -2557,13 +2572,7 @@ fn draw_automation_clip(
             let mut hr = header.shrink2(6.0, 0.0);
             ui.icon(hr.cut_left(12.0), icons::WAVE_SINE, 11.0, t.text);
             hr.cut_left(4.0);
-            ui.text(
-                hr,
-                &label,
-                t.caption.weight(peel_ui::FontWeight::SemiBold),
-                t.text,
-                Align::Start,
-            );
+            ui.text(hr, &label, t.caption, t.text, Align::Start);
         });
     }
     let body = auto_body(cr);

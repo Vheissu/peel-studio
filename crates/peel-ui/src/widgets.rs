@@ -356,7 +356,7 @@ impl Ui {
         });
     }
 
-    /// Small round LED switch.
+    /// Small square switch: filled when on, an outline when off.
     pub fn led(&mut self, id: Id, r: Rect, on: bool, color: Color) -> Response {
         let resp = self.interact(id, r);
         self.focusable(id, r, FocusKind::Activate);
@@ -365,16 +365,21 @@ impl Ui {
         });
         let t = self.theme.clone();
         let c = r.center();
-        let rad = (r.w.min(r.h) * 0.5 - 1.5).clamp(3.0, 4.5);
+        let rad = (r.w.min(r.h) * 0.5 - 1.5).clamp(3.5, 5.0);
         let k = self.animate_bool(id.with("led"), on);
-        // A flat switch: an outline when off, a solid fill when on.
         let fill = t.well.mix(color, k);
         let stroke = if resp.hovered {
-            t.text_dim
+            t.text
         } else {
-            t.line_strong.mix(color, k)
+            t.text_faint.mix(color, k)
         };
-        self.scene.circle_stroke(c, rad, fill, 1.0, stroke);
+        self.scene.rect_stroke(
+            Rect::from_center(c, rad * 2.0, rad * 2.0),
+            t.radius_s,
+            fill,
+            1.0,
+            stroke,
+        );
         if resp.hovered {
             self.set_cursor(CursorIcon::Pointer);
         }
