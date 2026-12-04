@@ -241,8 +241,13 @@ pub(crate) fn load_preset(s: &mut Session, device: Id, desc: &DeviceDescriptor, 
             .copied()
             .unwrap_or(0.0);
         if let Some(d) = peel_session::find_device_mut(p, device) {
+            // Slice mode is about the file, not the sound: a preset keeps it.
+            let slicing = d.params.get("sample.slice").copied();
             for pd in desc.params {
                 d.params.insert(pd.key.to_string(), pd.default);
+            }
+            if let Some(v) = slicing {
+                d.params.insert("sample.slice".into(), v);
             }
             for (k, v) in preset.params {
                 d.params.insert((*k).to_string(), *v);

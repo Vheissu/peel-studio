@@ -1511,6 +1511,9 @@ fn slicing_at_transients_makes_a_region_per_hit() {
     assert_eq!(sampler.name, "hits slices");
     assert_eq!(sampler.device.sample, Some(a));
     assert_eq!(sampler.device.params.get("sample.slice"), Some(&1.0));
+    // Gate, so a slice lasts as long as its note; steps play the first.
+    assert_eq!(sampler.device.params.get("sample.mode"), Some(&0.0));
+    assert_eq!(sampler.root_key, 36);
     let pat = p.pattern(pid).unwrap();
     assert_eq!(pat.name, "hits slices");
     assert_eq!(pat.length, Time::beats(4));
@@ -1548,6 +1551,17 @@ fn slicing_at_transients_makes_a_region_per_hit() {
     assert!(!hears(&mut s, 39), "its region is gone");
     s.doc.undo();
     assert!(hears(&mut s, 39), "and back");
+    // Saved and reopened, the Sampler gets its slices once the file loads.
+    let saved = s.save(Some(dir.path("sliced.peelproj"))).expect("save");
+    let mut t = session();
+    t.open(&saved).expect("reopen");
+    let ch2 = t.project().channels.last().unwrap().id;
+    assert_eq!(ch2, ch);
+    let sample = t.project().channel(ch).unwrap().device.sample.unwrap();
+    wait(&mut t, "the file loads", |t| t.sample(sample).is_some());
+    assert!(hears(&mut t, 39), "the fourth slice plays after a reopen");
+    assert!(!hears(&mut t, 40), "and there is no fifth");
+    drop(t);
     // Played from the Playlist (the original clip muted), the hits come
     // back on their beats: the pattern at beat 2 puts them at 1.0, 1.5,
     // 2.0 and 2.5 s.
@@ -1612,6 +1626,31 @@ fn slicing_at_transients_makes_a_region_per_hit() {
     for t in [1.05, 1.3, 1.55, 1.8] {
         assert!(loud(t + 0.005) && !loud(t - 0.03), "the clip's hit at {t}");
     }
+    let pid = s.regions_to_pattern(clip).unwrap();
+    let pat = s.project().pattern(pid).unwrap().clone();
+    let starts: Vec<f64> = pat.notes.iter().map(|n| n.start.as_f64()).collect();
+    for (got, want) in starts.iter().zip([0.0, 0.5, 1.0, 1.5]) {
+        assert!((got - want).abs() < 0.01, "{starts:?}");
+    }
+    s.doc.undo();
+    s.doc.undo();
+
+    // A clip that keeps its own speed goes by the tempo where it starts:
+    // at 60 bpm (from beat 1), hits half a second apart are half a beat.
+    s.doc.edit("Tempo", |p| {
+        p.tempo = vec![
+            peel_document::TempoSegment {
+                start: Time::ZERO,
+                bpm: 120.0,
+                ramp_to: None,
+            },
+            peel_document::TempoSegment {
+                start: Time::beats(1),
+                bpm: 60.0,
+                ramp_to: None,
+            },
+        ];
+    });
     let pid = s.regions_to_pattern(clip).unwrap();
     let pat = s.project().pattern(pid).unwrap().clone();
     let starts: Vec<f64> = pat.notes.iter().map(|n| n.start.as_f64()).collect();

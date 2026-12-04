@@ -135,6 +135,12 @@ impl Session {
         else {
             return Err("Only audio clips have regions".into());
         };
+        // A file's second is a beat at its own tempo when it follows the
+        // song's, or at the song's tempo where the clip starts otherwise.
+        let clip_start = c.start.as_f64();
+        let bpm = source_bpm.unwrap_or_else(|| {
+            peel_time::TempoMap::from_segments(&self.project().tempo).bpm_at(clip_start)
+        });
         let regions = crate::asset_regions(self.project(), Some(asset));
         let base = peel_dsp::SLICE_BASE_KEY;
         let room = 128 - base as usize;
@@ -155,17 +161,18 @@ impl Session {
         });
         let id = Id::new();
         self.doc.edit("Regions to pattern", |p| {
-            // A file's second is a beat at its own tempo when it follows
-            // the song's, or at the song's otherwise.
-            let bpm = source_bpm.unwrap_or_else(|| p.tempo.first().map_or(120.0, |t| t.bpm));
             let bar = p.time_signature.bar_length();
             let origin = regions[0].0;
             let beat = |sec: f64| Time::from_f64((sec - origin) * bpm / 60.0, 960);
             let mut dev = crate::template::device("peel.sampler", None);
             dev.sample = Some(asset);
             dev.params.insert("sample.slice".into(), 1.0);
+            // Gate: each slice lasts as long as its note, so a slice ends
+            // where the next begins even when the notes are moved closer.
+            dev.params.insert("sample.mode".into(), 0.0);
             let k = p.channels.len();
-            let ch = crate::template::add_channel(p, &format!("{stem} slices"), k * 5 + 2, dev, 60);
+            let ch =
+                crate::template::add_channel(p, &format!("{stem} slices"), k * 5 + 2, dev, base);
             let mut notes: Vec<peel_document::Note> = regions
                 .iter()
                 .enumerate()

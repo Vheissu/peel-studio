@@ -179,15 +179,21 @@ before. **Regions to pattern** then adds one Sampler channel playing the
 file in slice mode, and a pattern that plays each region where it sounds
 in the clip (on the clip's beats when it follows the song's tempo), so
 the loop plays back from its slices and can be rearranged hit by hit in
-the Piano Roll. No files are written.
+the Piano Roll. No files are written. The Sampler starts in Gate mode,
+so each slice lasts as long as its note, and its step key is the first
+slice.
 
 In slice mode (the Sampler's **Slice** switch) each key from C2 up
 plays one of the file's regions, in order, at the sample's own pitch:
 C2 the first, C#2 the second, and so on. The Sampler's waveform shows
 where each slice starts. The slices are the regions, so adding,
 removing or moving a region in the audio editor changes what the keys
-play, and the keys after it shift. Tune, Reverse, Loop, the envelope
-and the filter work on each slice; Start begins that far into it. A
+play, and the keys after it shift. An edit in the audio editor makes a
+new file for the clip, and the Sampler keeps playing the file it had, so
+region changes after an edit no longer reach it. Tune, Reverse, Loop,
+the envelope and the filter work on each slice, Start begins that far
+into it, and Key Track has no effect. Loading a preset keeps slice mode
+on. A
 reversed clip's pattern still plays the slices forwards, in file order.
 
 **Regions to clips** makes a clip of each region along the lane, **Regions to

@@ -5635,6 +5635,18 @@ fn the_audio_editor_menu_swaps_channels_and_trims_silence() {
     assert_eq!(p.channels.len(), channels + 1);
     let sliced = p.channels.last().unwrap();
     assert_eq!(sliced.device.params.get("sample.slice"), Some(&1.0));
+    // A preset changes the sound but keeps slice mode.
+    let dev = sliced.device.id;
+    let desc = peel_devices::descriptor("peel.sampler").unwrap();
+    let preset = &peel_devices::presets("peel.sampler")[0];
+    crate::device_layout::load_preset(&mut h.studio.session, dev, desc, preset);
+    let after = peel_session::find_device(h.session().project(), dev).unwrap();
+    assert_eq!(after.params.get("sample.slice"), Some(&1.0));
+    assert_eq!(
+        after.params.get("sample.mode"),
+        Some(&1.0),
+        "One-Shot loaded"
+    );
     // Right-click, Rename: the field takes the new name.
     let point = m.iter().find(|m| m.end.is_none()).unwrap().clone();
     let mark_menu = W::new(("sample-mark-menu", id));

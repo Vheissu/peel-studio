@@ -203,7 +203,6 @@ pub static PRESETS: [Preset; 6] = [
             ("sample.tune", 0.0),
             ("sample.fine", 0.0),
             ("sample.keytrack", 1.0),
-            ("sample.slice", 0.0),
             ("amp.attack", 0.001),
             ("amp.decay", 0.3),
             ("amp.sustain", 1.0),
