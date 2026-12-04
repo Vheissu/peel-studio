@@ -136,7 +136,7 @@ fn presets_are_valid_and_the_first_equals_defaults() {
     for id in TYPE_IDS {
         let presets = peel_effects::presets(id);
         assert!(
-            (3..=16).contains(&presets.len()),
+            (3..=20).contains(&presets.len()),
             "{id}: {} presets",
             presets.len()
         );

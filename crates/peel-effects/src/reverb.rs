@@ -30,6 +30,15 @@
 //!   unrelated slow sine rates per line (a quasi-random walk with no
 //!   audible period), which breaks up metallic ringing and gives the tail a
 //!   gentle chorus without a pitch wobble.
+//!
+//! **Algorithm** picks the character. *Hall* is the network above. *Plate*
+//! runs the lines at about half length, drops the early reflections and
+//! keeps the diffusion high, for the instant, dense, bright wash of a
+//! plate. *Spring* uses short lines, passes the wet signal through a long
+//! chain of first-order all-passes (the dispersion that makes a spring
+//! chirp) and narrows it to roughly 120 Hz to 4.5 kHz. *Shimmer* feeds the
+//! tail, shifted up an octave and low-passed, back into the network, so
+//! sustained notes bloom into higher octaves.
 
 use peel_dsp::biquad::{OnePoleHighpass, OnePoleLowpass};
 use peel_dsp::delay::{DelayLine, TimeGlide, fast_sin_turns};
@@ -40,6 +49,7 @@ use peel_dsp::reverb::Allpass;
 use peel_dsp::util::{Smoothed, sanitize};
 
 use crate::common::{Fx, ParamStore, RAMP_SECONDS, SilenceTracker, impl_device, refresh_all};
+use crate::pitch_core::Rotator;
 
 pub const ID_SIZE: ParamId = 0;
 pub const ID_DECAY: ParamId = 1;
@@ -52,8 +62,90 @@ pub const ID_LOW_CUT: ParamId = 7;
 pub const ID_HIGH_CUT: ParamId = 8;
 pub const ID_MIX: ParamId = 9;
 pub const ID_EARLY: ParamId = 10;
+pub const ID_ALGORITHM: ParamId = 11;
 
-static PARAMS: [ParamDescriptor; 11] = [
+pub const ALGORITHMS: &[&str] = &["Hall", "Plate", "Spring", "Shimmer"];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Algorithm {
+    Hall,
+    Plate,
+    Spring,
+    Shimmer,
+}
+
+impl Algorithm {
+    fn from_value(v: f32) -> Algorithm {
+        match v.round() as i32 {
+            1 => Algorithm::Plate,
+            2 => Algorithm::Spring,
+            3 => Algorithm::Shimmer,
+            _ => Algorithm::Hall,
+        }
+    }
+
+    /// Line length scale on top of Size.
+    fn line_scale(self) -> f32 {
+        match self {
+            Algorithm::Plate => 0.5,
+            Algorithm::Spring => 0.3,
+            _ => 1.0,
+        }
+    }
+}
+
+/// First-order all-passes in the spring's dispersion chain, and their
+/// coefficient.
+const SPRING_STAGES: usize = 24;
+const SPRING_COEFF: f32 = 0.62;
+/// Shimmer feedback gain, grain length and loop low-pass.
+const SHIMMER_GAIN: f32 = 4.0;
+const SHIMMER_MAX: f32 = 0.2;
+const SHIMMER_GRAIN_S: f32 = 0.06;
+const SHIMMER_LP_HZ: f32 = 7_000.0;
+
+/// A chain of first-order all-passes: flat in level, but it delays high
+/// frequencies more than low ones, which smears a click into a chirp.
+#[derive(Clone, Copy)]
+struct Dispersion {
+    x1: [f32; SPRING_STAGES],
+    y1: [f32; SPRING_STAGES],
+}
+
+impl Dispersion {
+    const fn new() -> Dispersion {
+        Dispersion {
+            x1: [0.0; SPRING_STAGES],
+            y1: [0.0; SPRING_STAGES],
+        }
+    }
+
+    fn clear(&mut self) {
+        *self = Dispersion::new();
+    }
+
+    #[inline]
+    fn process(&mut self, mut x: f32) -> f32 {
+        let a = SPRING_COEFF;
+        for k in 0..SPRING_STAGES {
+            let y = sanitize(-a * x + self.x1[k] + a * self.y1[k]);
+            self.x1[k] = x;
+            self.y1[k] = y;
+            x = y;
+        }
+        x
+    }
+}
+
+static PARAMS: [ParamDescriptor; 12] = [
+    ParamDescriptor::choice(
+        ID_ALGORITHM,
+        "algorithm",
+        "Algorithm",
+        "Space",
+        ALGORITHMS,
+        0,
+    ),
     ParamDescriptor::linear(
         ID_SIZE,
         "size",
@@ -177,7 +269,7 @@ pub static DESCRIPTOR: DeviceDescriptor = DeviceDescriptor {
     params: &PARAMS,
 };
 
-pub static PRESETS: [Preset; 16] = [
+pub static PRESETS: [Preset; 19] = [
     Preset {
         name: "Room",
         params: &[],
@@ -402,6 +494,47 @@ pub static PRESETS: [Preset; 16] = [
             ("mix", 0.2),
         ],
     },
+    Preset {
+        name: "Bright Plate",
+        params: &[
+            ("algorithm", 1.0),
+            ("size", 0.55),
+            ("decay", 2.2),
+            ("predelay", 10.0),
+            ("damping", 0.15),
+            ("diffusion", 1.0),
+            ("modulation", 0.3),
+            ("lowcut", 150.0),
+            ("mix", 0.22),
+        ],
+    },
+    Preset {
+        name: "Spring Tank",
+        params: &[
+            ("algorithm", 2.0),
+            ("size", 0.5),
+            ("decay", 2.0),
+            ("damping", 0.3),
+            ("diffusion", 0.6),
+            ("early", 0.0),
+            ("width", 0.7),
+            ("mix", 0.3),
+        ],
+    },
+    Preset {
+        name: "Shimmer Pad",
+        params: &[
+            ("algorithm", 3.0),
+            ("size", 0.85),
+            ("decay", 8.0),
+            ("predelay", 30.0),
+            ("damping", 0.35),
+            ("diffusion", 0.9),
+            ("modulation", 0.6),
+            ("lowcut", 200.0),
+            ("mix", 0.35),
+        ],
+    },
 ];
 
 /// Lines in the feedback delay network.
@@ -526,6 +659,9 @@ struct Fdn {
     step: [f32; N],
     t60: f32,
     gains: [f32; N],
+    /// Mean of `gains`; the network's steady-state gain goes as
+    /// 1 / (1 - mean_gain).
+    mean_gain: f32,
     damp_a: f32,
     damp_state: [f32; N],
     mod_depth: f32,
@@ -559,6 +695,7 @@ impl Fdn {
             step: [0.0; N],
             t60: 2.0,
             gains: [0.9; N],
+            mean_gain: 0.9,
             damp_a: 0.0,
             damp_state: [0.0; N],
             mod_depth: 0.0,
@@ -621,6 +758,7 @@ impl Fdn {
         for i in 0..N {
             self.gains[i] = 10f32.powf(-3.0 * self.len_cur[i] / (self.t60 * self.sample_rate));
         }
+        self.mean_gain = self.gains.iter().sum::<f32>() / N as f32;
     }
 
     /// Runs every `CONTROL` samples: glides lengths, refreshes the decay
@@ -697,6 +835,14 @@ pub struct Reverb {
     early: Smoothed,
     er_scale: Smoothed,
     silence: SilenceTracker,
+    algorithm: Algorithm,
+    dispersion: [Dispersion; 2],
+    spring_hp: [OnePoleHighpass; 2],
+    spring_lp: [OnePoleLowpass; 2],
+    shimmer: [Rotator; 2],
+    shimmer_lp: [OnePoleLowpass; 2],
+    /// Last shimmer output, fed into the next sample's input.
+    shimmer_fb: [f32; 2],
 }
 
 impl Default for Reverb {
@@ -734,6 +880,13 @@ impl Reverb {
             early: Smoothed::new(0.5),
             er_scale: Smoothed::new(0.7),
             silence: SilenceTracker::default(),
+            algorithm: Algorithm::Hall,
+            dispersion: [Dispersion::new(); 2],
+            spring_hp: [OnePoleHighpass::default(); 2],
+            spring_lp: [OnePoleLowpass::default(); 2],
+            shimmer: [Rotator::new(16), Rotator::new(16)],
+            shimmer_lp: [OnePoleLowpass::default(); 2],
+            shimmer_fb: [0.0; 2],
         };
         Fx::setup(&mut r, 48_000.0, 512);
         r
@@ -741,10 +894,33 @@ impl Reverb {
 
     fn update_size(&mut self) {
         let size = self.store.get(ID_SIZE);
-        let scale = 0.25 * 8f32.powf(size);
+        let scale = 0.25 * 8f32.powf(size) * self.algorithm.line_scale();
         self.er_scale.set_target(scale);
         let lens = LINE_MS.map(|ms| ms * 0.001 * self.sample_rate * scale);
         self.fdn.set_lengths(lens, false);
+    }
+
+    fn update_early(&mut self) {
+        let on = matches!(self.algorithm, Algorithm::Hall | Algorithm::Shimmer);
+        let v = if on {
+            self.store.get(ID_EARLY) * 0.7
+        } else {
+            0.0
+        };
+        self.early.set_target(v);
+    }
+
+    fn update_diffusion(&mut self) {
+        let mut d = self.store.get(ID_DIFFUSION);
+        if self.algorithm == Algorithm::Plate {
+            d = d.max(0.9);
+        }
+        let g = 0.75 * d;
+        for chain in &mut self.diffusers {
+            for a in chain {
+                a.set_gain(g);
+            }
+        }
     }
 
     fn pre_samples(&self) -> f32 {
@@ -771,6 +947,17 @@ impl Fx for Reverb {
         // Longest line at the largest size, plus modulation headroom.
         let max_line = (130.0 * 0.001 * sr * 2.0) as usize + 64;
         self.fdn = Fdn::new(sr, max_line);
+        let grain = (SHIMMER_GRAIN_S * sr) as usize + 16;
+        self.shimmer = [Rotator::new(grain), Rotator::new(grain)];
+        for f in &mut self.shimmer_lp {
+            f.set_cutoff(sr, SHIMMER_LP_HZ);
+        }
+        for f in &mut self.spring_hp {
+            f.set_cutoff(sr, 120.0);
+        }
+        for f in &mut self.spring_lp {
+            f.set_cutoff(sr, 4_500.0);
+        }
         self.width.set_ramp(sr, RAMP_SECONDS);
         self.mix.set_ramp(sr, RAMP_SECONDS);
         self.early.set_ramp(sr, RAMP_SECONDS);
@@ -805,12 +992,21 @@ impl Fx for Reverb {
                 let hz = 20_000.0 * (1_200.0f32 / 20_000.0).powf(value);
                 self.fdn.set_damping_hz(hz);
             }
-            ID_DIFFUSION => {
-                let g = 0.75 * value;
-                for chain in &mut self.diffusers {
-                    for a in chain {
-                        a.set_gain(g);
+            ID_DIFFUSION => self.update_diffusion(),
+            ID_ALGORITHM => {
+                let was = self.algorithm;
+                self.algorithm = Algorithm::from_value(value);
+                if was != self.algorithm {
+                    self.update_size();
+                    self.update_early();
+                    self.update_diffusion();
+                    for d in &mut self.dispersion {
+                        d.clear();
                     }
+                    for s in &mut self.shimmer {
+                        s.clear();
+                    }
+                    self.shimmer_fb = [0.0; 2];
                 }
             }
             ID_MODULATION => self.fdn.set_mod_depth(value * 0.35e-3 * sr),
@@ -828,7 +1024,7 @@ impl Fx for Reverb {
                 }
             }
             ID_MIX => self.mix.set_target(value),
-            ID_EARLY => self.early.set_target(value * 0.7),
+            ID_EARLY => self.update_early(),
             _ => {}
         }
     }
@@ -843,6 +1039,19 @@ impl Fx for Reverb {
             }
         }
         self.fdn.clear();
+        for d in &mut self.dispersion {
+            d.clear();
+        }
+        for s in &mut self.shimmer {
+            s.clear();
+        }
+        for f in &mut self.spring_hp {
+            f.reset();
+        }
+        for f in self.spring_lp.iter_mut().chain(&mut self.shimmer_lp) {
+            f.reset();
+        }
+        self.shimmer_fb = [0.0; 2];
         for f in &mut self.low_cut {
             f.reset();
         }
@@ -873,8 +1082,13 @@ impl Fx for Reverb {
             self.pre[0].push(in_l);
             self.pre[1].push(in_r);
 
+            let shimmer = self.algorithm == Algorithm::Shimmer;
             let mut a = pl;
             let mut b = pr;
+            if shimmer {
+                a += self.shimmer_fb[0];
+                b += self.shimmer_fb[1];
+            }
             for k in 0..4 {
                 a = self.diffusers[0][k].process(a);
                 b = self.diffusers[1][k].process(b);
@@ -893,6 +1107,30 @@ impl Fx for Reverb {
             }
             wl = wl * TAP_NORM + er_l;
             wr = wr * TAP_NORM + er_r;
+
+            match self.algorithm {
+                Algorithm::Spring => {
+                    wl = self.dispersion[0].process(wl);
+                    wr = self.dispersion[1].process(wr);
+                    wl = self.spring_lp[0].process(self.spring_hp[0].process(wl));
+                    wr = self.spring_lp[1].process(self.spring_hp[1].process(wr));
+                }
+                Algorithm::Shimmer => {
+                    let grain = SHIMMER_GRAIN_S * self.sample_rate;
+                    let up_l = self.shimmer[0].process(wl, 2.0, grain);
+                    let up_r = self.shimmer[1].process(wr, 2.0, grain);
+                    // Cross the channels so the bloom spreads, and keep the
+                    // loop bounded whatever the decay.
+                    // Scaled by the loop's loss so the shimmer's own loop
+                    // gain stays put at any decay.
+                    let k = (SHIMMER_GAIN * (1.0 - self.fdn.mean_gain)).min(SHIMMER_MAX);
+                    let fl = self.shimmer_lp[0].process(up_r) * k;
+                    let fr = self.shimmer_lp[1].process(up_l) * k;
+                    self.shimmer_fb =
+                        [sanitize(fl.clamp(-2.0, 2.0)), sanitize(fr.clamp(-2.0, 2.0))];
+                }
+                _ => {}
+            }
 
             if self.low_cut_on {
                 wl = self.low_cut[0].process(wl);
@@ -944,6 +1182,117 @@ mod tests {
             rv.process(&ctx, &[], cl, cr);
         }
         (l, r)
+    }
+
+    fn with_algorithm(a: Algorithm) -> Reverb {
+        let mut rv = Reverb::new();
+        rv.set_param(ID_ALGORITHM, a as i32 as f32);
+        rv.set_param(ID_MIX, 1.0);
+        rv.prepare(SR, 512);
+        rv
+    }
+
+    fn energy(x: &[f32]) -> f64 {
+        x.iter().map(|v| f64::from(*v) * f64::from(*v)).sum()
+    }
+
+    #[test]
+    fn every_algorithm_decays_and_stays_finite() {
+        for a in [
+            Algorithm::Hall,
+            Algorithm::Plate,
+            Algorithm::Spring,
+            Algorithm::Shimmer,
+        ] {
+            let mut rv = with_algorithm(a);
+            rv.set_param(ID_DECAY, 3.0);
+            let (l, _) = impulse_response(&mut rv, (SR * 8.0) as usize);
+            assert!(l.iter().all(|v| v.is_finite()), "{a:?}");
+            let s = SR as usize;
+            let early = energy(&l[..s]);
+            let late = energy(&l[6 * s..7 * s]);
+            assert!(early > 1e-4, "{a:?} silent");
+            assert!(late < early * 1e-3, "{a:?} late {late} early {early}");
+        }
+    }
+
+    #[test]
+    fn shimmer_stays_stable_at_any_decay_and_size() {
+        for decay in [0.5f32, 3.0, 10.0, 30.0] {
+            for size in [0.0f32, 1.0] {
+                let mut rv = with_algorithm(Algorithm::Shimmer);
+                rv.set_param(ID_DECAY, decay);
+                rv.set_param(ID_SIZE, size);
+                rv.set_param(ID_DAMPING, 0.0);
+                rv.prepare(SR, 512);
+                let (l, _) = impulse_response(&mut rv, (SR * 6.0) as usize);
+                let s = SR as usize;
+                let (a, b) = (energy(&l[s..2 * s]), energy(&l[5 * s..6 * s]));
+                assert!(b < a, "decay {decay} size {size}: {a} then {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn plate_builds_up_faster_than_hall() {
+        // Energy in the first 30 ms relative to the first 300 ms.
+        let ratio = |a| {
+            let mut rv = with_algorithm(a);
+            rv.set_param(ID_EARLY, 0.0);
+            let (l, _) = impulse_response(&mut rv, (SR * 0.3) as usize);
+            energy(&l[..(SR * 0.03) as usize]) / energy(&l)
+        };
+        let (plate, hall) = (ratio(Algorithm::Plate), ratio(Algorithm::Hall));
+        assert!(plate > hall * 1.5, "plate {plate} hall {hall}");
+    }
+
+    #[test]
+    fn spring_is_band_limited() {
+        // Energy above 8 kHz relative to the whole, via a first difference.
+        let highs = |a| {
+            let mut rv = with_algorithm(a);
+            let (l, _) = impulse_response(&mut rv, SR as usize);
+            let d: Vec<f32> = l.windows(2).map(|w| w[1] - w[0]).collect();
+            energy(&d) / energy(&l)
+        };
+        let (spring, hall) = (highs(Algorithm::Spring), highs(Algorithm::Hall));
+        assert!(spring < hall * 0.5, "spring {spring} hall {hall}");
+    }
+
+    #[test]
+    fn shimmer_adds_an_octave_above() {
+        // A sustained 440 Hz tone; compare the 880 Hz content of the wet.
+        let octave = |a| {
+            let mut rv = with_algorithm(a);
+            rv.set_param(ID_DECAY, 4.0);
+            rv.set_param(ID_LOW_CUT, 20.0);
+            rv.prepare(SR, 512);
+            let ctx = ProcessContext::new(SR);
+            let n = (SR * 2.0) as usize;
+            let mut l: Vec<f32> = (0..n)
+                .map(|i| 0.3 * (std::f32::consts::TAU * 440.0 * i as f32 / SR).sin())
+                .collect();
+            let mut r = l.clone();
+            for (cl, cr) in l.chunks_mut(512).zip(r.chunks_mut(512)) {
+                rv.process(&ctx, &[], cl, cr);
+            }
+            let tail = &l[n / 2..];
+            let bin = |f: f32| {
+                let (mut re, mut im) = (0.0f64, 0.0f64);
+                for (i, v) in tail.iter().enumerate() {
+                    let ph = std::f64::consts::TAU * f64::from(f) * i as f64 / f64::from(SR);
+                    re += f64::from(*v) * ph.cos();
+                    im += f64::from(*v) * ph.sin();
+                }
+                (re * re + im * im).sqrt()
+            };
+            bin(880.0) / bin(440.0)
+        };
+        let (shimmer, hall) = (octave(Algorithm::Shimmer), octave(Algorithm::Hall));
+        assert!(
+            shimmer > hall * 5.0 && shimmer > 0.05,
+            "shimmer {shimmer} hall {hall}"
+        );
     }
 
     /// Reverse-integrated energy decay curve in dB, normalized to 0 dB.

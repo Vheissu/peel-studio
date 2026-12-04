@@ -61,6 +61,15 @@ compression is very gentle and only loud passages get the full ratio,
 which suits a mix bus. Presets include Opto Vocal, FET Smash and Vari-Mu
 Bus.
 
+## Reverb
+
+**Algorithm** sets the kind of space. Hall is the default room-to-hall
+network, scaled by Size. Plate is dense and bright from the first moment,
+with no early reflections. Spring is short, band-limited and chirpy, like
+the tank in a guitar amp. Shimmer feeds its tail back an octave up, so
+held notes bloom upward; the feedback scales with Decay so it never runs
+away. Presets include Bright Plate, Spring Tank and Shimmer Pad.
+
 ## Mastering
 
 The Mastering effect combines input trim, broad tone EQ, linked bus
