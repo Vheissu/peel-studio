@@ -3533,3 +3533,56 @@ mod take_tests {
         assert!(!hidden.contains(&right) && !hidden.contains(&ids[1]));
     }
 }
+
+#[cfg(test)]
+mod pitch_keep_tests {
+    use super::*;
+    use peel_document::PitchEdit;
+
+    #[test]
+    fn slicing_duplicating_and_pasting_keep_pitch_edits() {
+        let mut s = Session::new_silent(peel_session::template::beat_and_melody());
+        let mut ws = Workspace::new(s.project());
+        let lane = s.project().arrangement().tracks[0].id;
+        let track = s.project().mixer.master().id;
+        let edit = PitchEdit {
+            start: 0.2,
+            end: 0.6,
+            shift: 2.0,
+            flatten: 0.5,
+            centre: 57.0,
+        };
+        let mut content = ClipContent::audio(Id::new(), track);
+        if let ClipContent::Audio { pitch, .. } = &mut content {
+            pitch.push(edit);
+        }
+        let clip = Clip {
+            id: Id::new(),
+            track: lane,
+            start: Time::beats(100),
+            length: Time::beats(4),
+            offset: Time::ZERO,
+            muted: false,
+            content,
+        };
+        let (a, b) = split_clip(&clip, Time::beats(102));
+        assert_eq!(a.content.pitch_edits(), [edit]);
+        assert_eq!(b.content.pitch_edits(), [edit]);
+
+        let id = clip.id;
+        s.doc
+            .edit("Add", |p| p.arrangement_mut().clips.push(clip.clone()));
+        ws.playlist.selection = [id].into_iter().collect();
+        duplicate_selection(&mut s, &mut ws);
+        copy_selection(&s, &mut ws);
+        paste_clips(&mut s, &mut ws, Time::beats(120), 0);
+        let with_edit = s
+            .project()
+            .arrangement()
+            .clips
+            .iter()
+            .filter(|c| c.content.pitch_edits() == [edit])
+            .count();
+        assert_eq!(with_edit, 3, "original, duplicate and paste");
+    }
+}

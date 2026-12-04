@@ -192,19 +192,37 @@ pub fn notes(track: &PitchTrack) -> Vec<NoteBlob> {
     out
 }
 
-/// The edit covering source sample `t`, and how much of it applies there
-/// (fading in and out at its ends).
-fn edit_at(edits: &[PitchEdit], t: i64, sr: f64) -> Option<(PitchEdit, f32)> {
+/// How much of the shifted signal to hear at source sample `t`, and the
+/// shift in semitones there for a reading of `midi` (NaN when unvoiced).
+///
+/// Each edit fades in and out over [`EDGE_S`] past its ends. Where edits
+/// meet (touching notes) both apply: the wet amount is the larger weight
+/// and the shift is their weighted blend, so it glides from one note's
+/// shift to the next instead of dropping out between them.
+fn blend(edits: &[PitchEdit], t: i64, sr: f64, midi: f32) -> (f32, f32) {
     let s = t as f64 / sr;
-    edits.iter().find_map(|e| {
-        if s < e.start - EDGE_S || s > e.end + EDGE_S {
-            return None;
+    let (mut wet, mut sum_w, mut sum) = (0.0f32, 0.0f32, 0.0f32);
+    for e in edits {
+        if s <= e.start - EDGE_S || s >= e.end + EDGE_S {
+            continue;
         }
         let w = ((s - (e.start - EDGE_S)) / EDGE_S)
             .min(((e.end + EDGE_S) - s) / EDGE_S)
-            .clamp(0.0, 1.0);
-        Some((*e, w as f32))
-    })
+            .clamp(0.0, 1.0) as f32;
+        let flat = if midi.is_finite() {
+            e.flatten * (e.centre - midi)
+        } else {
+            0.0
+        };
+        wet = wet.max(w);
+        sum_w += w;
+        sum += w * (e.shift + flat);
+    }
+    if sum_w <= 0.0 {
+        (0.0, 0.0)
+    } else {
+        (wet, sum / sum_w)
+    }
 }
 
 /// Whether an edit changes anything.
@@ -241,18 +259,8 @@ pub fn render(
         };
         let (w_l, w_r) = psola.process(l, r, |t| {
             let period = track.period_at(t);
-            let semis = match edit_at(&edits, t, srd) {
-                Some((e, w)) => {
-                    let midi = track.midi_at(t);
-                    let flat = if midi.is_finite() {
-                        e.flatten * (e.centre - midi)
-                    } else {
-                        0.0
-                    };
-                    (e.shift + flat) * w
-                }
-                None => 0.0,
-            };
+            let (wet, shift) = blend(&edits, t, srd, track.midi_at(t));
+            let semis = shift * wet;
             GrainSpec {
                 period,
                 ratio: 2f32.powf(semis / 12.0),
@@ -264,7 +272,7 @@ pub fn render(
         }
         // The output now lines up with source sample `j`.
         let j = i - lat;
-        let w = edit_at(&edits, j as i64, srd).map_or(0.0, |(_, w)| w);
+        let (w, _) = blend(&edits, j as i64, srd, f32::NAN);
         let (d_l, d_r) = (left[j], right[j]);
         out_l[j] = d_l + (w_l - d_l) * w;
         out_r[j] = d_r + (w_r - d_r) * w;
@@ -392,6 +400,44 @@ mod tests {
         let (was, now) = (spread(&track), spread(&analyze(&out[0], SR)));
         assert!(was > 0.6, "input spread {was}");
         assert!(now < was * 0.35, "flattened spread {now} of {was}");
+    }
+
+    #[test]
+    fn touching_edits_glide_from_one_shift_to_the_next() {
+        // Two notes that share a boundary at 0.5 s, moved by +1 and +3.
+        let edit = |start, end, shift| PitchEdit {
+            start,
+            end,
+            shift,
+            flatten: 0.0,
+            centre: 60.0,
+        };
+        let edits = [edit(0.0, 0.5, 1.0), edit(0.5, 1.0, 3.0)];
+        let sr = f64::from(SR);
+        let mut last = blend(&edits, (0.45 * sr) as i64, sr, 60.0);
+        for t in (0.45 * sr) as i64..(0.55 * sr) as i64 {
+            let (wet, shift) = blend(&edits, t, sr, 60.0);
+            assert!((wet - 1.0).abs() < 1e-6, "dropped out at {t}: {wet}");
+            assert!(
+                (shift - last.1).abs() < 0.01,
+                "jumped at {t}: {} -> {shift}",
+                last.1
+            );
+            last = (wet, shift);
+        }
+        assert!((blend(&edits, (0.45 * sr) as i64, sr, 60.0).1 - 1.0).abs() < 1e-6);
+        assert!((blend(&edits, (0.55 * sr) as i64, sr, 60.0).1 - 3.0).abs() < 1e-6);
+        // And a melody rendered through both lands on each new pitch.
+        let x = melody(&[(57.0, 0.5), (60.0, 0.5)]);
+        let track = analyze(&x, SR);
+        let out = render(
+            std::slice::from_ref(&x),
+            SR,
+            &track,
+            &[edit(0.0, 0.5, 1.0), edit(0.5, 1.0, 3.0)],
+        );
+        assert!((heard(&out[0], 0.1, 0.4) - 58.0).abs() < 0.08);
+        assert!((heard(&out[0], 0.6, 0.9) - 63.0).abs() < 0.08);
     }
 
     #[test]
