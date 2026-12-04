@@ -210,7 +210,8 @@ pitch is nearest, retuned to that key, so a note recorded slightly sharp
 plays in tune. The Sampler's waveform names each zone's note. The first
 time, finding the pitches takes a moment, and a notice says when the
 Sampler is added. Pitches belong to the regions and are kept when the
-project is saved. Running it again finds them afresh, while slicing again
+project is saved. Running it again finds them afresh (and adds another
+Sampler), while slicing again
 makes new regions without pitches, so run it again after re-slicing.
 There is no way yet to correct a pitch that was detected wrongly (an
 octave off, say) other than removing that region.

@@ -153,10 +153,13 @@ fn hits_in(buf: &peel_media::SampleBuffer, a: usize, b: usize) -> Vec<usize> {
 }
 
 /// The pitch a region sounds at: the median of its voiced readings after
-/// the attack, if most of it is voiced. Unpitched (a hit, noise, a note
-/// below the detector's range) otherwise.
+/// the attack, when there are enough of them (a short note followed by a
+/// rest counts) and their middle half agrees within half a semitone.
+/// Unpitched (a hit, noise, a note outside the detector's range)
+/// otherwise.
 pub(crate) fn region_pitch(
     track: &peel_effects::melody::PitchTrack,
+    buf: &peel_media::SampleBuffer,
     start: f64,
     end: f64,
 ) -> Option<f32> {
@@ -173,16 +176,62 @@ pub(crate) fn region_pitch(
         .copied()
         .filter(|m| m.is_finite())
         .collect();
-    if v.len() < 4 || v.len() * 2 < hi - lo {
+    let n = v.len();
+    if n < MIN_VOICED {
         return None;
     }
     v.sort_by(f32::total_cmp);
-    Some(v[v.len() / 2])
+    let p = (v[n * 3 / 4] - v[n / 4] <= 0.5).then_some(v[n / 2])?;
+    Some(above_range(buf, start + ATTACK_SKIP_S, end, p))
+}
+
+/// The detector stops at about 1 kHz and reads a higher note an octave (or
+/// more) low. The signal tells them apart: a note repeats every half period
+/// only when it is really an octave higher (a true note's fundamental is
+/// inverted there).
+fn above_range(buf: &peel_media::SampleBuffer, start: f64, end: f64, mut pitch: f32) -> f32 {
+    let rate = f64::from(buf.sample_rate);
+    let frames = buf.frames();
+    let a = ((start * rate).max(0.0) as usize).min(frames);
+    let b = (((end * rate) as usize).min(frames)).min(a + (rate * 0.1) as usize);
+    let mono: Vec<f32> = (a..b)
+        .map(|i| buf.channels.iter().map(|c| c[i]).sum::<f32>())
+        .collect();
+    let nacf = |lag: usize| {
+        if lag == 0 || lag * 2 >= mono.len() {
+            return 0.0;
+        }
+        let (x, y) = (&mono[..mono.len() - lag], &mono[lag..]);
+        let xy: f64 = x.iter().zip(y).map(|(p, q)| f64::from(p * q)).sum();
+        let xx: f64 = x.iter().map(|p| f64::from(p * p)).sum();
+        let yy: f64 = y.iter().map(|q| f64::from(q * q)).sum();
+        if xx * yy <= 0.0 {
+            0.0
+        } else {
+            xy / (xx * yy).sqrt()
+        }
+    };
+    for _ in 0..3 {
+        // Only a note the detector could not have read (above about
+        // 1 kHz, MIDI 83) is a candidate.
+        if pitch + 12.0 < 83.0 {
+            break;
+        }
+        let hz = 440.0 * 2f64.powf(f64::from(pitch - 69.0) / 12.0);
+        let half = (rate / hz / 2.0).round() as usize;
+        if nacf(half) < 0.9 {
+            break;
+        }
+        pitch += 12.0;
+    }
+    pitch
 }
 
 /// The start of a note left out of its pitch: the attack, where the
 /// detector reads octave errors.
 const ATTACK_SKIP_S: f64 = 0.025;
+/// Voiced readings a pitch needs: about 40 ms of steady note.
+const MIN_VOICED: usize = 8;
 
 impl Session {
     /// Makes the regions of `clip`'s file one playable instrument: finds
@@ -198,7 +247,7 @@ impl Session {
         match self.pitch_analysis(asset) {
             Some(a) => self.finish_instrument(asset, &a.track).map(Some),
             None => {
-                self.instrument_wait = Some(clip);
+                self.instrument_wait = Some((clip, std::time::Instant::now()));
                 Ok(None)
             }
         }
@@ -209,8 +258,13 @@ impl Session {
         self.instrument_wait.is_some()
     }
 
+    /// The Sampler added when pitches arrived after the command, once.
+    pub fn take_new_instrument(&mut self) -> Option<Id> {
+        self.new_instrument.take()
+    }
+
     pub(crate) fn poll_instrument_wait(&mut self) {
-        let Some(clip) = self.instrument_wait else {
+        let Some((clip, since)) = self.instrument_wait else {
             return;
         };
         let Ok(asset) = self.clip_asset(clip) else {
@@ -218,11 +272,20 @@ impl Session {
             return;
         };
         let Some(a) = self.pitch_analysis(asset) else {
+            // A file that never loads (or an analysis that never ends)
+            // does not leave the command waiting for good.
+            if since.elapsed() > std::time::Duration::from_secs(120) {
+                self.instrument_wait = None;
+                self.notify("Could not find the regions' pitches", true);
+            }
             return;
         };
         self.instrument_wait = None;
         match self.finish_instrument(asset, &a.track) {
-            Ok(_) => self.notify("Added a Sampler that plays the regions by pitch", false),
+            Ok(ch) => {
+                self.new_instrument = Some(ch);
+                self.notify("Added a Sampler that plays the regions by pitch", false);
+            }
             Err(e) => self.notify(e, true),
         }
     }
@@ -246,11 +309,15 @@ impl Session {
         asset: Id,
         track: &peel_effects::melody::PitchTrack,
     ) -> Result<Id, String> {
+        let buf = self
+            .samples
+            .cached(asset)
+            .ok_or("The audio is still loading")?;
         let a = self.project().asset(asset).ok_or("That audio is missing")?;
         let pitches: Vec<(Id, Option<f32>)> = a
             .markers
             .iter()
-            .filter_map(|m| Some((m.id, region_pitch(track, m.start, m.end?))))
+            .filter_map(|m| Some((m.id, region_pitch(track, &buf, m.start, m.end?))))
             .collect();
         let pitched: Vec<f32> = pitches.iter().filter_map(|p| p.1).collect();
         if pitched.is_empty() {

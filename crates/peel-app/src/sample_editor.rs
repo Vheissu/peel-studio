@@ -365,6 +365,9 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
             }
             _ => {}
         }
+        if let Some(ch) = s.take_new_instrument() {
+            ws.selected_channel = Some(ch);
+        }
         let writing = s.region_job_busy();
         let region_items = [
             MenuItem::new(if ws.sample.selection.is_some() {

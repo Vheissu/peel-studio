@@ -212,7 +212,10 @@ pub struct Session {
     region_job: Option<regions::RegionJob>,
     /// A clip whose regions become an instrument once its pitch analysis
     /// is ready.
-    instrument_wait: Option<Id>,
+    instrument_wait: Option<(Id, std::time::Instant)>,
+    /// A Sampler added once its regions' pitches were found, for the
+    /// editor to select.
+    new_instrument: Option<Id>,
     perform: Option<perform::Performance>,
     notice: Option<Notice>,
     compensation_notice: Option<String>,
@@ -323,6 +326,7 @@ impl Session {
             audio_clipboard: None,
             region_job: None,
             instrument_wait: None,
+            new_instrument: None,
             perform: None,
             notice: None,
             compensation_notice: None,
@@ -1379,6 +1383,7 @@ impl Session {
             job.abandon();
         }
         self.instrument_wait = None;
+        self.new_instrument = None;
         self.path = path;
         self.media_base = media_base;
         self.mode = PlayMode::Pattern(

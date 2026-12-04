@@ -815,4 +815,17 @@ fn audio_markers_round_trip_and_raise_the_schema_only_when_present() {
     );
     p.schema = manifest.schema;
     assert_eq!(load(&path).unwrap().project, p);
+    // A detected pitch on a region raises it again.
+    p.assets[0].markers[0].pitch = Some(55.2);
+    save(&p, &path).unwrap();
+    let manifest = read_manifest(&path).unwrap();
+    assert_eq!(manifest.schema, peel_document::REGION_PITCH_SCHEMA);
+    assert!(
+        manifest
+            .required_capabilities
+            .iter()
+            .any(|c| c == "region_pitches")
+    );
+    p.schema = manifest.schema;
+    assert_eq!(load(&path).unwrap().project, p);
 }

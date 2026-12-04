@@ -324,6 +324,14 @@ pub fn validate(p: &Project) -> Vec<Issue> {
                     m.name, a.name
                 )));
             }
+            if m.pitch
+                .is_some_and(|p| !p.is_finite() || !(0.0..=127.0).contains(&p))
+            {
+                issues.push(Issue::error(format!(
+                    "region \"{}\" in {} has an invalid pitch",
+                    m.name, a.name
+                )));
+            }
         }
     }
     issues

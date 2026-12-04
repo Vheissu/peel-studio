@@ -1926,10 +1926,11 @@ fn regions_become_an_instrument_played_by_pitch() {
     });
     let heard_pitches = |s: &mut Session, name: &str| {
         let out = read_wav(&export_to(s, &dir.path(name), 48_000).unwrap());
-        let track = crate::export::pitch_track(&SampleBuffer::new("out", 48_000.0, vec![out]));
+        let buf = SampleBuffer::new("out", 48_000.0, vec![out]);
+        let track = crate::export::pitch_track(&buf);
         (
-            crate::regions::region_pitch(&track, 0.0, 0.45),
-            crate::regions::region_pitch(&track, 1.0, 1.45),
+            crate::regions::region_pitch(&track, &buf, 0.0, 0.45),
+            crate::regions::region_pitch(&track, &buf, 1.0, 1.45),
         )
     };
     let (low, high) = heard_pitches(&mut s, "played.wav");
@@ -1944,6 +1945,16 @@ fn regions_become_an_instrument_played_by_pitch() {
     wait(&mut t, "the file loads", |t| t.sample(a).is_some());
     let (low, _) = heard_pitches(&mut t, "reopened.wav");
     assert!((low.unwrap() - 52.0).abs() < 0.08, "{low:?}");
+    // Before the file is analysed, the command waits and the Sampler comes
+    // with a notice, ready for the editor to select once.
+    let before = t.project().channels.len();
+    assert_eq!(t.regions_to_instrument(clip), Ok(None));
+    assert!(t.instrument_busy());
+    wait(&mut t, "pitches", |t| !t.instrument_busy());
+    let late = t.take_new_instrument().expect("a new Sampler");
+    assert_eq!(t.project().channels.len(), before + 1);
+    assert_eq!(t.project().channels.last().unwrap().id, late);
+    assert_eq!(t.take_new_instrument(), None);
     // One undo removes the instrument and the pitches.
     s.doc.undo();
     s.doc.undo();
@@ -1956,4 +1967,42 @@ fn regions_become_an_instrument_played_by_pitch() {
             .iter()
             .all(|m| m.pitch.is_none())
     );
+}
+
+#[test]
+fn region_pitch_handles_short_notes_and_the_detector_range() {
+    let rate = 48_000.0f64;
+    let pluck = |midi: f64, secs: f64, total: f64| -> Vec<f32> {
+        let hz = 440.0 * 2f64.powf((midi - 69.0) / 12.0);
+        (0..(total * rate) as usize)
+            .map(|k| {
+                let t = k as f64 / rate;
+                if t >= secs {
+                    return 0.0;
+                }
+                let v: f64 = (1..=6)
+                    .map(|h| (std::f64::consts::TAU * hz * h as f64 * t).sin() / h as f64)
+                    .sum();
+                (0.4 * v * (-t * 6.0).exp()) as f32
+            })
+            .collect()
+    };
+    let pitch_of = |x: Vec<f32>| {
+        let total = x.len() as f64 / rate;
+        let buf = SampleBuffer::new("n", rate as f32, vec![x]);
+        let track = crate::export::pitch_track(&buf);
+        crate::regions::region_pitch(&track, &buf, 0.0, total)
+    };
+    // A short pluck, then a rest, in one region (as slicing makes them).
+    let short = pitch_of(pluck(52.0, 0.15, 0.95));
+    assert!(short.is_some_and(|p| (p - 52.0).abs() < 0.1), "{short:?}");
+    // Below the detector's range: unpitched, never an octave up.
+    let low = pitch_of(pluck(33.0, 0.6, 0.6));
+    assert!(low.is_none_or(|p| (p - 33.0).abs() < 0.3), "{low:?}");
+    // Above it (the detector reads it an octave low): found from the
+    // signal; and a real note just inside it stays where it is.
+    let high = pitch_of(pluck(86.0, 0.6, 0.6));
+    assert!(high.is_some_and(|p| (p - 86.0).abs() < 0.1), "{high:?}");
+    let inside = pitch_of(pluck(74.0, 0.6, 0.6));
+    assert!(inside.is_some_and(|p| (p - 74.0).abs() < 0.1), "{inside:?}");
 }

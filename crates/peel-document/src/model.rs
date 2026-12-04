@@ -31,8 +31,11 @@ pub const LAUNCH_SCHEMA: u32 = 5;
 /// First schema that stores markers and regions on audio files. Older
 /// readers would drop them.
 pub const AUDIO_MARKERS_SCHEMA: u32 = 6;
+/// First schema that stores detected pitches on regions. Older readers
+/// would drop them and a zone-mapped Sampler would go silent.
+pub const REGION_PITCH_SCHEMA: u32 = 7;
 /// Newest project schema this reader supports.
-pub const SCHEMA_VERSION: u32 = AUDIO_MARKERS_SCHEMA;
+pub const SCHEMA_VERSION: u32 = REGION_PITCH_SCHEMA;
 
 /// Key used for a step that has not been given a pitch (C5 in Peel's
 /// convention, MIDI 60).
