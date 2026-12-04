@@ -5608,12 +5608,12 @@ fn the_audio_editor_menu_swaps_channels_and_trims_silence() {
     // Regions to clips.
     let clips = h.session().project().arrangement().clips.len();
     h.click(W::new(("sample-more", id)));
-    h.click(menu.with(("item", 9usize)));
+    h.click(menu.with(("item", 10usize)));
     assert_eq!(h.session().project().arrangement().clips.len(), clips + 1);
     // Regions to samplers: a Sampler channel per region.
     let channels = h.session().project().channels.len();
     h.click(W::new(("sample-more", id)));
-    h.click(menu.with(("item", 10usize)));
+    h.click(menu.with(("item", 11usize)));
     let t0 = std::time::Instant::now();
     while h.session().region_job_busy() {
         assert!(t0.elapsed().as_secs() < 10, "regions never written");
@@ -5650,5 +5650,11 @@ fn the_audio_editor_menu_swaps_channels_and_trims_silence() {
     right_click(&mut h, point.id);
     h.click(mark_menu.with(("item", 1usize)));
     assert!(marks(&h).iter().all(|m| m.id != point.id), "removed");
+    // Slice at transients: the file's one burst becomes a slice.
+    h.studio.ws.sample.selection = None;
+    h.click(W::new(("sample-more", id)));
+    h.click(menu.with(("item", 9usize)));
+    assert_eq!(h.session().doc.undo_label(), Some("Slice at transients"));
+    assert!(marks(&h).iter().any(|m| m.name == "Slice 1"));
     let _ = std::fs::remove_dir_all(&dir);
 }

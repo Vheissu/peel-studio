@@ -1404,3 +1404,46 @@ fn regions_export_as_files_and_become_samplers() {
     s.doc.undo();
     assert_eq!(s.project().channels.len(), channels);
 }
+
+#[test]
+fn slicing_at_transients_makes_a_region_per_hit() {
+    let dir = Scratch::new();
+    let wav = dir.path("hits.wav");
+    // Four decaying bursts, half a second apart.
+    let rate = 48_000usize;
+    let mut x = vec![0.0f32; 2 * rate];
+    for start in [0.1, 0.6, 1.1, 1.6] {
+        let i0 = (start * rate as f64) as usize;
+        for k in 0..12_000 {
+            let decay = (-(k as f32) / 2_000.0).exp();
+            x[i0 + k] = 0.8 * decay * (k as f32 * 0.3).sin();
+        }
+    }
+    write_wav(&wav, &[&x], rate as u32, WavFormat::FLOAT32).unwrap();
+    let mut s = session();
+    let l0 = lane(&s, 0);
+    s.add_audio_clip(l0, Time::beats(2), &wav).unwrap();
+    let a = match first_clip(&s).content {
+        ClipContent::Audio { asset, .. } => asset,
+        _ => unreachable!(),
+    };
+    wait(&mut s, "decode", |s| s.sample(a).is_some());
+    assert_eq!(s.slice_at_transients(a, None), Ok(4));
+    assert_eq!(s.doc.undo_label(), Some("Slice at transients"));
+    let m = s.project().asset(a).unwrap().markers.clone();
+    let starts: Vec<f64> = m.iter().map(|m| m.start).collect();
+    for (got, want) in starts.iter().zip([0.1, 0.6, 1.1, 1.6]) {
+        assert!((got - want).abs() < 0.006, "{starts:?}");
+    }
+    assert_eq!(m[3].end, Some(2.0), "the last runs to the end");
+    assert_eq!(m[0].end, Some(m[1].start), "each runs to the next");
+    assert_eq!(m[0].name, "Slice 1");
+    // Within a selection: only the hits inside it.
+    s.doc.undo();
+    assert_eq!(s.slice_at_transients(a, Some((0.5, 1.5))), Ok(2));
+    // A selection starting on a hit counts its start.
+    s.doc.undo();
+    assert_eq!(s.slice_at_transients(a, Some((0.1, 1.5))), Ok(3));
+    let first = s.project().asset(a).unwrap().markers[0].start;
+    assert!((first - 0.1).abs() < 1e-6, "{first}");
+}

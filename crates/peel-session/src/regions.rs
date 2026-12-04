@@ -114,6 +114,80 @@ impl Session {
         self.start_region_job(asset, dir, RegionTarget::Samplers)
     }
 
+    /// Adds a region from each detected hit to the next, within `range`
+    /// (file seconds) or the whole file, named "Slice 1", "Slice 2" and so
+    /// on, as one undo step. Returns how many were added.
+    pub fn slice_at_transients(
+        &mut self,
+        asset: Id,
+        range: Option<(f64, f64)>,
+    ) -> Result<usize, String> {
+        let buf = self
+            .samples
+            .cached(asset)
+            .ok_or("The audio is still loading")?;
+        let rate = f64::from(buf.sample_rate);
+        let frames = buf.channels.first().map_or(0, Vec::len);
+        let at = |s: f64| ((s.max(0.0) * rate).round() as usize).min(frames);
+        let (a, b) = range.map_or((0, frames), |(x, y)| (at(x.min(y)), at(x.max(y))));
+        if b <= a {
+            return Err("Select the audio to slice first".into());
+        }
+        let part: Vec<Vec<f32>> = buf.channels.iter().map(|c| c[a..b].to_vec()).collect();
+        let mut hits = peel_dsp::stretch::onsets(&part, b - a, buf.sample_rate);
+        // A loop that starts on a hit has nothing before it to jump from:
+        // sound in the first few milliseconds counts as a hit at the start.
+        let head = ((rate * 0.004) as usize).max(16).min(b - a);
+        let floor = 10f32.powf(crate::SILENCE_DBFS / 20.0);
+        let min_gap = (rate * 0.06) as usize;
+        if part
+            .iter()
+            .any(|c| c[..head].iter().any(|v| v.abs() > floor))
+            && hits.first().is_none_or(|&h| h >= min_gap)
+        {
+            hits.insert(0, 0);
+        }
+        if hits.is_empty() {
+            return Err("No hits found to slice at".into());
+        }
+        let secs = |f: usize| (a + f) as f64 / rate;
+        let mut bounds: Vec<f64> = hits.iter().map(|&h| secs(h)).collect();
+        bounds.push(secs(b - a));
+        let existing: Vec<String> = self
+            .project()
+            .asset(asset)
+            .ok_or("That audio is missing")?
+            .markers
+            .iter()
+            .map(|m| m.name.clone())
+            .collect();
+        let mut n = 0;
+        let mut slices = Vec::new();
+        for w in bounds.windows(2) {
+            if w[1] - w[0] < 1e-3 {
+                continue;
+            }
+            n += 1;
+            while existing.iter().any(|e| *e == format!("Slice {n}")) {
+                n += 1;
+            }
+            slices.push(peel_document::AudioMarker {
+                id: Id::new(),
+                name: format!("Slice {n}"),
+                start: w[0],
+                end: Some(w[1]),
+            });
+        }
+        let count = slices.len();
+        self.doc.edit("Slice at transients", |p| {
+            if let Some(a) = p.assets.iter_mut().find(|x| x.id == asset) {
+                a.markers.extend(slices);
+                a.markers.sort_by(|x, y| x.start.total_cmp(&y.start));
+            }
+        });
+        Ok(count)
+    }
+
     /// True while regions are being written.
     pub fn region_job_busy(&self) -> bool {
         self.region_job.is_some()

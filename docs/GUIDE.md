@@ -171,7 +171,10 @@ after it with room; no new file is written.
 Markers and regions belong to the file. **M** (or Add marker in More)
 drops a marker at the cursor, or makes a region of the selection. They
 show in the lane under the ruler: click one to go to it (a region
-selects itself), right-click to rename or remove it. **Regions to
+selects itself), right-click to rename or remove it. **Slice at
+transients** finds the hits in the selection (or the whole file) and adds
+a region from each to the next, so a drum loop can become a Sampler
+channel per hit, or a clip per hit, in two steps. **Regions to
 clips** makes a clip of each region along the lane, **Regions to
 samplers** adds a Sampler channel playing each one, and **Export
 regions…** writes each as a WAV file (at the file's own rate, 32-bit
