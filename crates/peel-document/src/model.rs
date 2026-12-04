@@ -475,7 +475,7 @@ impl Arrangement {
 
     /// Splits every clip of take group `group` that spans `at`. The right
     /// pieces form a new group (returned), and both sides of the cut get a
-    /// short crossfade so the join does not click.
+    /// short fade so a join between different takes does not click.
     fn split_take_group(&mut self, group: Id, at: Time) -> Option<Id> {
         let in_group = |c: &Clip| c.content.take().is_some_and(|t| t.group == group);
         if !self
@@ -498,11 +498,22 @@ impl Arrangement {
             r.offset = c.offset + cut;
             r.length = c.length - cut;
             c.length = cut;
-            if let ClipContent::Audio { fade_out, .. } = &mut c.content {
+            if let ClipContent::Audio {
+                fade_in, fade_out, ..
+            } = &mut c.content
+            {
+                *fade_in = (*fade_in).min(cut);
                 *fade_out = COMP_FADE.min(cut);
             }
-            if let ClipContent::Audio { fade_in, take, .. } = &mut r.content {
+            if let ClipContent::Audio {
+                fade_in,
+                fade_out,
+                take,
+                ..
+            } = &mut r.content
+            {
                 *fade_in = COMP_FADE.min(r.length);
+                *fade_out = (*fade_out).min(r.length);
                 if let Some(t) = take {
                     t.group = new_group;
                 }
@@ -560,7 +571,71 @@ impl Arrangement {
         for (_, c) in inside {
             self.select_take(c, number);
         }
+        self.merge_comp_joins(clip);
         self.clips != before
+    }
+
+    /// Joins neighbouring segments of `clip`'s recording where the same
+    /// take plays on both sides, so continuous audio has no fades at a cut
+    /// that no longer chooses anything.
+    fn merge_comp_joins(&mut self, clip: Id) {
+        let family = self.comp_family(clip);
+        let playing = |a: &Self, g: Id| {
+            let hidden = a.hidden_takes();
+            a.clips
+                .iter()
+                .find(|c| c.content.take().is_some_and(|t| t.group == g) && !hidden.contains(&c.id))
+                .and_then(|c| c.content.take().map(|t| t.number))
+        };
+        let mut left = match family.first() {
+            Some(g) => *g,
+            None => return,
+        };
+        for &right in &family[1..] {
+            if playing(self, left).is_none() || playing(self, left) != playing(self, right) {
+                left = right;
+                continue;
+            }
+            // Pair every take of the right group with its left partner.
+            let pairs: Option<Vec<(Id, Id)>> = self
+                .clips
+                .iter()
+                .filter(|c| c.content.take().is_some_and(|t| t.group == right))
+                .map(|r| {
+                    let n = r.content.take()?.number;
+                    self.clips
+                        .iter()
+                        .find(|l| {
+                            l.content
+                                .take()
+                                .is_some_and(|t| t.group == left && t.number == n)
+                                && l.start + l.length == r.start
+                                && l.offset + l.length == r.offset
+                        })
+                        .map(|l| (l.id, r.id))
+                })
+                .collect();
+            let Some(pairs) = pairs else {
+                left = right;
+                continue;
+            };
+            for (l, r) in pairs {
+                let Some(rc) = self.clips.iter().find(|c| c.id == r).cloned() else {
+                    continue;
+                };
+                if let Some(lc) = self.clips.iter_mut().find(|c| c.id == l) {
+                    lc.length += rc.length;
+                    if let (
+                        ClipContent::Audio { fade_out, .. },
+                        ClipContent::Audio { fade_out: rf, .. },
+                    ) = (&mut lc.content, &rc.content)
+                    {
+                        *fade_out = *rf;
+                    }
+                }
+                self.clips.retain(|c| c.id != r);
+            }
+        }
     }
 
     /// End of the last clip, or zero.
@@ -782,7 +857,7 @@ pub struct PitchEdit {
     pub centre: f32,
 }
 
-/// Crossfade on each side of a comp join, in quarter notes.
+/// Fade on each side of a join between two takes, in quarter notes.
 pub const COMP_FADE: Time = Time::new_const(1, 64);
 
 /// A pass of a loop recording. The passes of one recording on one lane share

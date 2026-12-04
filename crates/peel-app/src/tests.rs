@@ -5036,6 +5036,15 @@ fn the_comp_editor_swipes_a_take_into_a_range() {
         .collect();
     playing.sort_by(|a, b| a.0.total_cmp(&b.0));
     assert_eq!(playing, vec![(40.0, 3), (41.0, 1), (43.0, 3)]);
+    // Clicking a segment that already plays changes nothing and adds no
+    // undo step.
+    let rev = h.session().doc.revision();
+    h.click_at(vec2(x(41.5), row.center().y));
+    assert_eq!(h.session().doc.revision(), rev);
+    // Space plays from inside the sheet.
+    named_key(&mut h, peel_ui::NamedKey::Space, peel_ui::KeyCode::Space);
+    assert!(h.session().is_playing());
+    named_key(&mut h, peel_ui::NamedKey::Space, peel_ui::KeyCode::Space);
     named_key(&mut h, peel_ui::NamedKey::Escape, peel_ui::KeyCode::Escape);
     assert!(!h.studio.ws.comp.is_open());
 }

@@ -15,8 +15,9 @@ pub struct Telemetry {
     pub playing: AtomicBool,
     /// Beats of count-in still to click, 0 when not counting in.
     pub count_in: AtomicU32,
-    /// Seek commands applied so far, so the control side knows when the
-    /// reported position reflects its last seek.
+    /// Seek and Stop commands applied so far (both move the playhead), so
+    /// the control side knows when the reported position reflects its last
+    /// move.
     pub seeks: AtomicU64,
     /// Latency of the compensated master path, in samples.
     pub compensation_latency: AtomicU32,

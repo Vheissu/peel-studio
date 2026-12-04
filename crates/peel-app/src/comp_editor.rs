@@ -123,7 +123,13 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
             return;
         }
         ui.text(row.cut_left(52.0), "Comp", t.heading, t.text, Align::Start);
-        ui.text(row, &lane_name, t.label, t.text_dim, Align::Start);
+        ui.text(
+            row,
+            &format!("{lane_name} · {} takes", numbers.len()),
+            t.label,
+            t.text_dim,
+            Align::Start,
+        );
         ui.scene.hline(sheet.x, sheet.right(), body.y, t.line);
 
         let mut body = body.shrink2(14.0, 12.0);
@@ -340,15 +346,35 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
         if ws.comp.drag.is_some() && !ui.input.down[0] {
             ws.comp.drag = None;
         }
+        // The playhead, and a click on the ruler to move it there.
+        let ruler_resp = ui.interact(W::new(("comp-ruler", clip)), Rect {
+            x: plot.x,
+            w: plot.w,
+            ..ruler
+        });
+        if ruler_resp.pressed
+            && let Some(p) = ui.input.pointer
+        {
+            s.seek(b_of(p.x).clamp(b0, b1));
+        }
+        let at = s.position();
+        if (b0..=b1).contains(&at) {
+            let x = x_of(at);
+            ui.scene.vline(x, ruler.y, plot.bottom(), t.text);
+        }
         if let Some((n, from, to)) = apply {
             let (from, to) = (time_of(from), time_of(to));
-            s.doc.edit(format!("Comp take {n}"), |p| {
-                p.arrangement_mut().comp_take(clip, from, to, n);
-            });
+            // Only a comp that changes something becomes an undo step.
+            let mut trial = (**s.project().arrangement()).clone();
+            if trial.comp_take(clip, from, to, n) {
+                s.doc.edit(format!("Comp take {n}"), |p| {
+                    p.arrangement_mut().comp_take(clip, from, to, n);
+                });
+            }
         }
         ui.text(
             foot,
-            "Swipe across a take to play it there. Click a segment to switch it. Hold Alt to swipe off the grid.",
+            "Swipe across a take to play it there. Click a segment to switch it. Hold Alt to swipe off the grid. Click the ruler to move the playhead; Space plays.",
             t.caption,
             t.text_faint,
             Align::Start,

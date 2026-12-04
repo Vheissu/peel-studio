@@ -129,6 +129,9 @@ pub struct Session {
     play_start: f64,
     /// Seeks sent to the engine, to tell when its position has caught up.
     seeks_sent: u64,
+    /// Where the last seek or stop sent the playhead, reported until the
+    /// engine applies it.
+    seek_target: f64,
     metronome: bool,
     /// Bars clicked before Play starts the transport (0 is off).
     count_in: u32,
@@ -233,6 +236,7 @@ impl Session {
             engine_started: false,
             play_start: 0.0,
             seeks_sent: 0,
+            seek_target: 0.0,
             metronome: false,
             count_in: 0,
             looping: true,
@@ -831,7 +835,13 @@ impl Session {
         // `stop_recording`.
         self.finish_recording(true);
         let back = if self.playing { self.play_start } else { 0.0 };
-        let _ = self.engine.send(EngineCommand::Stop { return_to: back });
+        if self
+            .engine
+            .send(EngineCommand::Stop { return_to: back })
+            .is_ok()
+        {
+            self.moved_to(back);
+        }
         self.playing = false;
     }
 
@@ -855,12 +865,18 @@ impl Session {
             })
             .is_ok()
         {
-            self.seeks_sent = self
-                .seeks_sent
-                .max(self.engine.telemetry().seeks.load(Ordering::Relaxed))
-                + 1;
+            self.moved_to(beat.max(0.0));
         }
         self.play_start = beat.max(0.0);
+    }
+
+    /// Notes a playhead move sent to the engine, for [`position`](Self::position).
+    fn moved_to(&mut self, beat: f64) {
+        self.seeks_sent = self
+            .seeks_sent
+            .max(self.engine.telemetry().seeks.load(Ordering::Relaxed))
+            + 1;
+        self.seek_target = beat;
     }
 
     pub fn panic(&mut self) {
@@ -885,7 +901,7 @@ impl Session {
     pub fn position(&self) -> f64 {
         let tele = self.engine.telemetry();
         if tele.seeks.load(Ordering::Relaxed) < self.seeks_sent {
-            self.play_start
+            self.seek_target
         } else {
             tele.beat()
         }
@@ -2054,5 +2070,22 @@ mod seek_race_tests {
         s.play();
         assert_eq!(s.start_position(), 8.0);
         s.stop();
+    }
+
+    #[test]
+    fn a_nudge_while_playing_reports_its_target_and_keeps_the_start() {
+        let mut s = Session::new_silent(crate::template::beat_and_melody());
+        s.set_mode(PlayMode::Song);
+        s.seek(8.0);
+        s.play();
+        s.nudge(4.0);
+        assert_eq!(s.position(), 12.0);
+        assert_eq!(s.start_position(), 8.0);
+        s.nudge(4.0);
+        assert_eq!(s.position(), 16.0);
+        s.stop();
+        assert_eq!(s.position(), 8.0);
+        s.play();
+        assert_eq!(s.start_position(), 8.0);
     }
 }

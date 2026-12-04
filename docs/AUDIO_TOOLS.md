@@ -398,10 +398,12 @@ takes priority: with both on, the range is used as punch points.
 parts of each pass. Every take gets a row with its waveform, and the
 parts that play are lit. Swipe across a take to play it over that range
 (snapped to sixteenths; hold Alt for free edges), or click a lit or dim
-segment to switch the whole segment. The recording splits at each edge
-with a short crossfade, and every take stays whole underneath, so a
-later swipe can widen, narrow or undo any choice. After comping, each
-segment is its own stack in the playlist.
+segment to switch the whole segment. Click the ruler to move the
+playhead and press Space to listen. The recording splits where the take
+changes, with a short fade on each side of the join; where the same take
+plays on both sides of an old cut, the pieces join up again. Every take
+stays whole underneath, so a later swipe can widen, narrow or undo any
+choice. After comping, each segment is its own stack in the playlist.
 In Pattern mode, Record captures accepted hardware, computer-keyboard,
 mouse-piano and scripted notes through the same performance feed. Pitch
 bend, channel/polyphonic aftertouch and MPE slide are saved with each note,

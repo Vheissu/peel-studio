@@ -488,13 +488,30 @@ mod comp_tests {
         // Three segments of three takes, each its own group.
         assert_eq!(a.clips.len(), 9);
         assert_eq!(a.comp_family(ids[0]).len(), 3);
-        // Joins crossfade; the outer ends do not.
+        // Joins between takes fade; the outer ends do not.
         let first = a.clips.iter().find(|c| c.id == ids[2]).unwrap();
         if let ClipContent::Audio {
             fade_in, fade_out, ..
         } = first.content
         {
             assert_eq!((fade_in, fade_out), (Time::ZERO, COMP_FADE));
+        }
+    }
+
+    #[test]
+    fn switching_a_segment_back_merges_the_recording_whole_again() {
+        let (mut a, ids) = recording();
+        a.comp_take(ids[0], Time::beats(6), Time::beats(8), 1);
+        assert!(a.comp_take(ids[0], Time::beats(6), Time::beats(8), 3));
+        assert_eq!(a.clips.len(), 3);
+        for c in &a.clips {
+            assert_eq!((c.start, c.length), (Time::beats(4), Time::beats(8)));
+            if let ClipContent::Audio {
+                fade_in, fade_out, ..
+            } = c.content
+            {
+                assert_eq!((fade_in, fade_out), (Time::ZERO, Time::ZERO));
+            }
         }
     }
 
@@ -510,11 +527,25 @@ mod comp_tests {
             vec![
                 (Time::beats(4), 3),
                 (Time::beats(5), 2),
-                (Time::beats(6), 2),
-                (Time::beats(8), 2),
                 (Time::beats(10), 3),
             ]
         );
+        // Take 2 now runs unbroken from 5 to 10: the joins at 6 and 8 that
+        // chose nothing are merged away, fades and all.
+        let hidden = a.hidden_takes();
+        let mid = a
+            .clips
+            .iter()
+            .find(|c| !hidden.contains(&c.id) && c.start == Time::beats(5))
+            .unwrap();
+        assert_eq!((mid.length, mid.offset), (Time::beats(5), Time::beats(9)));
+        if let ClipContent::Audio {
+            fade_in, fade_out, ..
+        } = mid.content
+        {
+            assert_eq!((fade_in, fade_out), (COMP_FADE, COMP_FADE));
+        }
+        assert_eq!(a.comp_family(ids[0]).len(), 3);
         // Comping the same again changes nothing.
         assert!(!a.comp_take(ids[1], Time::beats(5), Time::beats(10), 2));
         assert!(!a.comp_take(ids[1], Time::beats(5), Time::beats(5), 1));

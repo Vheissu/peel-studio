@@ -690,6 +690,7 @@ impl Engine {
                 self.transport.playing = false;
             }
             EngineCommand::Stop { return_to } => {
+                self.telemetry.seeks.fetch_add(1, Ordering::Relaxed);
                 self.transport.count_in = None;
                 self.compensation.reset();
                 self.telemetry.analysis.invalidate();
