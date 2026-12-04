@@ -247,7 +247,7 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
             let b = b.clamp(b0, b1);
             if alt { b } else { (b / GRID).round() * GRID }
         };
-        let mut apply: Option<(u32, f64, f64)> = None;
+        let mut apply: Option<(u32, Time, Time)> = None;
         for (k, &n) in numbers.iter().enumerate() {
             let rr = Rect {
                 y: plot.y + k as f32 * row_h,
@@ -363,13 +363,14 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
             {
                 let (lo, hi) = (from.min(to), from.max(to));
                 if hi - lo >= GRID * 0.5 || alt && hi - lo > 1e-3 {
-                    apply = Some((n, lo, hi));
+                    apply = Some((n, time_of(lo), time_of(hi)));
                 } else if let Some(p) = pieces
                     .iter()
                     .find(|p| p.number == n && p.start <= from && from < p.end)
                 {
-                    // A click picks the whole segment under it.
-                    apply = Some((n, p.start, p.end));
+                    // A click picks the whole segment under it, at its exact
+                    // edges.
+                    apply = Some((n, p.clip.start, p.clip.end()));
                 }
             }
         }
@@ -405,7 +406,6 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
             ui.scene.vline(x, ruler.y, plot.bottom(), t.text);
         }
         if let Some((n, from, to)) = apply {
-            let (from, to) = (time_of(from), time_of(to));
             // Only a comp that changes something becomes an undo step.
             let mut trial = (**s.project().arrangement()).clone();
             if trial.comp_take(clip, from, to, n) {

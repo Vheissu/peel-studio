@@ -295,6 +295,8 @@ impl Session {
         };
         self.begin_performance();
         let perf = self.perform.as_mut().expect("performing");
+        // Queued launches that never get to play are not part of a capture.
+        perf.log.retain(|(k, l)| !(*k == lane && l.start >= at));
         let list = perf.lanes.entry(lane).or_default();
         // Anything still queued for this lane is replaced; what plays stops
         // where the new clip starts.
@@ -345,7 +347,7 @@ impl Session {
     /// Waits for the next controller note and maps it to `target`. The
     /// note does not play while learning.
     pub fn learn_pad(&mut self, target: PadTarget) {
-        self.pad_learn = Some(target);
+        self.pad_learn = Some((target, self.project().active_arrangement));
         self.io.bridge.pads.set_learning(true);
     }
 
@@ -356,7 +358,7 @@ impl Session {
 
     /// The target waiting for a note, while learning.
     pub fn pad_learning(&self) -> Option<PadTarget> {
-        self.pad_learn
+        self.pad_learn.map(|(t, _)| t)
     }
 
     /// The pad target of a slot, for [`learn_pad`](Self::learn_pad).
@@ -384,8 +386,15 @@ impl Session {
     /// Learns notes, keeps the MIDI thread's pad notes current and plays
     /// what pads were pressed. Called every frame.
     pub(crate) fn poll_pads(&mut self) {
+        // Learning belongs to the arrangement it started in.
+        if self
+            .pad_learn
+            .is_some_and(|(_, a)| a != self.project().active_arrangement)
+        {
+            self.cancel_pad_learn();
+        }
         if let Some((channel, key)) = self.io.bridge.pads.take_learned()
-            && let Some(target) = self.pad_learn.take()
+            && let Some((target, _)) = self.pad_learn.take()
         {
             let note = PadNote { channel, key };
             self.doc.edit("Learn pad", |p| {
@@ -567,6 +576,7 @@ impl Session {
         let Some(perf) = self.perform.as_mut() else {
             return;
         };
+        perf.log.retain(|(k, l)| !(*k == lane && l.start >= at));
         if let Some(list) = perf.lanes.get_mut(&lane) {
             list.retain(|l| l.start < at);
             for l in list.iter_mut() {
@@ -1034,6 +1044,87 @@ mod tests {
             !s.io.bridge.pads.take(9, 36, true),
             "a cleared pad plays again"
         );
+    }
+
+    #[test]
+    fn a_capture_leaves_out_follow_launches_that_were_replaced() {
+        let (mut s, lane, a, b) = two_slots();
+        let next = Some(Follow {
+            after_bars: 1,
+            action: FollowAction::Next,
+        });
+        s.set_slot_launch(lane, a, LaunchMode::Trigger, next);
+        s.set_slot_launch(lane, b, LaunchMode::Trigger, next);
+        s.set_performance_capture(true);
+        s.launch(lane, a);
+        // A then B are queued bar after bar; stopping the lane at bar 2
+        // drops the rest of the chain.
+        let logged = |s: &Session| -> Vec<Time> {
+            s.perform
+                .as_ref()
+                .unwrap()
+                .log
+                .iter()
+                .map(|(_, l)| l.start)
+                .collect()
+        };
+        assert!(
+            logged(&s).iter().any(|t| *t > Time::beats(8)),
+            "the chain was logged"
+        );
+        s.stop_lane_at(lane, Time::beats(8));
+        let starts = logged(&s);
+        assert!(!starts.is_empty());
+        assert!(
+            starts.iter().all(|t| *t < Time::beats(8)),
+            "the dropped chain is out of the capture: {starts:?}"
+        );
+        // Replacing by hand drops the queued chain from the log too.
+        s.launch(lane, a);
+        s.launch_at(lane, b, Time::beats(12));
+        assert!(logged(&s).iter().filter(|t| **t > Time::beats(12)).count() > 0);
+        s.launch_at(lane, a, Time::beats(16));
+        let after: Vec<(Id, Time)> = s
+            .perform
+            .as_ref()
+            .unwrap()
+            .log
+            .iter()
+            .filter(|(_, l)| l.start >= Time::beats(16))
+            .map(|(_, l)| (l.template.id, l.start))
+            .collect();
+        assert_eq!(after.first(), Some(&(a, Time::beats(16))), "{after:?}");
+        s.set_performance_capture(false);
+    }
+
+    #[test]
+    fn learning_passes_note_offs_and_ends_with_the_arrangement() {
+        let (mut s, lane, _, b) = two_slots();
+        let target = s.slot_pad_target(lane, b).unwrap();
+        s.learn_pad(target);
+        assert!(
+            !s.io.bridge.pads.take(0, 60, false),
+            "a note-off still plays"
+        );
+        // Switching arrangements abandons the learn.
+        let other = Arc::new(Arrangement {
+            id: Id::new(),
+            name: "Other".into(),
+            tracks: Vec::new(),
+            clips: Vec::new(),
+            markers: Vec::new(),
+            loop_range: None,
+            launch: Vec::new(),
+            pads: Vec::new(),
+        });
+        let oid = other.id;
+        s.doc.edit("Add", |p| {
+            p.arrangements.push(other);
+            p.active_arrangement = oid;
+        });
+        s.poll_midi();
+        assert_eq!(s.pad_learning(), None);
+        assert!(!s.io.bridge.pads.take(0, 61, true), "no longer learning");
     }
 
     #[test]

@@ -133,7 +133,7 @@ pub struct Session {
     /// a clip of the comp and the take number.
     audition: Option<(Id, u32)>,
     /// What the next controller note will be learned to.
-    pad_learn: Option<peel_document::PadTarget>,
+    pad_learn: Option<(peel_document::PadTarget, Id)>,
     /// The revision and arrangement the MIDI thread's pad notes match.
     pads_synced: Option<(u64, Id)>,
     /// Where the last seek or stop sent the playhead, reported until the
@@ -940,12 +940,22 @@ impl Session {
         if family.is_empty() {
             return None;
         }
+        // A comp the user muted stays muted while soloing.
+        let hidden = arr.hidden_takes();
+        let comp_muted = arr
+            .clips
+            .iter()
+            .filter(|c| {
+                !hidden.contains(&c.id)
+                    && c.content.take().is_some_and(|t| family.contains(&t.group))
+            })
+            .all(|c| c.muted);
         let mut p = self.doc.project().clone();
         for c in &mut p.arrangement_mut().clips {
             if let Some(t) = c.content.take()
                 && family.contains(&t.group)
             {
-                c.muted = t.number != number;
+                c.muted = comp_muted || t.number != number;
             }
         }
         Some(p)

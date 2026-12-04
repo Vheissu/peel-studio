@@ -32,12 +32,12 @@ impl PadMailbox {
         let Some((w, b)) = bit(channel, key) else {
             return false;
         };
-        if self.learning.load(Ordering::Acquire) {
-            if on {
-                let packed = (u32::from(channel) << 8 | u32::from(key)) + 1;
-                self.learned.store(packed, Ordering::Release);
-                self.learning.store(false, Ordering::Release);
-            }
+        // While learning, the next note-on is the answer. Note-offs pass,
+        // so keys already sounding when learning began still end.
+        if on && self.learning.load(Ordering::Acquire) {
+            let packed = (u32::from(channel) << 8 | u32::from(key)) + 1;
+            self.learned.store(packed, Ordering::Release);
+            self.learning.store(false, Ordering::Release);
             return true;
         }
         if self.mapped[w].load(Ordering::Acquire) & b == 0 {

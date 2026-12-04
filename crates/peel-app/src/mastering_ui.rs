@@ -95,10 +95,8 @@ pub fn draw(
     ui.scene.hline(c.x, c.right(), c.y - 7.0, t.line);
 
     if !advanced {
-        let c = Rect {
-            h: c.h.min(190.0),
-            ..c
-        };
+        // The history takes the rest of the sheet instead of leaving it
+        // empty; its scale follows the height.
         gr_history(ui, c, &ws.fx.mastering.gr_history, gr);
         return;
     }
@@ -853,11 +851,14 @@ fn gr_history(ui: &mut Ui, r: Rect, history: &[f32], now: f32) {
             continue;
         }
         let h = (v / GR_SCALE).clamp(0.0, 1.0) * plot.h;
+        // Whole pixels, each bar meeting the next, so no seams show.
+        let x0 = (start + i as f32 * w).floor();
+        let x1 = (start + (i + 1) as f32 * w).floor().max(x0 + 1.0);
         ui.scene.rect(
             Rect {
-                x: start + i as f32 * w,
+                x: x0,
                 y: plot.y,
-                w: w + 0.75,
+                w: x1 - x0,
                 h,
             },
             0.0,
