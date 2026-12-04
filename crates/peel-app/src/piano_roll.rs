@@ -951,7 +951,7 @@ fn keyboard(ui: &mut Ui, r: Rect, v: &View, ch: &Channel, s: &mut Session, memo_
                 },
                 &note_name(k as u8),
                 t.caption.size(10.5),
-                Color::hex(0x514B42),
+                Color::hex(0x4A4A4A),
                 Align::End,
             );
         }

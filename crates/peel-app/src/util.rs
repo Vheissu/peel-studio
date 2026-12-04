@@ -20,9 +20,9 @@ pub fn col(c: DocColor) -> Color {
 /// Text color that reads on top of a fill.
 pub fn ink_on(fill: Color) -> Color {
     if fill.luminance() > 0.38 {
-        Color::hex(0x1A1410)
+        Color::hex(0x141414)
     } else {
-        Color::hex(0xFBF7EF)
+        Color::hex(0xF4F4F4)
     }
 }
 

@@ -1,10 +1,10 @@
 //! Design tokens.
 //!
-//! Reference: the front panel of a Roland TR-808 and the drum machines
-//! that followed it. A warm black panel, cream legends, one orange stripe,
-//! and step keys in red, orange, yellow and cream, four to a beat. Peel
-//! Studio borrows that palette and its sense of hardware (controls with
-//! weight, displays that sit in the panel), not its artwork.
+//! Reference: the dark theme of a modern production DAW in the Ableton
+//! Live mould. Neutral charcoal panes a small step apart, small type,
+//! flat square controls whose on state is a solid fill, and nothing lit,
+//! bevelled or shadowed. Peel keeps its own orange for the on state and
+//! the playhead, and its step keys colored by beat of the bar.
 //!
 //! Panes meet at thin dark seams instead of floating as cards; hierarchy
 //! comes from value steps and 1 px separators. Channel colors appear only
@@ -78,45 +78,45 @@ pub struct Theme {
 impl Theme {
     pub fn dark() -> Theme {
         Theme {
-            bg: Color::hex(0x0C0B0A),
-            panel: Color::hex(0x1A1917),
-            panel_alt: Color::hex(0x211F1D),
-            raised: Color::hex(0x2B2926),
-            control: Color::hex(0x35322E),
-            control_hover: Color::hex(0x423E39),
-            control_active: Color::hex(0x504B45),
-            line: Color::hex(0x2D2B28),
-            line_strong: Color::hex(0x403C37),
-            well: Color::hex(0x121110),
+            bg: Color::hex(0x111111),
+            panel: Color::hex(0x1D1D1D),
+            panel_alt: Color::hex(0x232323),
+            raised: Color::hex(0x2D2D2D),
+            control: Color::hex(0x333333),
+            control_hover: Color::hex(0x3D3D3D),
+            control_active: Color::hex(0x484848),
+            line: Color::hex(0x2A2A2A),
+            line_strong: Color::hex(0x3A3A3A),
+            well: Color::hex(0x161616),
 
-            text: Color::hex(0xF3EEE4),
-            text_dim: Color::hex(0xB9B2A6),
-            text_faint: Color::hex(0x999286),
-            text_on_accent: Color::hex(0x1F1305),
+            text: Color::hex(0xE4E4E4),
+            text_dim: Color::hex(0xABABAB),
+            text_faint: Color::hex(0x8C8C8C),
+            text_on_accent: Color::hex(0x141414),
 
             accent: Color::hex(0xF7992B),
-            focus: Color::hex(0x7FC8EA),
-            record: Color::hex(0xF2553F),
-            play: Color::hex(0x9FD65B),
-            warn: Color::hex(0xEFC53F),
-            shadow: Color::rgba(0.0, 0.0, 0.0, 0.55),
+            focus: Color::hex(0x6CC4EB),
+            record: Color::hex(0xF0564A),
+            play: Color::hex(0x8ACF5A),
+            warn: Color::hex(0xE9C143),
+            shadow: Color::rgba(0.0, 0.0, 0.0, 0.5),
 
-            grid_bar: Color::rgba(1.0, 0.96, 0.9, 0.13),
-            grid_beat: Color::rgba(1.0, 0.96, 0.9, 0.065),
-            grid_step: Color::rgba(1.0, 0.96, 0.9, 0.03),
-            key_white: Color::hex(0xE6DFD0),
-            key_black: Color::hex(0x252320),
+            grid_bar: Color::rgba(1.0, 1.0, 1.0, 0.12),
+            grid_beat: Color::rgba(1.0, 1.0, 1.0, 0.06),
+            grid_step: Color::rgba(1.0, 1.0, 1.0, 0.028),
+            key_white: Color::hex(0xD6D6D6),
+            key_black: Color::hex(0x262626),
             step_keys: [
-                Color::hex(0xE8503C),
-                Color::hex(0xF28A2E),
-                Color::hex(0xF0C63E),
-                Color::hex(0xEFE7D6),
+                Color::hex(0xDE5A47),
+                Color::hex(0xE88B38),
+                Color::hex(0xE2BE47),
+                Color::hex(0xD8D6D0),
             ],
-            display: Color::hex(0xFFB454),
+            display: Color::hex(0xE4E4E4),
 
-            radius_s: 2.0,
-            radius_m: 4.0,
-            radius_l: 6.0,
+            radius_s: 1.0,
+            radius_m: 2.0,
+            radius_l: 4.0,
             control_h: 24.0,
             control_h_compact: 20.0,
             rail_w: 36.0,
@@ -124,9 +124,9 @@ impl Theme {
 
             caption: TextStyle::ui(11.5),
             body: TextStyle::ui(13.0),
-            label: TextStyle::ui(13.0).weight(FontWeight::SemiBold),
+            label: TextStyle::ui(13.0),
             heading: TextStyle::ui(14.0).weight(FontWeight::SemiBold),
-            readout: TextStyle::ui(19.0).weight(FontWeight::SemiBold).tabular(),
+            readout: TextStyle::ui(19.0).tabular(),
             readout_small: TextStyle::ui(12.0).weight(FontWeight::Medium).tabular(),
         }
     }

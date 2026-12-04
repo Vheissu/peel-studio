@@ -517,7 +517,7 @@ fn piano(ui: &mut Ui, r: Rect, ch: &peel_document::Channel, s: &mut Session, ws:
                 if on {
                     crate::util::ink_on(accent)
                 } else {
-                    Color::hex(0x7A7264)
+                    Color::hex(0x6E6E6E)
                 },
                 Align::Center,
             );
@@ -534,7 +534,7 @@ fn piano(ui: &mut Ui, r: Rect, ch: &peel_document::Channel, s: &mut Session, ws:
                 if on {
                     crate::util::ink_on(accent)
                 } else {
-                    Color::hex(0x524B40)
+                    Color::hex(0x4A4A4A)
                 },
                 Align::Center,
             );
@@ -568,7 +568,7 @@ fn piano(ui: &mut Ui, r: Rect, ch: &peel_document::Channel, s: &mut Session, ws:
                 if on {
                     crate::util::ink_on(accent)
                 } else {
-                    Color::hex(0x9A9284)
+                    Color::hex(0x8E8E8E)
                 },
                 Align::Center,
             );
