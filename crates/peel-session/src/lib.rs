@@ -1253,8 +1253,9 @@ impl Session {
         for w in &loaded.warnings {
             log::warn!("{w}");
         }
-        self.replace_project(loaded.project);
-        self.path = Some(path.to_path_buf());
+        // The path is set before devices load their samples, so managed
+        // ones resolve inside the project.
+        self.replace_project_at(loaded.project, Some(path.to_path_buf()), None);
         Ok(())
     }
 
@@ -1277,11 +1278,22 @@ impl Session {
     /// Replaces the document with a project that has no file yet but whose
     /// managed media lives with `media_base` (a saved template's root).
     pub fn replace_project_with_media(&mut self, project: Project, media_base: Option<PathBuf>) {
+        self.replace_project_at(project, None, media_base);
+    }
+
+    fn replace_project_at(
+        &mut self,
+        project: Project,
+        path: Option<PathBuf>,
+        media_base: Option<PathBuf>,
+    ) {
         self.pattern_recording_active = false;
         self.stop();
         self.forget_lanes();
         self.doc.replace(project);
-        self.path = None;
+        // Regions still being written belong to the old project.
+        self.region_job = None;
+        self.path = path;
         self.media_base = media_base;
         self.mode = PlayMode::Pattern(
             self.doc

@@ -32,6 +32,8 @@ struct Written {
 pub(crate) struct RegionJob {
     rx: Receiver<Result<Vec<Written>, String>>,
     target: RegionTarget,
+    /// The file the regions come from.
+    source: Id,
 }
 
 /// A file name safe on every system: no separators or reserved
@@ -238,7 +240,11 @@ impl Session {
                 let _ = tx.send(write_regions(&source, &regions, &dir, &stem));
             })
             .map_err(|e| e.to_string())?;
-        self.region_job = Some(RegionJob { rx, target });
+        self.region_job = Some(RegionJob {
+            rx,
+            target,
+            source: asset,
+        });
         Ok(())
     }
 
@@ -270,13 +276,30 @@ impl Session {
                 );
             }
             RegionTarget::Samplers => {
+                // The file must still be in the project (the project may
+                // have changed meanwhile); otherwise nothing lands.
+                let Some(source_hash) = self.project().asset(job.source).map(|a| a.hash.clone())
+                else {
+                    for w in &written {
+                        let _ = std::fs::remove_file(&w.path);
+                    }
+                    return;
+                };
                 let assets: Vec<(String, AudioAsset)> = written
                     .into_iter()
-                    .filter_map(|w| Some((w.name.clone(), self.region_asset(w)?)))
+                    .filter_map(|w| {
+                        let (name, path) = (w.name.clone(), w.path.clone());
+                        let made = self.region_asset(w);
+                        if made.is_none() {
+                            let _ = std::fs::remove_file(&path);
+                        }
+                        Some((name, made?))
+                    })
                     .collect();
                 let added = assets.len();
                 self.doc.edit("Regions to samplers", |p| {
                     for (name, asset) in assets {
+                        crate::credits::inherit_credit(p, &source_hash, &asset.hash);
                         let mut dev = crate::template::device("peel.sampler", None);
                         dev.sample = Some(asset.id);
                         p.assets.push(asset);

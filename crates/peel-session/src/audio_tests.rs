@@ -1390,19 +1390,58 @@ fn regions_export_as_files_and_become_samplers() {
     wait(&mut s, "export again", |s| !s.region_job_busy());
     assert!(dir.path("out").join("ramp - Region 1 (2).wav").exists());
 
+    // The source is credited: the region files carry its credit.
+    const CREDITS: &str = "peel.guitar-techs.audio-hashes";
+    let hash = s.project().asset(a).unwrap().hash.clone();
+    s.doc.edit("Credit", |p| {
+        p.extensions
+            .insert(CREDITS.into(), serde_json::json!([hash]));
+    });
+    // Saved, the new files are managed and outlive a reopen.
+    let saved = s.save(Some(dir.path("song.peelproj"))).expect("save");
     let channels = s.project().channels.len();
     s.regions_to_samplers(a).unwrap();
     wait(&mut s, "samplers", |s| !s.region_job_busy());
     assert_eq!(s.doc.undo_label(), Some("Regions to samplers"));
     let p = s.project();
     assert_eq!(p.channels.len(), channels + 2);
-    let last = p.channels.last().unwrap();
+    let last = p.channels.last().unwrap().clone();
     assert_eq!(last.name, "Region 2");
     assert_eq!(last.device.type_id, "peel.sampler");
-    let sample = p.asset(last.device.sample.unwrap()).unwrap();
+    let sample = p.asset(last.device.sample.unwrap()).unwrap().clone();
     assert_eq!(sample.frames, 24_000);
+    assert!(sample.managed, "managed in a saved project");
+    let credited = p.extensions[CREDITS].as_array().unwrap().clone();
+    assert!(
+        credited.iter().any(|h| h.as_str() == Some(&sample.hash)),
+        "credit carried"
+    );
+    assert_eq!(
+        std::fs::read_dir(dir.path("edits")).map_or(0, |d| d.count()),
+        0,
+        "no working files left"
+    );
+    // The Sampler's sample loads.
+    wait(&mut s, "sample loads", |s| s.sample(sample.id).is_some());
+    assert_eq!(s.sample(sample.id).unwrap().frames(), 24_000);
+    let saved = s.save(Some(saved)).expect("save again");
+    let mut t = session();
+    t.open(&saved).expect("reopen");
+    let back = t.project().asset(sample.id).expect("asset reopens").clone();
+    wait(&mut t, "sample reloads", |t| t.sample(back.id).is_some());
     s.doc.undo();
     assert_eq!(s.project().channels.len(), channels);
+
+    // A job still running when the project changes lands nowhere.
+    s.regions_to_samplers(a).unwrap();
+    s.replace_project(Project::empty("other"));
+    assert!(!s.region_job_busy());
+    let before = s.project().channels.len();
+    for _ in 0..50 {
+        s.tick();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert_eq!(s.project().channels.len(), before);
 }
 
 #[test]
