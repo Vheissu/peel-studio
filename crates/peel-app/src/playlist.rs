@@ -828,9 +828,8 @@ fn track_heads(ui: &mut Ui, r: Rect, v: &View, tracks: &[Track], s: &mut Session
         if row.bottom() < r.y || row.y > r.bottom() {
             continue;
         }
-        let stripe = tr.color.map(col).unwrap_or_else(|| {
-            let first = s
-                .project()
+        let stripe = tr.color.map(col).or_else(|| {
+            s.project()
                 .arrangement()
                 .clips
                 .iter()
@@ -840,15 +839,15 @@ fn track_heads(ui: &mut Ui, r: Rect, v: &View, tracks: &[Track], s: &mut Session
                         s.project().pattern(pattern).map(|p| col(p.color))
                     }
                     _ => None,
-                });
-            first.unwrap_or(t.text_faint)
+                })
         });
         // The header is filled with the lane's color and named in dark
-        // ink; a muted lane drops to a grey trace of it.
-        let fill = if tr.muted {
-            t.raised.mix(stripe, 0.2)
-        } else {
-            stripe.mix(t.panel_alt, 0.12)
+        // ink; a muted lane drops to a grey trace of it, and a lane with
+        // no color yet stays neutral.
+        let fill = match stripe {
+            None => t.raised,
+            Some(c) if tr.muted => t.raised.mix(c, 0.2),
+            Some(c) => c.mix(t.panel_alt, 0.12),
         };
         let hot = ui.pointer_in(row);
         ui.scene.rect(
