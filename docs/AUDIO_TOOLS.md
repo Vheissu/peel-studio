@@ -50,6 +50,17 @@ qualify, and a prominent frequency may belong in the mix. Applying a cut
 uses one of the two bell bands; review the target band before replacing
 an existing setting. Reset and listen again after changing the source.
 
+## Comp
+
+**Character** sets how the compressor reacts. Clean is the plain design.
+Opto has a soft knee and a release that slows the longer and deeper it
+has been working, so it levels vocals without pumping. FET is fast and
+hard-kneed and saturates peaks a little; it suits drums and parallel
+smash. Vari-Mu raises its ratio as the reduction grows, so light
+compression is very gentle and only loud passages get the full ratio,
+which suits a mix bus. Presets include Opto Vocal, FET Smash and Vari-Mu
+Bus.
+
 ## Mastering
 
 The Mastering effect combines input trim, broad tone EQ, linked bus

@@ -16,6 +16,17 @@
 //! sidechain duck into a plateau and a smooth return instead of a ragged
 //! follow of the key's decay.
 //!
+//! Character changes how it reacts, modelled on familiar hardware types
+//! rather than copied from any unit. *Clean* is the plain design above.
+//! *Opto* has a soft knee and a release that slows down the longer and
+//! deeper it has been compressing, like a light-dependent cell that has to
+//! cool off. *FET* is fast and hard-kneed (attack and release run at a
+//! quarter and a half of their settings) and saturates the compressed signal
+//! a little. *Vari-Mu* works its ratio up with the gain reduction, so light
+//! compression is very gentle and only heavy compression reaches the set
+//! ratio; it is slower, wide-kneed and softly saturated. The saturation is
+//! unity for small signals and only rounds off peaks.
+//!
 //! Auto makeup: when enabled, the compressor adds the static gain reduction
 //! that a signal halfway (in dB) between the threshold and 0 dBFS would get,
 //! `-threshold * (1 - 1 / ratio) / 2`, ignoring the knee. Loud peaks end up
@@ -44,10 +55,66 @@ pub const ID_DETECTOR: ParamId = 8;
 pub const ID_SC_HPF: ParamId = 9;
 pub const ID_LINK: ParamId = 10;
 pub const ID_HOLD: ParamId = 11;
+pub const ID_CHARACTER: ParamId = 12;
 
 const DETECTORS: &[&str] = &["Peak", "RMS", "Glue"];
+pub const CHARACTERS: &[&str] = &["Clean", "Opto", "FET", "Vari-Mu"];
 
-static PARAMS: [ParamDescriptor; 12] = [
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Character {
+    Clean,
+    Opto,
+    Fet,
+    VariMu,
+}
+
+impl Character {
+    fn from_value(v: f32) -> Character {
+        match v.round() as i32 {
+            1 => Character::Opto,
+            2 => Character::Fet,
+            3 => Character::VariMu,
+            _ => Character::Clean,
+        }
+    }
+
+    /// Attack and release scale.
+    fn times(self) -> (f32, f32) {
+        match self {
+            Character::Clean | Character::Opto => (1.0, 1.0),
+            Character::Fet => (0.25, 0.5),
+            Character::VariMu => (2.0, 1.5),
+        }
+    }
+
+    fn knee(self, knee: f32) -> f32 {
+        match self {
+            Character::Clean => knee,
+            Character::Opto => knee.max(10.0),
+            Character::Fet => knee.min(2.0),
+            Character::VariMu => knee.max(16.0),
+        }
+    }
+
+    /// Saturation drive on the compressed signal (0: none).
+    fn drive(self) -> f32 {
+        match self {
+            Character::Fet => 1.4,
+            Character::VariMu => 0.9,
+            _ => 0.0,
+        }
+    }
+}
+
+static PARAMS: [ParamDescriptor; 13] = [
+    ParamDescriptor::choice(
+        ID_CHARACTER,
+        "character",
+        "Character",
+        "Compression",
+        CHARACTERS,
+        0,
+    ),
     ParamDescriptor::linear(
         ID_THRESHOLD,
         "threshold",
@@ -161,7 +228,7 @@ pub static DESCRIPTOR: DeviceDescriptor = DeviceDescriptor {
     params: &PARAMS,
 };
 
-pub static PRESETS: [Preset; 10] = [
+pub static PRESETS: [Preset; 13] = [
     Preset {
         name: "Default",
         params: &[],
@@ -276,6 +343,42 @@ pub static PRESETS: [Preset; 10] = [
             ("makeup", 3.0),
         ],
     },
+    Preset {
+        name: "Opto Vocal",
+        params: &[
+            ("character", 1.0),
+            ("threshold", -26.0),
+            ("ratio", 4.0),
+            ("attack", 10.0),
+            ("release", 300.0),
+            ("detector", 1.0),
+            ("auto_makeup", 1.0),
+        ],
+    },
+    Preset {
+        name: "FET Smash",
+        params: &[
+            ("character", 2.0),
+            ("threshold", -28.0),
+            ("ratio", 12.0),
+            ("attack", 1.0),
+            ("release", 120.0),
+            ("mix", 0.5),
+            ("makeup", 6.0),
+        ],
+    },
+    Preset {
+        name: "Vari-Mu Bus",
+        params: &[
+            ("character", 3.0),
+            ("threshold", -18.0),
+            ("ratio", 3.0),
+            ("attack", 25.0),
+            ("release", 400.0),
+            ("detector", 2.0),
+            ("auto_makeup", 1.0),
+        ],
+    },
 ];
 
 /// Gain-reduction ballistics in the log domain: attack while the reduction
@@ -293,6 +396,11 @@ struct Ballistics {
     hold: u32,
     state_fast: f32,
     state_slow: f32,
+    /// Opto: release coefficients when cool and fully charged, and how
+    /// fast the charge follows the reduction depth.
+    opto: Option<(f32, f32, f32)>,
+    /// Opto charge, 0..1: how long and deep it has been compressing.
+    charge: f32,
 }
 
 impl Ballistics {
@@ -306,7 +414,21 @@ impl Ballistics {
             hold: 0,
             state_fast: 0.0,
             state_slow: 0.0,
+            opto: None,
+            charge: 0.0,
         }
+    }
+
+    /// Opto release: from 0.4x the release when cool to 4x when charged;
+    /// the charge builds over about a second.
+    fn set_opto(&mut self, on: bool, release_s: f32, sample_rate: f32) {
+        self.opto = on.then(|| {
+            (
+                time_coeff(release_s * 0.4, sample_rate),
+                time_coeff(release_s * 4.0, sample_rate),
+                1.0 - time_coeff(1.0, sample_rate),
+            )
+        });
     }
 
     fn set(&mut self, attack_s: f32, release_s: f32, hold_s: f32, dual: bool, sample_rate: f32) {
@@ -326,6 +448,7 @@ impl Ballistics {
         self.state_fast = 0.0;
         self.state_slow = 0.0;
         self.hold = 0;
+        self.charge = 0.0;
     }
 
     /// Current gain in dB (zero or negative).
@@ -340,6 +463,15 @@ impl Ballistics {
     /// Moves toward `target_db` (zero or negative); returns the new gain.
     #[inline]
     fn process(&mut self, target_db: f32) -> f32 {
+        if let Some((cool, charged, k)) = self.opto {
+            let depth = (-self.value_db() / 12.0).clamp(0.0, 1.0);
+            self.charge += (depth - self.charge) * k;
+            let release = cool + (charged - cool) * self.charge;
+            self.fast = release;
+            if !self.dual {
+                self.slow = release;
+            }
+        }
         if target_db < self.value_db() {
             self.hold = self.hold_samples;
         } else if self.hold > 0 {
@@ -384,6 +516,7 @@ pub struct Compressor {
     mix: Smoothed,
     gr_db: f32,
     silence: SilenceTracker,
+    character: Character,
 }
 
 impl Default for Compressor {
@@ -406,6 +539,7 @@ impl Compressor {
             mix: Smoothed::new(1.0),
             gr_db: 0.0,
             silence: SilenceTracker::default(),
+            character: Character::Clean,
         };
         Fx::setup(&mut c, 48_000.0, 512);
         c
@@ -450,13 +584,25 @@ impl Compressor {
     }
 
     fn update_ballistics(&mut self) {
-        let a = self.store.get(ID_ATTACK) * 0.001;
-        let r = self.store.get(ID_RELEASE) * 0.001;
+        let (ka, kr) = self.character.times();
+        let a = self.store.get(ID_ATTACK) * 0.001 * ka;
+        let r = self.store.get(ID_RELEASE) * 0.001 * kr;
         let h = self.store.get(ID_HOLD) * 0.001;
         let dual = self.store.get(ID_DETECTOR) >= 1.5;
+        let opto = self.character == Character::Opto;
         for s in &mut self.smooth {
             s.set(a, r, h, dual, self.sample_rate);
+            s.set_opto(opto, r, self.sample_rate);
         }
+    }
+
+    fn update_computer(&mut self) {
+        self.computer = GainComputer::new(
+            self.store.get(ID_THRESHOLD),
+            self.store.get(ID_RATIO),
+            self.character.knee(self.store.get(ID_KNEE)),
+        );
+        self.makeup.set_target(db_to_gain(self.total_makeup_db()));
     }
 }
 
@@ -491,12 +637,12 @@ impl Fx for Compressor {
         let sr = self.sample_rate;
         match id {
             ID_THRESHOLD | ID_RATIO | ID_KNEE | ID_MAKEUP | ID_AUTO_MAKEUP => {
-                self.computer = GainComputer::new(
-                    self.store.get(ID_THRESHOLD),
-                    self.store.get(ID_RATIO),
-                    self.store.get(ID_KNEE),
-                );
-                self.makeup.set_target(db_to_gain(self.total_makeup_db()));
+                self.update_computer();
+            }
+            ID_CHARACTER => {
+                self.character = Character::from_value(value);
+                self.update_computer();
+                self.update_ballistics();
             }
             ID_ATTACK | ID_HOLD => self.update_ballistics(),
             ID_RELEASE => {
@@ -564,6 +710,8 @@ impl Compressor {
     fn compress(&mut self, left: &mut [f32], right: &mut [f32], key: Option<(&[f32], &[f32])>) {
         self.silence.feed(left, right);
         let link = self.link;
+        let vari_mu = self.character == Character::VariMu;
+        let drive = self.character.drive();
         for (i, (l, r)) in left.iter_mut().zip(right.iter_mut()).enumerate() {
             let (dl, dr) = (*l, *r);
             let (kl, kr) = match key {
@@ -576,13 +724,27 @@ impl Compressor {
             let linked = db_l.max(db_r);
             let ul = db_l + (linked - db_l) * link;
             let ur = db_r + (linked - db_r) * link;
-            let gr_l = self.smooth[0].process(self.computer.gain_db(ul));
-            let gr_r = self.smooth[1].process(self.computer.gain_db(ur));
+            let mut target_l = self.computer.gain_db(ul);
+            let mut target_r = self.computer.gain_db(ur);
+            if vari_mu {
+                // The ratio works up with the reduction: light compression
+                // is gentle, heavy compression reaches the set ratio.
+                let shape = |g: f32| g * (0.35 + 0.65 * (-g / 12.0).clamp(0.0, 1.0));
+                target_l = shape(target_l);
+                target_r = shape(target_r);
+            }
+            let gr_l = self.smooth[0].process(target_l);
+            let gr_r = self.smooth[1].process(target_r);
 
             let makeup = self.makeup.next();
             let mix = self.mix.next();
-            let wet_l = dl * db_to_gain(gr_l) * makeup;
-            let wet_r = dr * db_to_gain(gr_r) * makeup;
+            let mut wet_l = dl * db_to_gain(gr_l) * makeup;
+            let mut wet_r = dr * db_to_gain(gr_r) * makeup;
+            if drive > 0.0 {
+                // Unity for small signals; rounds off peaks.
+                wet_l = (wet_l * drive).tanh() / drive;
+                wet_r = (wet_r * drive).tanh() / drive;
+            }
             *l = dl + (wet_l - dl) * mix;
             *r = dr + (wet_r - dr) * mix;
         }
@@ -650,6 +812,94 @@ mod tests {
         // A loud key 24 dB over the threshold pulls it down about 21.6 dB.
         let ducked = run(&mut c, db_to_gain(-6.0));
         assert!(alone - ducked > 18.0, "ducked {ducked} vs {alone}");
+    }
+
+    fn character(c: Character) -> Compressor {
+        let mut comp = Compressor::new();
+        comp.set_param(ID_CHARACTER, c as i32 as f32);
+        comp.set_param(ID_THRESHOLD, -30.0);
+        comp.set_param(ID_RATIO, 4.0);
+        comp.set_param(ID_KNEE, 0.0);
+        comp.set_param(ID_ATTACK, 10.0);
+        comp.set_param(ID_RELEASE, 150.0);
+        comp.prepare(SR, 256);
+        comp
+    }
+
+    /// Feeds `blocks` loud blocks, then silence-ish quiet signal, and
+    /// returns the reduction `after` blocks into the quiet part.
+    fn recovery(c: &mut Compressor, loud_blocks: usize, after: usize) -> f32 {
+        let ctx = ProcessContext::new(SR);
+        for block in 0..loud_blocks + after {
+            let amp = if block < loud_blocks { 0.5 } else { 0.001 };
+            let mut l = sine_block(amp, 220.0, block * 256, 256);
+            let mut r = l.clone();
+            c.process(&ctx, &[], &mut l, &mut r);
+        }
+        c.gain_reduction_db()
+    }
+
+    #[test]
+    fn opto_releases_slower_after_long_compression() {
+        // 0.1 s of compression, or 4 s of it, then 0.1 s to recover.
+        let short = recovery(&mut character(Character::Opto), 19, 19);
+        let long = recovery(&mut character(Character::Opto), 750, 19);
+        assert!(long > short * 1.5, "long {long} short {short}");
+        // Clean recovers the same either way.
+        let a = recovery(&mut character(Character::Clean), 19, 19);
+        let b = recovery(&mut character(Character::Clean), 750, 19);
+        assert!((a - b).abs() < 0.5, "{a} vs {b}");
+    }
+
+    #[test]
+    fn fet_grabs_faster_than_clean() {
+        let ctx = ProcessContext::new(SR);
+        let reduction_after_2ms = |c: &mut Compressor| {
+            let mut l = sine_block(0.5, 1_000.0, 0, 96);
+            let mut r = l.clone();
+            c.process(&ctx, &[], &mut l, &mut r);
+            c.gain_reduction_db()
+        };
+        let fet = reduction_after_2ms(&mut character(Character::Fet));
+        let clean = reduction_after_2ms(&mut character(Character::Clean));
+        assert!(fet > clean * 1.5, "fet {fet} clean {clean}");
+    }
+
+    #[test]
+    fn vari_mu_is_gentle_when_light_and_full_when_heavy() {
+        let light_clean = {
+            let mut c = character(Character::Clean);
+            steady_peak_db(&mut c, -27.0, 440.0);
+            c.gain_reduction_db()
+        };
+        let light_mu = {
+            let mut c = character(Character::VariMu);
+            c.set_param(ID_KNEE, 0.0);
+            steady_peak_db(&mut c, -27.0, 440.0);
+            c.gain_reduction_db()
+        };
+        assert!(
+            light_mu < light_clean * 0.7,
+            "light {light_mu} vs {light_clean}"
+        );
+        let heavy_mu = {
+            let mut c = character(Character::VariMu);
+            steady_peak_db(&mut c, 0.0, 440.0);
+            c.gain_reduction_db()
+        };
+        // 30 dB over at 4:1 is 22.5 dB; Vari-Mu gets most of the way.
+        assert!(heavy_mu > 18.0, "heavy {heavy_mu}");
+    }
+
+    #[test]
+    fn saturation_is_unity_for_quiet_signals() {
+        for ch in [Character::Fet, Character::VariMu] {
+            let mut c = character(ch);
+            c.set_param(ID_THRESHOLD, 0.0);
+            c.prepare(SR, 256);
+            let out = steady_peak_db(&mut c, -40.0, 440.0);
+            assert!((out - -40.0).abs() < 0.05, "{ch:?} {out}");
+        }
     }
 
     #[test]
