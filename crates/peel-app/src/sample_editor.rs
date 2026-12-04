@@ -24,7 +24,16 @@ pub struct SampleState {
     drag_from: Option<f64>,
     /// Level figures for (asset, selection), kept until either changes.
     stats: Option<(StatsKey, AudioStats)>,
+    /// The stretch of the file in view, in seconds; the whole file when
+    /// `None`.
+    pub view: Option<(f64, f64)>,
+    /// A stretch being auditioned: its seconds and when it started (UI
+    /// time).
+    pub audition: Option<(f64, f64, f64)>,
 }
+
+/// The narrowest view, in seconds: a few hundred samples across.
+const MIN_VIEW_S: f64 = 0.005;
 
 impl SampleState {
     pub fn is_open(&self) -> bool {
@@ -40,6 +49,8 @@ pub fn open(ws: &mut Workspace, clip: Id) {
     ws.comp.clip = None;
     if ws.sample.clip != Some(clip) {
         ws.sample.selection = None;
+        ws.sample.view = None;
+        ws.sample.audition = None;
     }
     ws.sample.clip = Some(clip);
     ws.sample.drag_from = None;
@@ -47,6 +58,7 @@ pub fn open(ws: &mut Workspace, clip: Id) {
 }
 
 pub fn close(ws: &mut Workspace) {
+    // An audition still playing is stopped on the next frame.
     ws.sample.clip = None;
     ws.sample.drag_from = None;
 }
@@ -77,6 +89,10 @@ const EDITS: [(&str, AudioEdit, &str); 8] = [
 
 pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
     let Some(clip_id) = ws.sample.clip else {
+        // An audition ends with the sheet, however it closed.
+        if ws.sample.audition.take().is_some() {
+            s.stop_preview();
+        }
         return;
     };
     let Some(clip) = s
@@ -179,6 +195,24 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
                 chosen = Some(*edit);
             }
         }
+        // Play and Fit sit at the right end.
+        let fit_r = bar.cut_right(52.0);
+        bar.cut_right(4.0);
+        let play_r = bar.cut_right(64.0);
+        bar.cut_right(12.0);
+        let fit = ui.button(W::new(("sample-fit", clip_id)), fit_r, "Fit");
+        ui.tooltip(&fit, "Show the whole file");
+        if fit.clicked {
+            ws.sample.view = None;
+        }
+        let auditioning = ws.sample.audition.is_some();
+        let play = ui.button(
+            W::new(("sample-play", clip_id)),
+            play_r,
+            if auditioning { "Stop" } else { "Play" },
+        );
+        ui.tooltip(&play, "Hear the selection, or what is in view");
+        let mut play_clicked = play.clicked;
         let scope = if busy {
             "Processing…".to_string()
         } else {
@@ -193,16 +227,62 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
         let ruler = body.cut_top(20.0);
         let channels = info.as_ref().map_or(1, |a| a.channels.max(1)) as usize;
         let plot = body;
-        let x_of = |sec: f64| plot.x + (sec / duration) as f32 * plot.w;
-        let sec_of = |x: f32| (f64::from((x - plot.x) / plot.w) * duration).clamp(0.0, duration);
+        // Zoom with Cmd/Ctrl+wheel or a pinch, around the pointer; scroll
+        // to move along the file.
+        let (mut v0, mut v1) = ws.sample.view.unwrap_or((0.0, duration));
+        if ui.pointer_in(Rect {
+            y: ruler.y,
+            h: plot.bottom() - ruler.y,
+            ..plot
+        }) {
+            let sc = ui.input.scroll;
+            let zoom = ui.input.zoom;
+            let span = v1 - v0;
+            if zoom != 0.0 || (sc.y != 0.0 && ui.input.modifiers.command()) {
+                let f = if zoom != 0.0 {
+                    1.0 / (1.0 + f64::from(zoom))
+                } else {
+                    (1.0 - f64::from(sc.y) * 0.004).clamp(0.5, 2.0)
+                };
+                let px = ui.pointer().map_or(0.5, |p| f64::from((p.x - plot.x) / plot.w));
+                let at = v0 + px * span;
+                let new = (span * f).clamp(MIN_VIEW_S.min(duration), duration);
+                v0 = at - px * new;
+                v1 = v0 + new;
+            } else if sc != peel_ui::Vec2::ZERO {
+                let d = if sc.x != 0.0 { sc.x } else { sc.y };
+                let dt = -f64::from(d) / f64::from(plot.w) * span;
+                v0 += dt;
+                v1 += dt;
+            }
+            if sc != peel_ui::Vec2::ZERO || zoom != 0.0 {
+                ui.input.scroll = peel_ui::Vec2::ZERO;
+                ui.input.zoom = 0.0;
+            }
+        }
+        // Keep the view inside the file.
+        let span = (v1 - v0).clamp(MIN_VIEW_S.min(duration), duration);
+        v0 = v0.clamp(0.0, duration - span);
+        v1 = v0 + span;
+        ws.sample.view = (span < duration - 1e-9).then_some((v0, v1));
+        let x_of = |sec: f64| plot.x + ((sec - v0) / span) as f32 * plot.w;
+        let sec_of = |x: f32| (v0 + f64::from((x - plot.x) / plot.w) * span).clamp(0.0, duration);
+        ui.scene.push_clip(Rect {
+            y: ruler.y,
+            h: plot.bottom() - ruler.y,
+            ..plot
+        });
 
         // Ruler in seconds, at a step that leaves room for the labels.
-        let step = [0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0]
-            .into_iter()
-            .find(|st| plot.w / (duration / st) as f32 >= 70.0)
-            .unwrap_or(120.0);
-        let mut sec = 0.0;
-        while sec <= duration + 1e-9 {
+        let step = [
+            0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0,
+            60.0,
+        ]
+        .into_iter()
+        .find(|st| plot.w / (span / st) as f32 >= 70.0)
+        .unwrap_or(120.0);
+        let mut sec = (v0 / step).floor() * step;
+        while sec <= v1 + 1e-9 {
             let x = x_of(sec);
             ui.scene.vline(x, ruler.bottom() - 6.0, ruler.bottom(), t.line_strong);
             ui.scene.vline(x, plot.y, plot.bottom(), t.line.alpha(0.5));
@@ -223,7 +303,8 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
 
         // One lane per channel.
         let peaks = s.audio_peaks(asset);
-        let engine_rate = s.sample(asset).map_or(48_000.0, |b| f64::from(b.sample_rate));
+        let buffer = s.sample(asset);
+        let engine_rate = buffer.as_ref().map_or(48_000.0, |b| f64::from(b.sample_rate));
         let lane_h = plot.h / channels as f32;
         let wave = t.accent.mix(t.text, 0.15);
         for ch in 0..channels {
@@ -243,10 +324,33 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
                 continue;
             };
             let cols = lr.w.max(1.0) as usize;
-            let frames = (duration * engine_rate) as usize;
+            let (f0, f1) = ((v0 * engine_rate) as usize, (v1 * engine_rate).ceil() as usize);
             let amp = lr.h * 0.46;
             let ch_peaks = ch.min(peaks.channels().saturating_sub(1));
-            for (i, (lo, hi)) in peaks.query_channel(ch_peaks, 0, frames, cols).enumerate() {
+            // Zoomed in past the summary's finest blocks, the samples
+            // themselves are drawn.
+            let per_col = (f1 - f0) as f64 / cols as f64;
+            let columns: Vec<(f32, f32)> = match &buffer {
+                Some(buf) if per_col < 64.0 => {
+                    let data = &buf.channels[ch.min(buf.channels.len() - 1)];
+                    let n = data.len();
+                    (0..cols)
+                        .map(|i| {
+                            let a = (f0 as f64 + i as f64 * per_col) as usize;
+                            let b = ((f0 as f64 + (i + 1) as f64 * per_col).ceil() as usize)
+                                .max(a + 1);
+                            // Reach one sample back so the trace joins up.
+                            let range = a.saturating_sub(1).min(n)..b.min(n);
+                            data[range].iter().fold((f32::MAX, f32::MIN), |(lo, hi), x| {
+                                (lo.min(*x), hi.max(*x))
+                            })
+                        })
+                        .filter(|(lo, hi)| lo <= hi)
+                        .collect()
+                }
+                _ => peaks.query_channel(ch_peaks, f0, f1, cols).collect(),
+            };
+            for (i, (lo, hi)) in columns.into_iter().enumerate() {
                 let x = lr.x + i as f32;
                 let y0 = mid - hi.clamp(-1.0, 1.0) * amp;
                 let y1 = mid - lo.clamp(-1.0, 1.0) * amp;
@@ -331,6 +435,16 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
             ui.scene.vline(sel.x, ruler.y, plot.bottom(), t.text);
             ui.scene.vline(sel.right(), ruler.y, plot.bottom(), t.text);
         }
+        // An audition's own playhead, until it reaches the end.
+        if let Some((a, b, t0)) = ws.sample.audition {
+            let sec = a + (ui.time() - t0);
+            if sec >= b {
+                ws.sample.audition = None;
+            } else {
+                ui.scene.vline(x_of(sec), ruler.y, plot.bottom(), t.text);
+                ui.request_repaint();
+            }
+        }
         // Playhead, where the clip is playing this file.
         let at = s.position();
         if !reversed && (clip.start.as_f64()..clip.end().as_f64()).contains(&at) {
@@ -338,6 +452,18 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
             let x = x_of(sec);
             ui.scene.vline(x, ruler.y, plot.bottom(), t.accent);
             ui.request_repaint();
+        }
+        ui.scene.pop_clip();
+        if play_clicked && ws.sample.audition.is_some() {
+            s.stop_preview();
+            ws.sample.audition = None;
+            play_clicked = false;
+        }
+        if play_clicked {
+            let range = ws.sample.selection.unwrap_or((v0, v1));
+            if s.audition_audio(asset, range) {
+                ws.sample.audition = Some((range.0, range.1, ui.time()));
+            }
         }
 
         // Levels of the selection (or file), then what an edit touches.
@@ -386,10 +512,11 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
         } else {
             String::new()
         };
+        let cmd = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
         ui.text(
             foot,
             &format!(
-                "Drag to select; double-click selects the clip's part. Each edit makes a new file and the original is never changed.{shared}"
+                "Drag to select; double-click selects the clip's part. {cmd}+scroll zooms. Each edit makes a new file and the original is never changed.{shared}"
             ),
             t.caption,
             t.text_faint,
@@ -416,6 +543,8 @@ fn rate_label(rate: u32) -> String {
 fn seconds_label(sec: f64, step: f64) -> String {
     if sec >= 60.0 {
         format!("{}:{:02}", (sec / 60.0) as u32, (sec % 60.0).round() as u32)
+    } else if step < 0.01 {
+        format!("{sec:.3}")
     } else if (step * 10.0).fract().abs() > 1e-9 {
         // Steps such as 0.25 or 0.05 need hundredths.
         format!("{sec:.2}")

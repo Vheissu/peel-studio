@@ -148,7 +148,10 @@ Double-click an audio clip, or right-click it and choose Edit audio, to
 see its whole file, one lane per channel. The part the clip plays is
 bright and the rest is dimmed. Drag across the waveform to select a
 stretch, or double-click to select the clip's part; with nothing
-selected, an edit applies to the whole file.
+selected, an edit applies to the whole file. Cmd/Ctrl+scroll or a pinch
+zooms around the pointer, down to single samples, and scrolling moves
+along the file; Fit shows all of it again. Play auditions the selection,
+or what is in view, at its true level.
 
 The edits are −3 dB and +3 dB, Normalize (loudest peak to −1 dBFS), Fade
 in, Fade out, Silence, Remove DC and Invert. The readout below shows the

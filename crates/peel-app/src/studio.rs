@@ -358,12 +358,16 @@ impl Studio {
                 self.ws.focus = Some(Focus::Clip(c.id));
                 let id = c.id;
                 // `PEEL_EDIT_AUDIO=from-to` opens the audio editor on the
-                // clip with that stretch (seconds) selected.
+                // clip with that stretch (seconds) selected, and
+                // `PEEL_EDIT_VIEW=from-to` zooms it to a stretch.
+                let span = |v: String| -> Option<(f64, f64)> {
+                    let (a, b) = v.split_once('-')?;
+                    Some((a.parse().ok()?, b.parse().ok()?))
+                };
                 if let Ok(sel) = std::env::var("PEEL_EDIT_AUDIO") {
                     crate::sample_editor::open(&mut self.ws, id);
-                    self.ws.sample.selection = sel
-                        .split_once('-')
-                        .and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)));
+                    self.ws.sample.selection = span(sel);
+                    self.ws.sample.view = std::env::var("PEEL_EDIT_VIEW").ok().and_then(span);
                 }
                 if std::env::var_os("PEEL_FOLLOW").is_some() {
                     self.session.doc.edit("Follow", |p| {

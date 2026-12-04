@@ -5220,6 +5220,26 @@ fn the_audio_editor_silences_a_dragged_selection() {
         vec2(plot.x + plot.w * 0.5, y),
         6,
     );
+    // Cmd+wheel zooms in around the pointer; Fit shows the whole file.
+    h.move_to(vec2(plot.x + plot.w * 0.5, y));
+    h.ui.input.modifiers = peel_ui::Modifiers {
+        logo: cfg!(target_os = "macos"),
+        ctrl: !cfg!(target_os = "macos"),
+        ..Default::default()
+    };
+    h.ui.input.scroll = vec2(0.0, 120.0);
+    h.frame();
+    h.ui.input.modifiers = Default::default();
+    let (v0, v1) = h.studio.ws.sample.view.expect("zoomed in");
+    assert!(v1 - v0 < 0.9 && v0 < 0.5 && v1 > 0.5, "{v0} {v1}");
+    h.click(W::new(("sample-fit", id)));
+    assert_eq!(h.studio.ws.sample.view, None);
+    // Play auditions the selection until it is stopped.
+    h.click(W::new(("sample-play", id)));
+    h.frame();
+    assert!(h.studio.ws.sample.audition.is_some(), "auditioning");
+    h.click(W::new(("sample-play", id)));
+    assert!(h.studio.ws.sample.audition.is_none(), "stopped");
     h.click(W::new(("sample-edit", 5usize)));
     assert!(h.session().audio_edit_busy(), "Silence started");
     let t0 = std::time::Instant::now();

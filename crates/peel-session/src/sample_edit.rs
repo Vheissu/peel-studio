@@ -291,6 +291,34 @@ impl Session {
         Ok(())
     }
 
+    /// Plays seconds `range` of `asset` on the preview route, at its true
+    /// level. False when the audio is not decoded yet.
+    pub fn audition_audio(&mut self, asset: Id, range: (f64, f64)) -> bool {
+        let Some(buf) = self.samples.cached(asset) else {
+            return false;
+        };
+        let rate = f64::from(buf.sample_rate);
+        let frames = buf.channels.first().map_or(0, Vec::len);
+        let at = |s: f64| ((s.max(0.0) * rate) as usize).min(frames);
+        let (a, b) = (at(range.0.min(range.1)), at(range.0.max(range.1)));
+        if b <= a {
+            return false;
+        }
+        let slice = SampleBuffer {
+            name: buf.name.clone(),
+            sample_rate: buf.sample_rate,
+            channels: buf.channels.iter().map(|c| c[a..b].to_vec()).collect(),
+            root_key: buf.root_key,
+            loop_range: None,
+        };
+        self.samples.cancel_preview();
+        let _ = self.engine.send(peel_engine::EngineCommand::Preview {
+            sample: Some(Arc::new(slice)),
+            gain: 1.0,
+        });
+        true
+    }
+
     /// True while an audio edit is being processed.
     pub fn audio_edit_busy(&self) -> bool {
         self.sample_edit.is_some()
