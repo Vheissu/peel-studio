@@ -721,22 +721,29 @@ pub(crate) fn device_panel(
                 if p.is_choice() {
                     // Two-state switch.
                     let on = value >= 0.5;
+                    // Slices play at their own pitch: Key Track does nothing.
+                    let inert = p.key == "sample.keytrack"
+                        && dev.params.get("sample.slice").is_some_and(|&v| v >= 0.5);
                     let mut cr = cell;
                     let led_r = cr.cut_top(34.0);
                     let resp = ui.led(
                         W::new(("toggle", dev.id, p.id)),
                         Rect::from_center(led_r.center(), 16.0, 16.0),
                         on,
-                        accent,
+                        if inert { accent.alpha(0.3) } else { accent },
                     );
                     ui.text(
                         cr.cut_top(16.0),
                         p.name,
                         t.caption,
-                        t.text_dim,
+                        if inert { t.text_faint } else { t.text_dim },
                         Align::Center,
                     );
-                    ui.tooltip(&resp, &s.param_text(dev.id, p, value));
+                    if inert {
+                        ui.tooltip(&resp, "No effect in slice mode");
+                    } else {
+                        ui.tooltip(&resp, &s.param_text(dev.id, p, value));
+                    }
                     if resp.clicked {
                         s.set_param(
                             dev.id,
@@ -990,6 +997,26 @@ fn sample_view(ui: &mut Ui, body: &mut Rect, dev: &DeviceInstance, s: &mut Sessi
         .copied()
         .unwrap_or(0.0)
         .clamp(0.0, 1.0);
+    if !regions.is_empty() {
+        // In slice mode Start is a fraction into each slice: shade the
+        // part of every slice it skips. The Start knob sets it.
+        if start > 0.0 {
+            for &(a, b) in &regions {
+                let x0 = r.x + r.w * (a / dur) as f32;
+                let x1 = r.x + r.w * ((a + (b - a) * start as f64) / dur) as f32;
+                ui.scene.rect(
+                    Rect {
+                        x: x0,
+                        w: (x1 - x0).max(1.0),
+                        ..r
+                    },
+                    0.0,
+                    t.bg.alpha(0.6),
+                );
+            }
+        }
+        return;
+    }
     let x = r.x + r.w * start;
     if start > 0.0 {
         ui.scene
