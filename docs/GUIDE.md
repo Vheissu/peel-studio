@@ -193,8 +193,9 @@ new file for the clip, and a sliced Sampler playing the old file moves
 to the new one with it, so a cut that removes a region removes its key.
 Tune, Reverse, Loop, the envelope and the filter work on each slice,
 Start begins that far into it, and Key Track has no effect. Loading a
-preset keeps slice mode on. A reversed clip's pattern still plays the
-slices forwards, in file order.
+preset keeps slice mode on. For a reversed clip the Sampler starts
+with Reverse on and the pattern plays the last region first, each where
+the clip plays it backwards.
 
 **Regions to clips** makes a clip of each region along the lane, **Regions to
 samplers** adds a Sampler channel playing each one, and **Export

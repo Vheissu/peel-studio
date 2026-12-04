@@ -1684,6 +1684,60 @@ fn slicing_at_transients_makes_a_region_per_hit() {
     }
     s.doc.undo();
     s.doc.undo();
+    // A reversed clip plays its window backwards: the last region sounds
+    // first, from the mirror of its end, and the Sampler plays it reversed.
+    s.doc.edit("Reverse", |p| {
+        for c in &mut p.arrangement_mut().clips {
+            if let ClipContent::Audio { reversed, .. } = &mut c.content {
+                *reversed = true;
+            }
+        }
+    });
+    let pid = s.regions_to_pattern(clip).unwrap();
+    let p = s.project();
+    let sampler = p.channels.last().unwrap();
+    assert_eq!(sampler.device.params.get("sample.reverse"), Some(&1.0));
+    let pat = p.pattern(pid).unwrap();
+    let keys: Vec<u8> = pat.notes.iter().map(|n| n.key).collect();
+    assert_eq!(keys, [39, 38, 37, 36]);
+    // Heard from 0, 0.4, 0.9 and 1.4 s of the 2 s window: at 120 bpm.
+    let starts: Vec<f64> = pat.notes.iter().map(|n| n.start.as_f64()).collect();
+    for (got, want) in starts.iter().zip([0.0, 0.8, 1.8, 2.8]) {
+        assert!((got - want).abs() < 0.02, "{starts:?}");
+    }
+    // Heard: the reversed clip at beat 2 swells into each hit's mirror
+    // (1.4, 1.9, 2.4 and 2.9 s) and stops; the pattern does the same.
+    let swells = |out: &[f32]| {
+        let rms = |a: f64, b: f64| {
+            let (i, j) = ((a * 48_000.0) as usize, (b * 48_000.0) as usize);
+            (out[i..j].iter().map(|v| v * v).sum::<f32>() / (j - i) as f32).sqrt()
+        };
+        [1.4, 1.9, 2.4, 2.9]
+            .iter()
+            .all(|&t| rms(t - 0.03, t - 0.005) > 0.2 && rms(t + 0.01, t + 0.05) < 0.02)
+    };
+    let clip_out = read_wav(&export_to(&mut s, &dir.path("rev-clip.wav"), 48_000).unwrap());
+    assert!(swells(&clip_out), "the reversed clip");
+    s.doc.edit("Place", |p| {
+        let arr = p.arrangement_mut();
+        for c in &mut arr.clips {
+            c.muted = true;
+        }
+        arr.clips.push(Clip {
+            id: Id::new(),
+            track: lane1,
+            start: Time::beats(2),
+            length: Time::beats(4),
+            offset: Time::ZERO,
+            muted: false,
+            content: ClipContent::Pattern { pattern: pid },
+        });
+    });
+    let pat_out = read_wav(&export_to(&mut s, &dir.path("rev-pat.wav"), 48_000).unwrap());
+    assert!(swells(&pat_out), "the pattern of its slices");
+    s.doc.undo();
+    s.doc.undo();
+    s.doc.undo();
     // A selection starting on a hit counts its start.
     s.doc.undo();
     assert_eq!(s.slice_at_transients(a, Some((0.1, 1.5))), Ok(3));

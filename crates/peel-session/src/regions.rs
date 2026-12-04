@@ -140,7 +140,8 @@ impl Session {
     /// Adds one Sampler channel in slice mode playing the file `clip`
     /// plays, its regions on keys from C2 up in order, and a pattern that
     /// plays each region where it sounds in the clip (on the clip's beats
-    /// when it follows the song's tempo), so sliced audio plays back. One
+    /// when it follows the song's tempo), so sliced audio plays back; a
+    /// reversed clip's slices play backwards from where each is heard. One
     /// undo step; no files are written. Returns the new pattern.
     pub fn regions_to_pattern(&mut self, clip: Id) -> Result<Id, String> {
         let c = self
@@ -151,7 +152,10 @@ impl Session {
             .find(|c| c.id == clip)
             .ok_or("That clip is gone")?;
         let peel_document::ClipContent::Audio {
-            asset, source_bpm, ..
+            asset,
+            source_bpm,
+            reversed,
+            ..
         } = c.content
         else {
             return Err("Only audio clips have regions".into());
@@ -163,6 +167,18 @@ impl Session {
             peel_time::TempoMap::from_segments(&self.project().tempo).bpm_at(clip_start)
         });
         let regions = crate::asset_regions(self.project(), Some(asset));
+        // A reversed clip plays its window backwards: a region is heard
+        // from the mirror of its end, played backwards.
+        let mirror = if reversed {
+            let (w0, w1) = self.clip_file_window(clip).ok_or("That clip is gone")?;
+            Some(w0 + w1)
+        } else {
+            None
+        };
+        let heard = |&(a, b): &(f64, f64)| match mirror {
+            Some(m) => (m - b, m - a),
+            None => (a, b),
+        };
         let base = peel_dsp::SLICE_BASE_KEY;
         let room = 128 - base as usize;
         if regions.is_empty() {
@@ -183,11 +199,17 @@ impl Session {
         let id = Id::new();
         self.doc.edit("Regions to pattern", |p| {
             let bar = p.time_signature.bar_length();
-            let origin = regions[0].0;
+            let origin = regions
+                .iter()
+                .map(|r| heard(r).0)
+                .fold(f64::INFINITY, f64::min);
             let beat = |sec: f64| Time::from_f64((sec - origin) * bpm / 60.0, 960);
             let mut dev = crate::template::device("peel.sampler", None);
             dev.sample = Some(asset);
             dev.params.insert("sample.slice".into(), 1.0);
+            if reversed {
+                dev.params.insert("sample.reverse".into(), 1.0);
+            }
             // Gate: each slice lasts as long as its note, so a slice ends
             // where the next begins even when the notes are moved closer.
             dev.params.insert("sample.mode".into(), 0.0);
@@ -197,7 +219,8 @@ impl Session {
             let mut notes: Vec<peel_document::Note> = regions
                 .iter()
                 .enumerate()
-                .map(|(i, &(a, b))| {
+                .map(|(i, r)| {
+                    let (a, b) = heard(r);
                     let start = beat(a);
                     let length = (beat(b) - start).max(Time::new(1, 16));
                     peel_document::Note::new(ch, start, length, base + i as u8, 1.0)
