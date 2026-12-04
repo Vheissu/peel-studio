@@ -195,6 +195,46 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
                 chosen = Some(*edit);
             }
         }
+        // Crop and Delete change the file's length: they need a selection,
+        // and say why when they cannot apply.
+        bar.cut_left(10.0);
+        for (k, (label, edit)) in [("Crop", AudioEdit::Crop), ("Delete", AudioEdit::Delete)]
+            .into_iter()
+            .enumerate()
+        {
+            let w = ui.measure(label, t.label).x + 22.0;
+            let r = bar.cut_left(w);
+            bar.cut_left(4.0);
+            let refusal = match ws.sample.selection {
+                None => Some(format!("Select the audio to {} first", label.to_lowercase())),
+                Some(range) => s.cut_refusal(clip_id, range, edit),
+            };
+            let resp = ui.button(W::new(("sample-cut", k)), r, label);
+            if refusal.is_some() {
+                ui.scene.rect(r, t.radius_m, t.panel.alpha(0.55));
+            }
+            ui.tooltip(
+                &resp,
+                refusal.as_deref().unwrap_or(if edit == AudioEdit::Crop {
+                    "Keep only the selection; the clip keeps its timing"
+                } else {
+                    "Remove the selection and close the gap (Delete)"
+                }),
+            );
+            if resp.clicked && !busy && refusal.is_none() {
+                chosen = Some(edit);
+            }
+        }
+        // Delete or Backspace removes the selection.
+        if ws.sample.selection.is_some()
+            && !busy
+            && !ui.any_popup()
+            && !ui.text_focus()
+            && (ui.input.take_named(peel_ui::NamedKey::Delete)
+                || ui.input.take_named(peel_ui::NamedKey::Backspace))
+        {
+            chosen = Some(AudioEdit::Delete);
+        }
         // Play and Fit sit at the right end.
         let fit_r = bar.cut_right(52.0);
         bar.cut_right(4.0);
@@ -286,6 +326,12 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
             let x = x_of(sec);
             ui.scene.vline(x, ruler.bottom() - 6.0, ruler.bottom(), t.line_strong);
             ui.scene.vline(x, plot.y, plot.bottom(), t.line.alpha(0.5));
+            // A label that would run off the end is left out.
+            let label = seconds_label(sec, step);
+            if x + 4.0 + ui.measure(&label, t.caption).x > plot.right() {
+                sec += step;
+                continue;
+            }
             ui.text(
                 Rect {
                     x: x + 3.0,
@@ -293,7 +339,7 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
                     w: 60.0,
                     h: ruler.h - 4.0,
                 },
-                &seconds_label(sec, step),
+                &label,
                 t.caption,
                 t.text_faint,
                 Align::Start,
@@ -523,10 +569,17 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
             Align::Start,
         );
 
-        if let Some(edit) = chosen
-            && let Err(e) = s.edit_audio(clip_id, ws.sample.selection, edit)
-        {
-            s.notify(e, true);
+        if let Some(edit) = chosen {
+            match s.edit_audio(clip_id, ws.sample.selection, edit) {
+                // A cut moves the audio, so the selection no longer marks
+                // the same sound.
+                Ok(()) if edit.changes_length() => {
+                    ws.sample.selection = None;
+                    ws.sample.view = None;
+                }
+                Ok(()) => {}
+                Err(e) => s.notify(e, true),
+            }
         }
         ui.scene.pop_clip();
     });

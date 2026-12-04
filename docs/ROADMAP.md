@@ -40,10 +40,11 @@ processing, persistence and tests all exist.
 
 ## Phase 2: recording and deeper editing
 
-Take lanes and comping are done. The audio editor has started with edits
-that keep a file's length (gain, normalize, fades, silence, DC, polarity);
-still to come there: cut, crop and insert, markers and regions, spectral
-repair and an operation record. Also still to come: dedicated Core
+Take lanes and comping are done. The audio editor has gain, normalize,
+fades, silence, DC, polarity, crop and delete, with zoom to single samples
+and auditioning; still to come there: paste and insert, cuts on takes and
+tempo-following clips, markers and regions, spectral repair and an
+operation record. Also still to come: dedicated Core
 Audio / WASAPI / ASIO backends, engine process isolation.
 
 ## Phase 3: plugins

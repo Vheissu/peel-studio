@@ -842,3 +842,61 @@ fn an_audio_edit_in_a_saved_project_is_managed_and_reopens() {
     let got = peel_media::decode_file(t.asset_path(&a)).unwrap();
     assert!((got.channels[0][100] - 0.25 * db_to_gain(-6.0)).abs() < 1e-6);
 }
+
+#[test]
+fn a_crop_and_a_delete_keep_what_is_heard_in_place() {
+    let dir = Scratch::new();
+    let wav = dir.path("ramp.wav");
+    // Two seconds (four beats at 120) of a ramp: every sample is distinct,
+    // so a misplaced sample shows.
+    write_ramp(&wav, 48_000, 96_000);
+    let mut s = session();
+    s.set_recordings_dir(Some(dir.path("edits")));
+    let l0 = lane(&s, 0);
+    let id = s.add_audio_clip(l0, Time::beats(2), &wav).unwrap();
+    let before = read_wav(&export_to(&mut s, &dir.path("a.wav"), 48_000).unwrap());
+
+    // Crop to 0.5..1.5 s of the file: song time 1.5..2.5 s keeps its audio.
+    s.edit_audio(id, Some((0.5, 1.5)), crate::AudioEdit::Crop)
+        .unwrap();
+    wait(&mut s, "crop", |s| !s.audio_edit_busy());
+    assert_eq!(s.doc.undo_label(), Some("Crop audio"));
+    let after = read_wav(&export_to(&mut s, &dir.path("b.wav"), 48_000).unwrap());
+    // Clip starts at 1 s (beat 2); file 0.5 s sounds at 1.5 s = sample 72000.
+    for i in [73_000usize, 96_000, 118_000] {
+        assert!(
+            (after[i] - before[i]).abs() < 1e-6,
+            "sample {i}: {} vs {}",
+            after[i],
+            before[i]
+        );
+    }
+    assert!(after[60_000].abs() < 1e-9, "the trimmed front is gone");
+    assert!(after[124_000].abs() < 1e-9, "the trimmed end is gone");
+
+    // Undo, then delete 0.5..1.0 s: what followed moves half a second
+    // earlier.
+    s.doc.undo();
+    s.edit_audio(id, Some((0.5, 1.0)), crate::AudioEdit::Delete)
+        .unwrap();
+    wait(&mut s, "delete", |s| !s.audio_edit_busy());
+    let cut = read_wav(&export_to(&mut s, &dir.path("c.wav"), 48_000).unwrap());
+    assert!(
+        (cut[60_000] - before[60_000]).abs() < 1e-6,
+        "before the cut"
+    );
+    assert!(
+        (cut[100_000] - before[124_000]).abs() < 1e-6,
+        "after the cut"
+    );
+    let c = first_clip(&s);
+    assert_eq!(c.start, Time::beats(2));
+    assert_eq!(c.length, Time::beats(3));
+
+    // Refusals: no selection, or a selection outside the clip's part.
+    assert!(s.edit_audio(id, None, crate::AudioEdit::Crop).is_err());
+    assert!(
+        s.edit_audio(id, Some((1.6, 1.9)), crate::AudioEdit::Crop)
+            .is_err()
+    );
+}

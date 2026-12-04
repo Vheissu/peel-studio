@@ -154,16 +154,23 @@ along the file; Fit shows all of it again. Play auditions the selection,
 or what is in view, at its true level.
 
 The edits are −3 dB and +3 dB, Normalize (loudest peak to −1 dBFS), Fade
-in, Fade out, Silence, Remove DC and Invert. The readout below shows the
+in, Fade out, Silence, Remove DC and Invert. Crop keeps only the selection
+and Delete (or the Delete key) removes it; both need a selection. The readout below shows the
 peak, RMS and DC offset of the selection and counts clipped samples.
 
 Each edit writes a new file and switches the clip to it as one undo step.
-The original file is never changed, so undo always gets it back. Edits
-keep the file's length, so the clip's timing, fades and pitch edits stay
-where they were. A selection's edges ease in and out over 5 ms so they do
-not click. All the takes of a loop recording switch together; other clips
-that use the same file keep the original. Cutting, trimming and moving
-audio inside the file are not here yet.
+The original file is never changed, so undo always gets it back. Most
+edits keep the file's length, so the clip's timing, fades and pitch edits
+stay where they were. After a crop, what the clip still plays stays at the
+same place in the song; after a delete, the clip closes up and gets
+shorter. Pitch edits move with their notes either way. A selection's edges
+ease in and out over 5 ms so they do not click, and a delete crossfades
+its join.
+
+All the takes of a loop recording switch together; other clips that use
+the same file keep the original. Crop and Delete apply to the clip you
+opened only, and not to takes, reversed clips or clips that follow the
+song tempo.
 
 ## Clip editing
 

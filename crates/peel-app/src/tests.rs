@@ -5266,6 +5266,47 @@ fn the_audio_editor_silences_a_dragged_selection() {
     // The editor stays open on the clip, now showing the new file.
     h.frame();
     assert_eq!(h.studio.ws.sample.clip, Some(id));
+    // Delete removes a selection and the clip closes up.
+    let length = |h: &Harness| {
+        h.session()
+            .project()
+            .arrangement()
+            .clips
+            .iter()
+            .find(|c| c.id == id)
+            .unwrap()
+            .length
+    };
+    let before = length(&h);
+    h.drag(
+        vec2(plot.x + plot.w * 0.6, y),
+        vec2(plot.x + plot.w * 0.8, y),
+        6,
+    );
+    assert!(h.studio.ws.sample.selection.is_some());
+    named_key(&mut h, peel_ui::NamedKey::Delete, peel_ui::KeyCode::Delete);
+    assert!(h.session().audio_edit_busy(), "Delete started");
+    assert_eq!(
+        h.studio.ws.sample.selection, None,
+        "the selection went with it"
+    );
+    let t0 = std::time::Instant::now();
+    while h.session().audio_edit_busy() {
+        assert!(t0.elapsed().as_secs() < 10, "delete never finished");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.frame();
+    }
+    assert_eq!(h.session().doc.undo_label(), Some("Delete audio"));
+    assert!(length(&h) < before, "shorter by the cut");
+    assert!(
+        h.session()
+            .project()
+            .arrangement()
+            .clips
+            .iter()
+            .any(|c| c.id == id),
+        "the clip itself stays"
+    );
     named_key(&mut h, peel_ui::NamedKey::Escape, peel_ui::KeyCode::Escape);
     assert!(!h.studio.ws.sample.is_open());
     let _ = std::fs::remove_dir_all(&dir);
