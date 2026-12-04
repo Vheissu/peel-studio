@@ -31,6 +31,7 @@ pub fn open(ws: &mut Workspace, clip: Id) {
     ws.fx.close();
     ws.io_open = false;
     ws.inst.target = None;
+    ws.sample.clip = None;
     ws.pitch.clip = None;
     ws.comp.clip = Some(clip);
     ws.comp.drag = None;

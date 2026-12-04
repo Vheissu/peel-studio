@@ -31,6 +31,7 @@ mod project;
 mod rack;
 mod recorder;
 mod rename;
+mod sample_editor;
 mod script_host;
 mod scripts;
 mod settings;

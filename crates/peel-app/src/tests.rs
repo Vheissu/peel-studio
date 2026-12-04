@@ -649,7 +649,7 @@ fn playlist_clip_menus_duplicate_every_content_type() {
         clip_menu(&mut h, &source);
         let index: usize = match kind {
             0 => 7,
-            1 => 6,
+            1 => 7,
             _ => 4,
         };
         h.click(W::new("pl-clip-menu").with(("item", index)));
@@ -4894,8 +4894,8 @@ fn a_take_stack_clicks_as_its_shown_take_and_its_menu_picks_another() {
         h.studio.ws.playlist.selection,
         [ids[2]].into_iter().collect()
     );
-    // Edit pitch, Reverse, a separator, then Take 1..3.
-    h.click(W::new("pl-clip-menu").with(("item", 3usize)));
+    // Edit audio, Edit pitch, Reverse, a separator, then Take 1..3.
+    h.click(W::new("pl-clip-menu").with(("item", 4usize)));
     let arr = h.session().project().arrangement();
     let take1 = arr.clips.iter().find(|c| c.id == ids[0]).unwrap();
     assert_eq!(take1.content.take().map(|t| t.active), Some(true));
@@ -4943,7 +4943,7 @@ fn the_pitch_editor_retunes_a_dragged_note() {
         .cloned()
         .unwrap();
     clip_menu(&mut h, &clip);
-    h.click(W::new("pl-clip-menu").with(("item", 0usize)));
+    h.click(W::new("pl-clip-menu").with(("item", 1usize)));
     assert_eq!(h.studio.ws.pitch.clip, Some(id));
 
     // The notes arrive from a background analysis.
@@ -5016,8 +5016,9 @@ fn the_comp_editor_swipes_a_take_into_a_range() {
     h.studio.ws.playlist.scroll_beats = 36.0;
     h.frames(2);
     clip_menu(&mut h, &takes[2]);
-    // Edit pitch, Reverse, a separator, Take 1..3, then Comp takes.
-    h.click(W::new("pl-clip-menu").with(("item", 6usize)));
+    // Edit audio, Edit pitch, Reverse, a separator, Take 1..3, then Comp
+    // takes.
+    h.click(W::new("pl-clip-menu").with(("item", 7usize)));
     assert_eq!(h.studio.ws.comp.clip, Some(takes[2].id));
     h.frames(1);
     let row = h.rect(W::new(("comp-row", takes[2].id, 1u32)));
@@ -5145,4 +5146,88 @@ fn a_scene_learns_a_pad_from_its_menu_and_escape_cancels_learning() {
             key: 48
         })
     );
+}
+
+#[test]
+fn the_audio_editor_silences_a_dragged_selection() {
+    let mut h = Harness::new();
+    h.studio.ws.playlist.fit = 0;
+    let dir = temp_scripts_dir("sample-edit");
+    std::fs::create_dir_all(&dir).unwrap();
+    // Edits go to the scratch folder, never the user's recordings.
+    h.studio.session.set_recordings_dir(Some(dir.join("edits")));
+    let wav = dir.join("tone.wav");
+    let x: Vec<f32> = (0..48_000)
+        .map(|i| 0.4 * (std::f32::consts::TAU * 220.0 * i as f32 / 48_000.0).sin())
+        .collect();
+    peel_media::write_wav(&wav, &[&x], 48_000, peel_media::WavFormat::FLOAT32).unwrap();
+    let lane = h.session().project().arrangement().tracks[0].id;
+    let id = h
+        .studio
+        .session
+        .add_audio_clip(lane, Time::beats(40), &wav)
+        .unwrap();
+    h.studio.ws.playlist.scroll_beats = 36.0;
+    h.frames(2);
+    let clip = h
+        .session()
+        .project()
+        .arrangement()
+        .clips
+        .iter()
+        .find(|c| c.id == id)
+        .cloned()
+        .unwrap();
+    let old = match clip.content {
+        peel_document::ClipContent::Audio { asset, .. } => asset,
+        _ => unreachable!(),
+    };
+    clip_menu(&mut h, &clip);
+    h.click(W::new("pl-clip-menu").with(("item", 0usize)));
+    assert_eq!(h.studio.ws.sample.clip, Some(id));
+    // Wait for the waveform, then select the middle of the file.
+    let t0 = std::time::Instant::now();
+    while h.session().audio_peaks(old).is_none() {
+        assert!(t0.elapsed().as_secs() < 10, "audio never loaded");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.frame();
+    }
+    let plot = h.rect(W::new(("sample-plot", id)));
+    let y = plot.center().y;
+    h.drag(
+        vec2(plot.x + plot.w * 0.25, y),
+        vec2(plot.x + plot.w * 0.5, y),
+        6,
+    );
+    let (a, b) = h.studio.ws.sample.selection.expect("a selection");
+    assert!((a - 0.25).abs() < 0.02 && (b - 0.5).abs() < 0.02, "{a} {b}");
+    h.click(W::new(("sample-edit", 5usize)));
+    assert!(h.session().audio_edit_busy(), "Silence started");
+    let t0 = std::time::Instant::now();
+    while h.session().audio_edit_busy() {
+        assert!(t0.elapsed().as_secs() < 10, "edit never finished");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.frame();
+    }
+    assert_eq!(h.session().doc.undo_label(), Some("Silence"));
+    let new = match h
+        .session()
+        .project()
+        .arrangement()
+        .clips
+        .iter()
+        .find(|c| c.id == id)
+        .unwrap()
+        .content
+    {
+        peel_document::ClipContent::Audio { asset, .. } => asset,
+        _ => unreachable!(),
+    };
+    assert_ne!(new, old);
+    // The editor stays open on the clip, now showing the new file.
+    h.frame();
+    assert_eq!(h.studio.ws.sample.clip, Some(id));
+    named_key(&mut h, peel_ui::NamedKey::Escape, peel_ui::KeyCode::Escape);
+    assert!(!h.studio.ws.sample.is_open());
+    let _ = std::fs::remove_dir_all(&dir);
 }

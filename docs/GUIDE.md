@@ -142,6 +142,26 @@ original plays until the copy is ready. Edits follow the audio when the
 clip is trimmed, sliced or moved, and they are included in exports. This
 version edits pitch only, not timing, note splits or formant.
 
+## Audio editing
+
+Double-click an audio clip, or right-click it and choose Edit audio, to
+see its whole file, one lane per channel. The part the clip plays is
+bright and the rest is dimmed. Drag across the waveform to select a
+stretch, or double-click to select the clip's part; with nothing
+selected, an edit applies to the whole file.
+
+The edits are −3 dB and +3 dB, Normalize (loudest peak to −1 dBFS), Fade
+in, Fade out, Silence, Remove DC and Invert. The readout below shows the
+peak, RMS and DC offset of the selection and counts clipped samples.
+
+Each edit writes a new file and switches the clip to it as one undo step.
+The original file is never changed, so undo always gets it back. Edits
+keep the file's length, so the clip's timing, fades and pitch edits stay
+where they were. A selection's edges ease in and out over 5 ms so they do
+not click. All the takes of a loop recording switch together; other clips
+that use the same file keep the original. Cutting, trimming and moving
+audio inside the file are not here yet.
+
 ## Clip editing
 
 Right-click an arrangement clip for Duplicate, Copy or Cut. Use the Select

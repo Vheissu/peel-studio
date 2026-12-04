@@ -233,6 +233,7 @@ pub struct Workspace {
     pub pitch: crate::pitch_editor::PitchState,
     /// The comp editor for a loop recording's takes.
     pub comp: crate::comp_editor::CompState,
+    pub sample: crate::sample_editor::SampleState,
     pub rack_scroll: f32,
     /// Horizontal scroll of the step grid, in pixels.
     pub rack_scroll_x: f32,
@@ -323,6 +324,7 @@ impl Default for Workspace {
             fx: Default::default(),
             pitch: Default::default(),
             comp: Default::default(),
+            sample: Default::default(),
             rack_scroll: 0.0,
             rack_scroll_x: 0.0,
             rack_step: Time::new(1, 4),

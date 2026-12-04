@@ -352,16 +352,19 @@ impl Studio {
             ) {
                 log::error!("PEEL_AUDIO: {e}");
             }
-            if let Some(c) = self
-                .session
-                .project()
-                .arrangement()
-                .clips
-                .iter()
-                .find(|c| c.track == lane)
-            {
+            if let Some(c) = self.session.project().arrangement().clips.iter().find(|c| {
+                c.track == lane && matches!(c.content, peel_document::ClipContent::Audio { .. })
+            }) {
                 self.ws.focus = Some(Focus::Clip(c.id));
                 let id = c.id;
+                // `PEEL_EDIT_AUDIO=from-to` opens the audio editor on the
+                // clip with that stretch (seconds) selected.
+                if let Ok(sel) = std::env::var("PEEL_EDIT_AUDIO") {
+                    crate::sample_editor::open(&mut self.ws, id);
+                    self.ws.sample.selection = sel
+                        .split_once('-')
+                        .and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)));
+                }
                 if std::env::var_os("PEEL_FOLLOW").is_some() {
                     self.session.doc.edit("Follow", |p| {
                         if let Some(c) = p.arrangement_mut().clips.iter_mut().find(|c| c.id == id)
@@ -720,6 +723,9 @@ impl Studio {
         }
         if self.ws.comp.is_open() && !ui.any_popup() && ui.input.take_named(NamedKey::Escape) {
             crate::comp_editor::close(&mut self.ws);
+        }
+        if self.ws.sample.is_open() && !ui.any_popup() && ui.input.take_named(NamedKey::Escape) {
+            crate::sample_editor::close(&mut self.ws);
         }
         if self.session.pad_learning().is_some()
             && !ui.any_popup()
@@ -1472,6 +1478,7 @@ impl Studio {
         );
         crate::pitch_editor::draw(ui, sheet_area, &mut self.session, &mut self.ws);
         crate::comp_editor::draw(ui, sheet_area, &mut self.session, &mut self.ws);
+        crate::sample_editor::draw(ui, sheet_area, &mut self.session, &mut self.ws);
         crate::audio_io::draw(
             ui,
             sheet_area,

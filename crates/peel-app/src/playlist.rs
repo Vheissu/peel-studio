@@ -83,6 +83,7 @@ enum ClipAction {
     Chop,
     Take(u32),
     EditPitch,
+    EditAudio,
     Comp,
 }
 
@@ -1467,9 +1468,14 @@ fn clips(
                 }
                 st.origin = selected;
                 if resp.double_clicked {
-                    if let ClipContent::Pattern { pattern } = c.content {
-                        s.select_pattern(pattern);
-                        ws.dock = DockTab::Rack;
+                    match c.content {
+                        ClipContent::Pattern { pattern } => {
+                            s.select_pattern(pattern);
+                            ws.dock = DockTab::Rack;
+                        }
+                        // An audio clip opens on its file.
+                        ClipContent::Audio { .. } => crate::sample_editor::open(ws, c.id),
+                        ClipContent::Automation { .. } => {}
                     }
                 } else {
                     if let ClipContent::Pattern { pattern } = c.content {
@@ -1587,6 +1593,7 @@ fn clips(
                     ]);
                 }
                 ClipContent::Audio { reversed, .. } => entries.extend([
+                    (MenuItem::new("Edit audio"), ClipAction::EditAudio),
                     (MenuItem::new("Edit pitch"), ClipAction::EditPitch),
                     (
                         MenuItem::new(if reversed { "Play forwards" } else { "Reverse" }),
@@ -1752,6 +1759,7 @@ fn clips(
                     });
                 }
                 ClipAction::EditPitch => crate::pitch_editor::open(ws, c.id),
+                ClipAction::EditAudio => crate::sample_editor::open(ws, c.id),
                 ClipAction::Comp => crate::comp_editor::open(ws, c.id),
                 ClipAction::Render => {
                     if let Err(e) = s.render_clip_to_audio(c.id) {
