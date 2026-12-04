@@ -5047,8 +5047,18 @@ fn the_comp_editor_swipes_a_take_into_a_range() {
     named_key(&mut h, peel_ui::NamedKey::Space, peel_ui::KeyCode::Space);
     assert!(h.session().is_playing());
     named_key(&mut h, peel_ui::NamedKey::Space, peel_ui::KeyCode::Space);
+    // Solo plays one take across the comp without editing it.
+    let rev = h.session().doc.revision();
+    h.click(W::new(("comp-solo", takes[2].id, 2u32)));
+    assert_eq!(h.session().take_audition(), Some((takes[2].id, 2)));
+    assert_eq!(h.session().doc.revision(), rev);
+    h.click(W::new(("comp-solo", takes[2].id, 2u32)));
+    assert_eq!(h.session().take_audition(), None);
+    h.click(W::new(("comp-solo", takes[2].id, 1u32)));
     named_key(&mut h, peel_ui::NamedKey::Escape, peel_ui::KeyCode::Escape);
     assert!(!h.studio.ws.comp.is_open());
+    h.frame();
+    assert_eq!(h.session().take_audition(), None, "closing ends the solo");
 }
 
 #[test]

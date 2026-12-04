@@ -56,6 +56,10 @@ const GRID: f64 = 0.25;
 
 pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
     let Some(clip) = ws.comp.clip else {
+        // A solo ends with the sheet, however it closed.
+        if s.take_audition().is_some() {
+            s.set_take_audition(None);
+        }
         return;
     };
     let arr = s.project().arrangement();
@@ -135,7 +139,7 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
         let mut body = body.shrink2(14.0, 12.0);
         let foot = body.cut_bottom(28.0);
         let ruler = body.cut_top(20.0);
-        let gutter_w = 64.0;
+        let gutter_w = 86.0;
         // The result lane on top, then one row per take filling the rest.
         let result = Rect {
             x: body.x + gutter_w,
@@ -202,12 +206,18 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
             Align::Start,
         );
         ui.scene.rect(result, 3.0, t.well);
+        // During a solo the comp is not what plays: dim it and say so.
+        let solo = s.take_audition().map(|(_, n)| n);
         for p in pieces.iter().filter(|p| p.active) {
             let pr = Rect {
                 x: x_of(p.start) + 1.0,
                 w: (x_of(p.end) - x_of(p.start) - 2.0).max(1.0),
                 ..result.shrink2(0.0, 3.0)
             };
+            if solo.is_some() {
+                ui.scene.outline(pr, 2.0, 1.0, t.accent.alpha(0.5));
+                continue;
+            }
             ui.scene.rect(pr, 2.0, t.accent);
             if pr.w > 24.0 {
                 ui.text(
@@ -220,6 +230,15 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
             }
         }
 
+        if let Some(n) = solo {
+            ui.text(
+                result.shrink2(8.0, 0.0),
+                &format!("Soloing take {n}. The comp is unchanged."),
+                t.caption,
+                t.text,
+                Align::Start,
+            );
+        }
         let peaks = s.audio_peaks(asset);
         let tempo = TempoMap::from_segments(&s.project().tempo);
         let rate = s.sample_rate() as f64;
@@ -235,15 +254,38 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
                 h: row_h,
                 ..plot
             };
-            ui.text(
-                Rect {
-                    x: body.x,
-                    w: gutter_w - 8.0,
-                    ..rr
+            // Solo: hear this take across the whole comp, unchanged.
+            let soloed = s.take_audition().is_some_and(|(_, k)| k == n);
+            let mut gut = Rect {
+                x: body.x,
+                w: gutter_w - 6.0,
+                ..rr
+            };
+            let solo_r = Rect::from_center(gut.cut_right(24.0).center(), 24.0, 22.0);
+            let solo = ui.icon_button(
+                W::new(("comp-solo", clip, n)),
+                solo_r,
+                icons::HEADPHONES,
+                soloed,
+                None,
+            );
+            ui.name(&solo, &format!("Solo take {n}"));
+            ui.tooltip(
+                &solo,
+                if soloed {
+                    "Back to the comp"
+                } else {
+                    "Hear this take all the way through"
                 },
+            );
+            if solo.clicked {
+                s.set_take_audition(if soloed { None } else { Some((clip, n)) });
+            }
+            ui.text(
+                gut,
                 &format!("Take {n}"),
                 t.label,
-                t.text_dim,
+                if soloed { t.accent } else { t.text_dim },
                 Align::Start,
             );
             ui.scene.rect(rr.shrink2(0.0, 1.0), 2.0, t.well);

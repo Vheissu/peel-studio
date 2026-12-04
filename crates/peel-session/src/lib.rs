@@ -129,6 +129,9 @@ pub struct Session {
     play_start: f64,
     /// Seeks sent to the engine, to tell when its position has caught up.
     seeks_sent: u64,
+    /// A take heard across its whole comp without changing the comp:
+    /// a clip of the comp and the take number.
+    audition: Option<(Id, u32)>,
     /// Where the last seek or stop sent the playhead, reported until the
     /// engine applies it.
     seek_target: f64,
@@ -236,6 +239,7 @@ impl Session {
             engine_started: false,
             play_start: 0.0,
             seeks_sent: 0,
+            audition: None,
             seek_target: 0.0,
             metronome: false,
             count_in: 0,
@@ -620,7 +624,9 @@ impl Session {
             );
         }
         let samples = self.clip_samples();
-        let performance = self.performance_project();
+        let performance = self
+            .performance_project()
+            .or_else(|| self.audition_project());
         let (mut plan, index) = compile(
             performance.as_ref().unwrap_or(self.doc.project()),
             &CompileContext {
@@ -905,6 +911,38 @@ impl Session {
         } else {
             tele.beat()
         }
+    }
+
+    /// Plays take `number` across the comp of `clip` without changing
+    /// the comp (the comp editor's solo), or the comp itself with `None`.
+    pub fn set_take_audition(&mut self, audition: Option<(Id, u32)>) {
+        if self.audition != audition {
+            self.audition = audition;
+            self.synced = None;
+        }
+    }
+
+    pub fn take_audition(&self) -> Option<(Id, u32)> {
+        self.audition
+    }
+
+    /// The project with the auditioned take playing across its comp.
+    fn audition_project(&self) -> Option<Project> {
+        let (clip, number) = self.audition?;
+        let arr = self.doc.project().arrangement();
+        let family = arr.comp_family(clip);
+        if family.is_empty() {
+            return None;
+        }
+        let mut p = self.doc.project().clone();
+        for c in &mut p.arrangement_mut().clips {
+            if let Some(t) = c.content.take()
+                && family.contains(&t.group)
+            {
+                c.muted = t.number != number;
+            }
+        }
+        Some(p)
     }
 
     /// Where the last seek or play started (Stop returns here).
@@ -2070,6 +2108,70 @@ mod seek_race_tests {
         s.play();
         assert_eq!(s.start_position(), 8.0);
         s.stop();
+    }
+
+    #[test]
+    fn a_take_audition_unmutes_that_take_across_its_comp_only() {
+        let mut p = crate::template::beat_and_melody();
+        let lane = p.arrangement().tracks[0].id;
+        let track = p.mixer.master().id;
+        let (asset, group) = (Id::new(), Id::new());
+        let arr = p.arrangement_mut();
+        for n in 1..=2u32 {
+            let mut content = peel_document::ClipContent::audio(asset, track);
+            if let peel_document::ClipContent::Audio { take, .. } = &mut content {
+                *take = Some(peel_document::Take {
+                    group,
+                    number: n,
+                    active: n == 2,
+                    comp: None,
+                });
+            }
+            arr.clips.push(peel_document::Clip {
+                id: Id::new(),
+                track: lane,
+                start: peel_document::Time::beats(40),
+                length: peel_document::Time::beats(8),
+                offset: peel_document::Time::ZERO,
+                muted: n != 2,
+                content,
+            });
+        }
+        let first = arr.clips[arr.clips.len() - 2].id;
+        arr.comp_take(
+            first,
+            peel_document::Time::beats(42),
+            peel_document::Time::beats(44),
+            1,
+        );
+        let mut s = Session::new_silent(p);
+        assert!(s.audition_project().is_none());
+        s.set_take_audition(Some((first, 1)));
+        let heard = s.audition_project().unwrap();
+        for c in &heard.arrangement().clips {
+            match c.content.take() {
+                Some(t) => assert_eq!(c.muted, t.number != 1),
+                None => {
+                    let orig = s
+                        .project()
+                        .arrangement()
+                        .clips
+                        .iter()
+                        .find(|x| x.id == c.id)
+                        .unwrap()
+                        .muted;
+                    assert_eq!(c.muted, orig, "other clips untouched");
+                }
+            }
+        }
+        // The document itself is unchanged.
+        assert!(
+            s.project().arrangement().clips.iter().any(|c| c
+                .content
+                .take()
+                .is_some_and(|t| t.number == 1)
+                && c.muted)
+        );
     }
 
     #[test]
