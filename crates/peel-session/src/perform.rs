@@ -49,6 +49,114 @@ pub(crate) struct Performance {
     salt: u64,
     /// The launch settings the queued launches were planned with.
     planned_with: Vec<SlotLaunch>,
+    /// Per lane: stops made by hand (a stop button, a gate release), kept
+    /// so replanning a lane's chain does not undo them.
+    stops: HashMap<Id, Vec<Time>>,
+}
+
+/// What a follow chain needs to know about the project.
+struct Chainer {
+    bar: Time,
+    arr: Arc<peel_document::Arrangement>,
+    slots: HashMap<Id, Vec<Clip>>,
+    lengths: HashMap<Id, Time>,
+    salt: u64,
+}
+
+impl Chainer {
+    /// Plays `last`'s follow action (or one-shot end) forward, unless it
+    /// falls at or after `limit`. Returns the launch it queues, if any.
+    fn step(&self, lane: Id, last: &mut Launch, limit: Time) -> Option<Launch> {
+        if last.followed {
+            return None;
+        }
+        let src = last.template.content.source_id()?;
+        let opts = self.arr.launch_for(lane, src);
+        let len = self
+            .lengths
+            .get(&last.template.id)
+            .copied()
+            .unwrap_or(last.template.length);
+        let once = (opts.mode == LaunchMode::OneShot).then(|| last.start + len);
+        let Some(f) = opts.follow else {
+            if last.stop.is_none() && once.is_some() {
+                last.stop = once;
+                last.auto_stop = true;
+            }
+            last.followed = true;
+            return None;
+        };
+        let at = last.start + times(self.bar, f.after_bars.max(1));
+        if at >= limit {
+            // Picked up again when the limit moves on.
+            if last.stop.is_none() && once.is_some() {
+                last.stop = once;
+                last.auto_stop = true;
+            }
+            return None;
+        }
+        if last.stop.is_none_or(|s| last.auto_stop || s > at) {
+            last.stop = Some(once.map_or(at, |o| o.min(at)));
+            last.auto_stop = true;
+        }
+        last.followed = true;
+        let lane_slots = self.slots.get(&lane).map(Vec::as_slice).unwrap_or(&[]);
+        let here = lane_slots.iter().position(|c| c.id == last.template.id);
+        let n = lane_slots.len();
+        let pick = match (f.action, here) {
+            (_, _) if n == 0 => None,
+            (FollowAction::Stop, _) => None,
+            (FollowAction::First, _) => Some(0),
+            (FollowAction::Next, Some(i)) => Some((i + 1) % n),
+            (FollowAction::Previous, Some(i)) => Some((i + n - 1) % n),
+            (FollowAction::Random, _) => Some(roll(self.salt, lane, at, n)),
+            (FollowAction::Other, Some(i)) if n > 1 => {
+                Some((i + 1 + roll(self.salt, lane, at, n - 1)) % n)
+            }
+            (_, here) => here,
+        }?;
+        Some(Launch {
+            template: lane_slots[pick].clone(),
+            start: at,
+            stop: None,
+            followed: false,
+            chained: true,
+            auto_stop: false,
+        })
+    }
+
+    /// Chains the last launch of `list` forward until `limit`.
+    fn run(&self, lane: Id, list: &mut Vec<Launch>, limit: Time) {
+        for _ in 0..512 {
+            let Some(last) = list.last_mut() else {
+                return;
+            };
+            match self.step(lane, last, limit) {
+                Some(next) => list.push(next),
+                None => return,
+            }
+        }
+    }
+}
+
+/// Ends `l` at `at` as a hand-made stop would, unless it already ends
+/// sooner; nothing follows from it.
+fn cap(l: &mut Launch, at: Time) {
+    if l.stop.is_none_or(|s| s > at) {
+        l.stop = Some(at);
+        l.auto_stop = false;
+    }
+    l.followed = true;
+}
+
+/// Lets a launch be planned again from its settings, unless a stop made
+/// by hand ends it.
+fn reopen(l: &mut Launch) {
+    if l.stop.is_none() || l.auto_stop {
+        l.stop = None;
+        l.followed = false;
+        l.auto_stop = false;
+    }
 }
 
 /// A launchable clip in the performance grid.
@@ -303,8 +411,10 @@ impl Session {
         };
         self.begin_performance();
         let perf = self.perform.as_mut().expect("performing");
-        // Queued launches that never get to play are not part of a capture.
+        // Queued launches that never get to play are not part of a capture,
+        // and a launch replaces the stops queued after it.
         perf.log.retain(|(k, l)| !(*k == lane && l.start >= at));
+        perf.stops.entry(lane).or_default().retain(|t| *t < at);
         let list = perf.lanes.entry(lane).or_default();
         // Anything still queued for this lane is replaced; what plays stops
         // where the new clip starts.
@@ -389,29 +499,56 @@ impl Session {
     /// stops made by hand stay.
     fn rechain_lane(&mut self, lane: Id) {
         let now = Time::from_f64(self.position().max(0.0), 960);
+        let Some(chainer) = self.chainer() else {
+            return;
+        };
         let Some(perf) = self.perform.as_mut() else {
             return;
         };
+        let horizon = perf.horizon;
         let Some(list) = perf.lanes.get_mut(&lane) else {
             return;
         };
-        let dropped: Vec<(Time, Id)> = list
+        // What has started stays; of what is queued, only launches made by
+        // hand stay. Stops made by hand are kept as events.
+        let old = std::mem::take(list);
+        let dropped: Vec<(Time, Id)> = old
             .iter()
             .filter(|l| l.chained && l.start > now)
             .map(|l| (l.start, l.template.id))
             .collect();
-        list.retain(|l| !(l.chained && l.start > now));
-        // Still open, or ended by its own settings later on: plan it again.
-        if let Some(last) = list.last_mut()
-            && match last.stop {
-                None => true,
-                Some(s) => last.auto_stop && s > now,
-            }
-        {
-            last.stop = None;
-            last.followed = false;
-            last.auto_stop = false;
+        let (mut out, rest): (Vec<Launch>, Vec<Launch>) =
+            old.into_iter().partition(|l| l.start <= now);
+        enum Event {
+            Launch(Box<Launch>),
+            Stop,
         }
+        let stops = perf.stops.entry(lane).or_default();
+        stops.retain(|t| *t > now);
+        let mut events: Vec<(Time, Event)> = rest
+            .into_iter()
+            .filter(|l| !l.chained)
+            .map(|l| (l.start, Event::Launch(Box::new(l))))
+            .chain(stops.iter().map(|t| (*t, Event::Stop)))
+            .collect();
+        events.sort_by_key(|(t, _)| *t);
+        // Play the chain forward between the events, each capping what
+        // came before it.
+        if let Some(last) = out.last_mut() {
+            reopen(last);
+        }
+        for (at, event) in events {
+            chainer.run(lane, &mut out, at);
+            if let Some(last) = out.last_mut() {
+                cap(last, at);
+            }
+            if let Event::Launch(mut l) = event {
+                reopen(&mut l);
+                out.push(*l);
+            }
+        }
+        chainer.run(lane, &mut out, horizon);
+        *list = out;
         perf.log
             .retain(|(k, l)| !(*k == lane && dropped.contains(&(l.start, l.template.id))));
         // A settings change never starts the transport.
@@ -572,11 +709,23 @@ impl Session {
     /// lane's last launch that has no stop yet gets one, and a follow
     /// action queues the slot it picks.
     fn chain_follows(&mut self) {
+        let Some(chainer) = self.chainer() else {
+            return;
+        };
+        let Some(perf) = self.perform.as_mut() else {
+            return;
+        };
+        let horizon = perf.horizon;
+        for (lane, list) in perf.lanes.iter_mut() {
+            chainer.run(*lane, list, horizon);
+        }
+    }
+
+    fn chainer(&self) -> Option<Chainer> {
+        let perf = self.perform.as_ref()?;
         let p = self.doc.project();
-        let bar = p.time_signature.bar_length();
         let arr = p.arrangement().clone();
-        let slots: HashMap<Id, Vec<Clip>> = lane_slots(p).into_iter().collect();
-        let lengths: HashMap<Id, Time> = arr
+        let lengths = arr
             .clips
             .iter()
             .map(|c| {
@@ -589,77 +738,13 @@ impl Session {
                 (c.id, len.max(Time::new(1, 4)))
             })
             .collect();
-        let Some(perf) = self.perform.as_mut() else {
-            return;
-        };
-        let (horizon, salt) = (perf.horizon, perf.salt);
-        for (lane, list) in perf.lanes.iter_mut() {
-            let lane_slots = slots.get(lane).map(Vec::as_slice).unwrap_or(&[]);
-            for _ in 0..512 {
-                let Some(last) = list.last_mut() else {
-                    break;
-                };
-                if last.followed {
-                    break;
-                }
-                let Some(src) = last.template.content.source_id() else {
-                    break;
-                };
-                let opts = arr.launch_for(*lane, src);
-                let len = lengths
-                    .get(&last.template.id)
-                    .copied()
-                    .unwrap_or(last.template.length);
-                let once = (opts.mode == LaunchMode::OneShot).then(|| last.start + len);
-                let Some(f) = opts.follow else {
-                    if last.stop.is_none() && once.is_some() {
-                        last.stop = once;
-                        last.auto_stop = true;
-                    }
-                    last.followed = true;
-                    break;
-                };
-                let at = last.start + times(bar, f.after_bars.max(1));
-                if at >= horizon {
-                    // Picked up again when the horizon moves on.
-                    if last.stop.is_none() && once.is_some() {
-                        last.stop = once;
-                        last.auto_stop = true;
-                    }
-                    break;
-                }
-                if last.stop.is_none_or(|s| last.auto_stop || s > at) {
-                    last.stop = Some(once.map_or(at, |o| o.min(at)));
-                    last.auto_stop = true;
-                }
-                last.followed = true;
-                let here = lane_slots.iter().position(|c| c.id == last.template.id);
-                let n = lane_slots.len();
-                let pick = match (f.action, here) {
-                    (_, _) if n == 0 => None,
-                    (FollowAction::Stop, _) => None,
-                    (FollowAction::First, _) => Some(0),
-                    (FollowAction::Next, Some(i)) => Some((i + 1) % n),
-                    (FollowAction::Previous, Some(i)) => Some((i + n - 1) % n),
-                    (FollowAction::Random, _) => Some(roll(salt, *lane, at, n)),
-                    (FollowAction::Other, Some(i)) if n > 1 => {
-                        Some((i + 1 + roll(salt, *lane, at, n - 1)) % n)
-                    }
-                    (_, here) => here,
-                };
-                let Some(k) = pick else {
-                    break;
-                };
-                list.push(Launch {
-                    template: lane_slots[k].clone(),
-                    start: at,
-                    stop: None,
-                    followed: false,
-                    chained: true,
-                    auto_stop: false,
-                });
-            }
-        }
+        Some(Chainer {
+            bar: p.time_signature.bar_length(),
+            slots: lane_slots(p).into_iter().collect(),
+            lengths,
+            arr,
+            salt: perf.salt,
+        })
     }
 
     /// Stops a lane on the next bar.
@@ -673,6 +758,9 @@ impl Session {
             return;
         };
         perf.log.retain(|(k, l)| !(*k == lane && l.start >= at));
+        let stops = perf.stops.entry(lane).or_default();
+        stops.retain(|t| *t < at);
+        stops.push(at);
         if let Some(list) = perf.lanes.get_mut(&lane) {
             list.retain(|l| l.start < at);
             for l in list.iter_mut() {
@@ -1083,6 +1171,62 @@ mod tests {
         s.doc.undo();
         s.poll_midi();
         assert!(s.io.bridge.pads.take(9, 40, true), "back with an undo");
+    }
+
+    #[test]
+    fn replanning_keeps_stops_and_launches_made_by_hand() {
+        let (mut s, lane, a, b) = two_slots();
+        let next = Some(Follow {
+            after_bars: 1,
+            action: FollowAction::Next,
+        });
+        s.set_slot_launch(lane, a, LaunchMode::Trigger, next);
+        s.set_slot_launch(lane, b, LaunchMode::Trigger, next);
+        s.launch(lane, a);
+        // A stop by hand on a queued follow launch survives a replan.
+        s.stop_lane_at(lane, Time::beats(10));
+        let stopped = launches(&s, lane);
+        assert_eq!(stopped.last().unwrap().2, Some(Time::beats(10)));
+        s.rechain_lane(lane);
+        assert_eq!(launches(&s, lane), stopped, "unchanged by a replan");
+
+        // A chained launch before one queued by hand is planned again.
+        let (mut s, lane, a, b) = two_slots();
+        s.set_slot_launch(lane, a, LaunchMode::Trigger, next);
+        s.launch(lane, a);
+        s.launch_at(lane, a, Time::beats(8));
+        let before = launches(&s, lane);
+        assert_eq!(
+            before[1],
+            (b, Time::beats(4), Some(Time::beats(8))),
+            "{before:?}"
+        );
+        s.rechain_lane(lane);
+        let after = launches(&s, lane);
+        assert_eq!(
+            after[1],
+            (b, Time::beats(4), Some(Time::beats(8))),
+            "{after:?}"
+        );
+        assert_eq!(after[2].0, a);
+        assert_eq!(after[2].1, Time::beats(8));
+
+        // A one-shot that has already ended still hands on to its follow.
+        let (mut s, lane, a, b) = two_slots();
+        let later = Some(Follow {
+            after_bars: 2,
+            action: FollowAction::Next,
+        });
+        s.set_slot_launch(lane, a, LaunchMode::OneShot, later);
+        s.launch(lane, a);
+        let first = launches(&s, lane);
+        assert_eq!(first[1].0, b);
+        assert_eq!(first[1].1, Time::beats(8));
+        s.seek(5.0);
+        s.rechain_lane(lane);
+        let after = launches(&s, lane);
+        assert_eq!(after.len(), 2, "{after:?}");
+        assert_eq!(after[1], (b, Time::beats(8), None));
     }
 
     #[test]
