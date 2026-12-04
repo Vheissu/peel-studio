@@ -22,6 +22,8 @@ struct Fit {
     title_w: f32,
     /// View as an icon with its caret, no label.
     view_icon: bool,
+    /// Punch and count-in in the bar (the Transport menu always has them).
+    rec_opts: bool,
 }
 
 impl Fit {
@@ -38,6 +40,7 @@ impl Fit {
                 _ => 0.0,
             },
             view_icon: n >= 7,
+            rec_opts: n < 8,
         }
     }
 
@@ -62,12 +65,21 @@ impl Fit {
             + 34.0 * 3.0
             + 13.0
             + 30.0
+            + if self.rec_opts { 48.0 } else { 0.0 }
             + 4.0
             + if self.wind { 60.0 } else { 0.0 }
     }
 
     fn time(&self) -> f32 {
-        4.0 + self.pos_w() + 13.0 + 88.0 + 13.0 + 40.0 + 13.0 + 30.0 + 44.0 + 4.0
+        4.0 + self.pos_w()
+            + 13.0
+            + 88.0
+            + 13.0
+            + 40.0
+            + 13.0
+            + 30.0
+            + if self.rec_opts { 44.0 } else { 0.0 }
+            + 4.0
     }
 
     fn pos_w(&self) -> f32 {
@@ -135,10 +147,10 @@ pub fn draw(ui: &mut Ui, r: Rect, win: &WindowControl, studio: &mut Studio) {
     let mut logo_shown = true;
     let (fit, strip) = match strip {
         None => (
-            (0..=7)
+            (0..=8)
                 .map(|n| Fit::level(n, title_w))
                 .find(|f| fits(f, 0.0))
-                .unwrap_or_else(|| Fit::level(7, title_w)),
+                .unwrap_or_else(|| Fit::level(8, title_w)),
             None,
         ),
         Some((full, full_w, compact, compact_w)) => {
@@ -148,12 +160,12 @@ pub fn draw(ui: &mut Ui, r: Rect, win: &WindowControl, studio: &mut Studio) {
             {
                 Some(f) => (f, Some(full)),
                 None => (
-                    (0..=7)
+                    (0..=8)
                         .map(|n| Fit::level(n, title_w))
                         .find(|f| fits(f, compact_w))
                         .unwrap_or_else(|| {
                             logo_shown = false;
-                            Fit::level(7, title_w)
+                            Fit::level(8, title_w)
                         }),
                     Some(compact),
                 ),
@@ -488,6 +500,45 @@ fn playback(ui: &mut Ui, r: Rect, studio: &mut Studio, fit: Fit) {
     if lp.clicked && song {
         studio.session.set_looping(!looping);
     }
+
+    // Punch: recorded takes keep only the loop range.
+    if !fit.rec_opts {
+        return;
+    }
+    let punch = studio.session.punch();
+    let pr = row.cut_left(48.0).shrink2(3.0, 3.0);
+    let pb = ui.interact_button(W::new("punch"), pr, "Punch");
+    ui.describe_node(
+        pb.id,
+        peel_ui::Semantics::patch().value(if punch { "On" } else { "Off" }),
+    );
+    let hot = ui.animate_bool(W::new("punch"), pb.hovered);
+    if punch {
+        ui.scene.rect(pr, t.radius_m, t.accent);
+    } else if hot > 0.0 {
+        ui.scene.rect(pr, t.radius_m, t.control.alpha(hot));
+    }
+    let ink = if punch {
+        t.text_on_accent
+    } else {
+        t.text_dim.mix(t.text, hot)
+    };
+    ui.text(pr, "Punch", t.caption, ink, Align::Center);
+    ui.tooltip(
+        &pb,
+        if punch {
+            "Punch: takes keep only the loop range"
+        } else {
+            "Punch in and out at the loop range"
+        },
+    );
+    if pb.hovered {
+        ui.set_cursor(peel_ui::CursorIcon::Pointer);
+    }
+    ui.focus_ring(pb.id, pr, t.radius_m);
+    if pb.clicked {
+        studio.session.set_punch(!punch);
+    }
 }
 
 /// Position, tempo, time signature and metronome, in one well.
@@ -688,6 +739,9 @@ fn time(ui: &mut Ui, r: Rect, studio: &mut Studio, fit: Fit) {
     }
 
     // Count-in before recording, in bars.
+    if !fit.rec_opts {
+        return;
+    }
     let bars = studio.prefs.count_in;
     let ci_r = row.cut_left(44.0);
     let ci_txt = match bars {

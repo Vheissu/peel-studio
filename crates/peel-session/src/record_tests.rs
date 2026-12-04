@@ -154,6 +154,69 @@ fn the_length_follows_the_tempo_map() {
     assert_eq!(length, Time::beats(2));
 }
 
+#[test]
+fn punch_keeps_the_part_of_a_take_inside_the_range() {
+    let tempo = TempoMap::constant(120.0);
+    let take = (Time::beats(2), Time::beats(8), Time::ZERO);
+    let (start, length, offset) = punch_window(&tempo, take, (4.0, 8.0)).unwrap();
+    assert_eq!((start, length), (Time::beats(4), Time::beats(4)));
+    assert_eq!(
+        offset,
+        Time::beats(2),
+        "one second of audio cut from the head"
+    );
+    // A range that covers the whole take leaves it alone.
+    assert_eq!(punch_window(&tempo, take, (0.0, 20.0)), Some(take));
+    // Only the tail is cut.
+    let (start, length, offset) = punch_window(&tempo, take, (0.0, 5.0)).unwrap();
+    assert_eq!(
+        (start, length, offset),
+        (Time::beats(2), Time::beats(3), Time::ZERO)
+    );
+    // No overlap, or only touching: nothing to place.
+    assert_eq!(punch_window(&tempo, take, (10.0, 12.0)), None);
+    assert_eq!(punch_window(&tempo, take, (0.0, 2.0)), None);
+}
+
+#[test]
+fn punch_offsets_follow_tempo_changes_and_keep_an_existing_offset() {
+    use peel_document::TempoSegment;
+    // 120 BPM to beat 4, then 60 BPM.
+    let segs = [
+        TempoSegment {
+            start: Time::ZERO,
+            bpm: 120.0,
+            ramp_to: None,
+        },
+        TempoSegment {
+            start: Time::beats(4),
+            bpm: 60.0,
+            ramp_to: None,
+        },
+    ];
+    let tempo = TempoMap::from_segments(&segs);
+    // A take from beat 2 punched in at beat 6: two beats at 120 (1 s) plus
+    // two at 60 (2 s) are skipped, three beats at the 60 BPM start.
+    let take = (Time::beats(2), Time::beats(8), Time::ZERO);
+    let (start, _, offset) = punch_window(&tempo, take, (6.0, 9.0)).unwrap();
+    assert_eq!((start, offset), (Time::beats(6), Time::beats(3)));
+    let clip = peel_document::Clip {
+        id: Id::new(),
+        track: Id::new(),
+        start,
+        length: Time::beats(3),
+        offset,
+        muted: false,
+        content: ClipContent::Pattern { pattern: Id::new() },
+    };
+    assert!((crate::compile::clip_source_start_seconds(&tempo, &clip) - 3.0).abs() < 1e-9);
+    // A take already trimmed at the song start keeps that audio skipped:
+    // half a beat at 120 (0.25 s) plus the 1 s of the punch.
+    let take = (Time::ZERO, Time::beats(4), Time::new(1, 2));
+    let (_, _, offset) = punch_window(&tempo, take, (2.0, 4.0)).unwrap();
+    assert_eq!(offset, Time::new(5, 2));
+}
+
 // ---------------------------------------------------------------------
 // The whole path
 // ---------------------------------------------------------------------
@@ -797,4 +860,55 @@ fn a_count_in_holds_the_take_until_the_music_starts() {
     );
     s.stop();
     assert_eq!(recorded_clips(&s).len(), 1);
+}
+
+#[test]
+fn a_punched_take_keeps_the_whole_pass_in_its_file() {
+    let dir = Scratch::new();
+    let (mut s, mut input, lane) = rig(&dir);
+    s.arm_lane(lane, true);
+    s.doc.edit("Loop", |p| {
+        p.arrangement_mut().loop_range = Some((Time::new(33, 4), Time::new(37, 4)))
+    });
+    s.set_punch(true);
+    assert_eq!(s.punch_range(), Some((8.25, 9.25)));
+    s.seek(8.0);
+    s.start_recording().expect("start");
+    wait(&mut s, "the transport", transport_running);
+    let signal = ramp(96_000);
+    feed(&mut input, &signal);
+    let snap = s.engine.input().capture_start().expect("snapshot");
+    let ids = s.stop_recording();
+    assert_eq!(ids.len(), 1);
+    let clip = recorded_clips(&s).remove(0);
+    assert_eq!(
+        (clip.start, clip.length),
+        (Time::new(33, 4), Time::beats(1))
+    );
+    // The clip's first frame is the one recorded at the punch-in.
+    let take_start = take_start_beat(&tempo(&s), &snap, 0.0);
+    let skip = crate::compile::clip_source_start_seconds(&tempo(&s), &clip);
+    assert!(
+        (skip - (8.25 - take_start) * 0.5).abs() < 1e-3,
+        "skip {skip} take start {take_start}"
+    );
+    // The file holds everything, for moving the punch points later.
+    let asset = s.project().asset(asset_of(&clip)).unwrap();
+    assert_eq!(asset.frames, signal.len() as u64);
+}
+
+#[test]
+fn punch_without_a_loop_range_keeps_the_take_whole() {
+    let dir = Scratch::new();
+    let (mut s, mut input, lane) = rig(&dir);
+    s.arm_lane(lane, true);
+    s.set_punch(true);
+    assert_eq!(s.punch_range(), None);
+    s.seek(8.0);
+    s.start_recording().expect("start");
+    wait(&mut s, "the transport", transport_running);
+    feed(&mut input, &ramp(48_000));
+    s.stop_recording();
+    let clip = recorded_clips(&s).remove(0);
+    assert!((clip.length.as_f64() - 2.0).abs() <= 1.0 / TIME_GRID as f64);
 }

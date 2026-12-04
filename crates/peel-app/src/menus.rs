@@ -56,6 +56,8 @@ pub enum Command {
     Keys,
     Hints,
     SaveTemplate,
+    Punch,
+    CountIn,
     /// A user template by its catalog slot (see `user_templates::Library`).
     UserTemplate(usize),
 }
@@ -70,7 +72,7 @@ const USER_TEMPLATE_BASE: u32 = 3000;
 const USER_TEMPLATE_END: u32 = USER_TEMPLATE_BASE + crate::user_templates::MAX_TEMPLATES as u32;
 
 // New commands go at the end so existing ids never move.
-const SIMPLE: [Command; 30] = [
+const SIMPLE: [Command; 32] = [
     Command::NewProject,
     Command::Demo(0),
     Command::StartScreen,
@@ -101,6 +103,8 @@ const SIMPLE: [Command; 30] = [
     Command::LoopSong,
     Command::Keys,
     Command::SaveTemplate,
+    Command::Punch,
+    Command::CountIn,
 ];
 
 const DOCKS: [DockTab; 4] = [
@@ -133,7 +137,7 @@ impl Command {
             USER_TEMPLATE_BASE..USER_TEMPLATE_END => {
                 Some(Command::UserTemplate((id - USER_TEMPLATE_BASE) as usize))
             }
-            1..=30 => SIMPLE.get(id as usize - 1).copied(),
+            1..=32 => SIMPLE.get(id as usize - 1).copied(),
             _ => None,
         }
     }
@@ -338,6 +342,8 @@ pub fn bar(studio: &Studio, mac: bool) -> MenuBar {
         .shortcut(key(ShortcutKey::Space)),
     );
     transport.push(cmd(Command::Record, "Record").checked(studio.recorder.armed));
+    transport.push(cmd(Command::Punch, "Punch at loop range").checked(s.punch()));
+    transport.push(cmd(Command::CountIn, "Count-in").checked(studio.prefs.count_in > 0));
     transport.separator();
     transport.push(cmd(Command::ToStart, "Go to start").shortcut(key(ShortcutKey::Home)));
     transport.push(cmd(Command::ToEnd, "Go to end").shortcut(key(ShortcutKey::End)));
@@ -530,6 +536,14 @@ pub fn run(ui: &mut Ui, studio: &mut Studio, c: Command) {
         Command::ResetLayout => crate::layout::reset_layout(studio),
         Command::PlayStop => studio.session.toggle_play(),
         Command::Record => studio.recorder.armed = !studio.recorder.armed,
+        Command::Punch => {
+            let on = studio.session.punch();
+            studio.session.set_punch(!on);
+        }
+        Command::CountIn => {
+            studio.prefs.count_in = if studio.prefs.count_in > 0 { 0 } else { 1 };
+            studio.prefs.save();
+        }
         Command::ToStart => studio.session.seek(0.0),
         Command::ToEnd => {
             let to = studio.session.play_end();

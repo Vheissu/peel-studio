@@ -336,6 +336,13 @@ before a recording starts. The clicks sound even with the metronome off,
 the position readout counts down the beats left, and the take starts with
 the music, so nothing from the count reaches the clip. Playing without
 Record armed never counts in.
+
+**Punch** next to Loop keeps only the part of each take inside the
+arrangement's loop range. Start playback before the range for a pre-roll;
+the transport plays straight through while recording, and the clip begins
+at the punch-in. The whole pass is still in the file, so dragging the
+clip's edges out repairs a late entry or an early exit. Without a loop
+range, takes are kept whole.
 In Pattern mode, Record captures accepted hardware, computer-keyboard,
 mouse-piano and scripted notes through the same performance feed. Pitch
 bend, channel/polyphonic aftertouch and MPE slide are saved with each note,

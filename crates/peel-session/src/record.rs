@@ -127,6 +127,8 @@ pub(crate) struct RecordState {
     monitor_on: bool,
     monitor_gain: f32,
     offset_ms: f32,
+    /// Takes keep only what falls inside the loop range.
+    punch: bool,
     recordings_dir: Option<PathBuf>,
     /// The user chose an input; reopen it after the audio engine restarts.
     input_wanted: bool,
@@ -144,6 +146,7 @@ impl Default for RecordState {
             monitor_on: false,
             monitor_gain: 1.0,
             offset_ms: 0.0,
+            punch: false,
             recordings_dir: None,
             input_wanted: false,
             active: None,
@@ -258,6 +261,8 @@ struct Active {
     writer: Option<JoinHandle<WriterOutcome>>,
     path: PathBuf,
     lanes: Vec<Id>,
+    /// The punch range in force when the take began.
+    punch: Option<(f64, f64)>,
 }
 
 impl Active {
@@ -326,6 +331,29 @@ fn placement_for_take(
     // a tick because of floating point error.
     let ticks = (((end - from) * grid - 1e-6).ceil() as i64).max(1);
     Some((start, Time::new(ticks, TIME_GRID), offset))
+}
+
+/// Trims a take's `(start, length, offset)` to the punch range `[from, to)`,
+/// or `None` if they do not overlap. The offset moves by the audio cut from
+/// the head, expressed at the tempo of the new start.
+fn punch_window(
+    tempo: &TempoMap,
+    (start, length, offset): (Time, Time, Time),
+    (from, to): (f64, f64),
+) -> Option<(Time, Time, Time)> {
+    let s = start.as_f64();
+    let e = s + length.as_f64();
+    let new_s = s.max(from);
+    let new_e = e.min(to);
+    if new_e <= new_s {
+        return None;
+    }
+    let new_start = Time::from_f64(new_s, TIME_GRID);
+    let head = tempo.beat_to_seconds(new_start.as_f64()) - tempo.beat_to_seconds(s);
+    let seconds = offset.as_f64() * 60.0 / tempo.bpm_at(s) + head.max(0.0);
+    let new_offset = Time::from_f64(seconds * tempo.bpm_at(new_start.as_f64()) / 60.0, TIME_GRID);
+    let ticks = ((new_e - new_start.as_f64()) * TIME_GRID as f64).round() as i64;
+    (ticks > 0).then(|| (new_start, Time::new(ticks, TIME_GRID), new_offset))
 }
 
 /// BLAKE3 of a file, read in pieces.
@@ -575,6 +603,28 @@ impl Session {
         self.rec.offset_ms
     }
 
+    /// Punch recording: a take plays and records through, then its clip
+    /// keeps only the part inside the arrangement's loop range. The whole
+    /// pass stays in the file, so the clip's edges can be dragged out to
+    /// repair the punch points. Without a loop range takes are whole.
+    pub fn set_punch(&mut self, on: bool) {
+        self.rec.punch = on;
+    }
+
+    pub fn punch(&self) -> bool {
+        self.rec.punch
+    }
+
+    /// The range punched takes keep, if punch is on and a loop range is set.
+    pub fn punch_range(&self) -> Option<(f64, f64)> {
+        if !self.rec.punch {
+            return None;
+        }
+        let (a, b) = self.doc.project().arrangement().loop_range?;
+        let (a, b) = (a.as_f64().max(0.0), b.as_f64());
+        (b > a).then_some((a, b))
+    }
+
     /// Where takes are written, replacing the defaults described in the
     /// module documentation. `None` restores them.
     pub fn set_recordings_dir(&mut self, dir: Option<PathBuf>) {
@@ -715,6 +765,13 @@ impl Session {
             }
         };
         let lanes = self.armed_lanes();
+        let punch = self.punch_range();
+        if self.rec.punch && punch.is_none() {
+            self.notify(
+                "Punch needs a loop range, so this take is kept whole",
+                false,
+            );
+        }
         shared.arm_capture();
         self.rec.finished.clear();
         self.rec.active = Some(Active {
@@ -723,6 +780,7 @@ impl Session {
             writer: Some(writer),
             path,
             lanes,
+            punch,
         });
         // Compile the plan without the loop and the end before playing.
         self.synced = None;
@@ -877,8 +935,24 @@ impl Session {
             Some(start) => take_start_beat(&tempo, &start, f64::from(self.rec.offset_ms) / 1000.0),
             None => self.play_start,
         };
-        let Some((start, length, offset)) = placement_for_take(&tempo, start_beat, wav.seconds())
-        else {
+        let placed = placement_for_take(&tempo, start_beat, wav.seconds());
+        let placed = match (placed, active.punch) {
+            (Some(p), Some(range)) => match punch_window(&tempo, p, range) {
+                Some(p) => Some(p),
+                None => {
+                    self.notify(
+                        format!(
+                            "The take missed the punch range, so no clip was added. {}",
+                            kept(&wav.path)
+                        ),
+                        true,
+                    );
+                    return;
+                }
+            },
+            (p, _) => p,
+        };
+        let Some((start, length, offset)) = placed else {
             self.notify(
                 format!(
                     "The recording ended before the song position it belongs to. {}",
