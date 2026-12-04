@@ -169,12 +169,22 @@ impl Session {
         let secs = |f: usize| (a + f) as f64 / rate;
         let mut bounds: Vec<f64> = hits.iter().map(|&h| secs(h)).collect();
         bounds.push(secs(b - a));
+        // Slicing again replaces the slices made before within the range.
+        let (lo, hi) = (secs(0), secs(b - a));
+        let old_slice = |m: &peel_document::AudioMarker| {
+            m.end
+                .is_some_and(|e| m.start >= lo - 1e-6 && e <= hi + 1e-6)
+                && m.name
+                    .strip_prefix("Slice ")
+                    .is_some_and(|n| n.parse::<u32>().is_ok())
+        };
         let existing: Vec<String> = self
             .project()
             .asset(asset)
             .ok_or("That audio is missing")?
             .markers
             .iter()
+            .filter(|m| !old_slice(m))
             .map(|m| m.name.clone())
             .collect();
         let mut n = 0;
@@ -197,6 +207,7 @@ impl Session {
         let count = slices.len();
         self.doc.edit("Slice at transients", |p| {
             if let Some(a) = p.assets.iter_mut().find(|x| x.id == asset) {
+                a.markers.retain(|m| !old_slice(m));
                 a.markers.extend(slices);
                 a.markers.sort_by(|x, y| x.start.total_cmp(&y.start));
             }

@@ -772,7 +772,12 @@ impl Session {
         let mut n = a
             .markers
             .iter()
-            .filter(|m| m.end.is_some() == end.is_some())
+            .filter(|m| {
+                m.name
+                    .strip_prefix(kind)
+                    .and_then(|r| r.strip_prefix(' '))
+                    .is_some_and(|r| r.parse::<u32>().is_ok())
+            })
             .count()
             + 1;
         while a.markers.iter().any(|m| m.name == format!("{kind} {n}")) {

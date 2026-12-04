@@ -1477,6 +1477,20 @@ fn slicing_at_transients_makes_a_region_per_hit() {
     assert_eq!(m[3].end, Some(2.0), "the last runs to the end");
     assert_eq!(m[0].end, Some(m[1].start), "each runs to the next");
     assert_eq!(m[0].name, "Slice 1");
+    // Slicing again replaces the slices; a region of the user's stays.
+    s.add_audio_marker(a, 0.2, Some(0.4)).unwrap();
+    assert_eq!(s.slice_at_transients(a, None), Ok(4));
+    let again = s.project().asset(a).unwrap().markers.clone();
+    assert_eq!(again.len(), 5, "{again:?}");
+    assert!(
+        again
+            .iter()
+            .any(|m| m.name == "Region 1" && m.end == Some(0.4)),
+        "the user region stays, numbered among regions only"
+    );
+    assert_eq!(again.iter().filter(|m| m.name == "Slice 1").count(), 1);
+    s.doc.undo();
+    s.doc.undo();
     // Within a selection: only the hits inside it.
     s.doc.undo();
     assert_eq!(s.slice_at_transients(a, Some((0.5, 1.5))), Ok(2));

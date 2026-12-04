@@ -173,7 +173,8 @@ drops a marker at the cursor, or makes a region of the selection. They
 show in the lane under the ruler: click one to go to it (a region
 selects itself), right-click to rename or remove it. **Slice at
 transients** finds the hits in the selection (or the whole file) and adds
-a region from each to the next. **Slices to pattern** then adds a
+a region from each to the next; slicing again replaces the slices made
+before. **Slices to pattern** then adds a
 Sampler channel per region and a pattern that plays each one where it
 sits in the file, at the song's tempo, so the loop plays back from its
 slices and can be rearranged, re-pitched or processed hit by hit. **Regions to
