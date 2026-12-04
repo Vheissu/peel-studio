@@ -368,7 +368,7 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
             MenuItem::Separator,
             MenuItem::new("Regions to clips").enabled(has_regions),
             MenuItem::new("Regions to samplers").enabled(has_regions && !writing),
-            MenuItem::new("Slices to pattern").enabled(has_regions && !writing),
+            MenuItem::new("Regions to pattern").enabled(has_regions && !writing),
             MenuItem::new("Export regions…").enabled(has_regions && !writing),
         ];
         let count = |n: usize, what: &str| format!("Added {n} {what}{}", if n == 1 { "" } else { "s" });
@@ -388,7 +388,7 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
                 }
             }
             Some(5) => {
-                if let Err(e) = s.slices_to_pattern(asset) {
+                if let Err(e) = s.regions_to_pattern(clip_id) {
                     s.notify(e, true);
                 }
             }

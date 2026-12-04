@@ -17,8 +17,12 @@ pub(crate) enum RegionTarget {
     /// Left in this folder.
     Folder(PathBuf),
     /// Turned into Sampler channels (the files are working files), with a
-    /// pattern playing them at their places when `pattern` is set.
-    Samplers { pattern: bool },
+    /// pattern playing them at their places when `pattern` is set. A file
+    /// that follows the song's tempo plays at `file_bpm`.
+    Samplers {
+        pattern: bool,
+        file_bpm: Option<f64>,
+    },
 }
 
 /// One region written to disk.
@@ -119,15 +123,37 @@ impl Session {
     /// region, as one undo step once the regions are written.
     pub fn regions_to_samplers(&mut self, asset: Id) -> Result<(), String> {
         let dir = self.recordings_dir();
-        self.start_region_job(asset, dir, RegionTarget::Samplers { pattern: false })
+        let target = RegionTarget::Samplers {
+            pattern: false,
+            file_bpm: None,
+        };
+        self.start_region_job(asset, dir, target)
     }
 
-    /// Like [`regions_to_samplers`](Session::regions_to_samplers), and adds
-    /// a pattern that plays each region's channel where the region sits in
-    /// the file (at the song's tempo), so the slices play the file back.
-    pub fn slices_to_pattern(&mut self, asset: Id) -> Result<(), String> {
+    /// Like [`regions_to_samplers`](Session::regions_to_samplers) for the
+    /// file `clip` plays, and adds a pattern that plays each region's
+    /// channel where the region sounds in the clip (on the clip's beats
+    /// when it follows the song's tempo), so sliced audio plays back.
+    pub fn regions_to_pattern(&mut self, clip: Id) -> Result<(), String> {
+        let c = self
+            .project()
+            .arrangements
+            .iter()
+            .flat_map(|a| &a.clips)
+            .find(|c| c.id == clip)
+            .ok_or("That clip is gone")?;
+        let peel_document::ClipContent::Audio {
+            asset, source_bpm, ..
+        } = c.content
+        else {
+            return Err("Only audio clips have regions".into());
+        };
         let dir = self.recordings_dir();
-        self.start_region_job(asset, dir, RegionTarget::Samplers { pattern: true })
+        let target = RegionTarget::Samplers {
+            pattern: true,
+            file_bpm: source_bpm,
+        };
+        self.start_region_job(asset, dir, target)
     }
 
     /// Adds a region from each detected hit to the next, within `range`
@@ -300,7 +326,7 @@ impl Session {
                     false,
                 );
             }
-            RegionTarget::Samplers { pattern } => {
+            RegionTarget::Samplers { pattern, file_bpm } => {
                 // The file must still be in the project (the project may
                 // have changed meanwhile); otherwise nothing lands.
                 let Some(source_hash) = self.project().asset(job.source).map(|a| a.hash.clone())
@@ -332,13 +358,15 @@ impl Session {
                     .collect();
                 let added = assets.len();
                 let label = if pattern {
-                    "Slices to pattern"
+                    "Regions to pattern"
                 } else {
                     "Regions to samplers"
                 };
                 let mut pattern_id = None;
                 self.doc.edit(label, |p| {
-                    let bpm = p.tempo.first().map_or(120.0, |t| t.bpm);
+                    // A file's second is a beat at its own tempo when it
+                    // follows the song's, or at the song's otherwise.
+                    let bpm = file_bpm.unwrap_or_else(|| p.tempo.first().map_or(120.0, |t| t.bpm));
                     let bar = p.time_signature.bar_length();
                     let origin = assets
                         .iter()

@@ -5633,7 +5633,7 @@ fn the_audio_editor_menu_swaps_channels_and_trims_silence() {
         std::thread::sleep(std::time::Duration::from_millis(5));
         h.frame();
     }
-    assert_eq!(h.session().doc.undo_label(), Some("Slices to pattern"));
+    assert_eq!(h.session().doc.undo_label(), Some("Regions to pattern"));
     assert_eq!(h.session().project().patterns.len(), patterns + 1);
     // Right-click, Rename: the field takes the new name.
     let point = m.iter().find(|m| m.end.is_none()).unwrap().clone();

@@ -175,9 +175,13 @@ ruler: click one to go to it (a region selects itself), right-click to
 rename or remove it. **Slice at
 transients** finds the hits in the selection (or the whole file) and adds
 a region from each to the next; slicing again replaces the slices made
-before. **Slices to pattern** then adds a Sampler channel per region and a pattern that plays each one where it
-sits in the file, at the song's tempo, so the loop plays back from its
-slices and can be rearranged, re-pitched or processed hit by hit. **Regions to
+before. **Regions to pattern** then adds a Sampler channel per region
+and a pattern that plays each one where it sounds in the clip (on the
+clip's beats when it follows the song's tempo), so the loop plays back
+from its slices and can be rearranged, re-pitched or processed hit by
+hit. It uses every region, so remove any you don't want played first;
+each run adds a new set of channels. A reversed clip's pattern still
+plays the slices forwards, in file order. **Regions to
 clips** makes a clip of each region along the lane, **Regions to
 samplers** adds a Sampler channel playing each one, and **Export
 regions…** writes each as a WAV file (at the file's own rate, 32-bit

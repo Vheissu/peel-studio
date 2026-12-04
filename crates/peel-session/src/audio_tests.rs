@@ -1500,9 +1500,10 @@ fn slicing_at_transients_makes_a_region_per_hit() {
     s.set_recordings_dir(Some(dir.path("edits")));
     assert_eq!(s.slice_at_transients(a, None), Ok(4));
     let channels = s.project().channels.len();
-    s.slices_to_pattern(a).unwrap();
+    let clip = first_clip(&s).id;
+    s.regions_to_pattern(clip).unwrap();
     wait(&mut s, "slices", |s| !s.region_job_busy());
-    assert_eq!(s.doc.undo_label(), Some("Slices to pattern"));
+    assert_eq!(s.doc.undo_label(), Some("Regions to pattern"));
     let p = s.project();
     assert_eq!(p.channels.len(), channels + 4);
     let pat = p.pattern(s.selected_pattern()).unwrap();
@@ -1560,6 +1561,34 @@ fn slicing_at_transients_makes_a_region_per_hit() {
     s.doc.undo();
     s.doc.undo();
     assert_eq!(s.project().channels.len(), channels);
+
+    // A clip following the song's tempo from a 60 bpm file plays twice as
+    // fast at 120: its hits sound half a beat apart, and so do the notes.
+    s.doc.edit("Follow", |p| {
+        for c in &mut p.arrangement_mut().clips {
+            if let ClipContent::Audio { source_bpm, .. } = &mut c.content {
+                *source_bpm = Some(60.0);
+            }
+        }
+    });
+    let out = read_wav(&export_to(&mut s, &dir.path("stretched.wav"), 48_000).unwrap());
+    let loud = |t: f64| {
+        let i = (t * 48_000.0) as usize;
+        (out[i..i + 960].iter().map(|v| v * v).sum::<f32>() / 960.0).sqrt() > 0.1
+    };
+    // The clip starts at beat 2 (1 s); file second 0.1 is beat 2.1.
+    for t in [1.05, 1.3, 1.55, 1.8] {
+        assert!(loud(t + 0.005) && !loud(t - 0.03), "the clip's hit at {t}");
+    }
+    s.regions_to_pattern(clip).unwrap();
+    wait(&mut s, "slices", |s| !s.region_job_busy());
+    let pat = s.project().pattern(s.selected_pattern()).unwrap().clone();
+    let starts: Vec<f64> = pat.notes.iter().map(|n| n.start.as_f64()).collect();
+    for (got, want) in starts.iter().zip([0.0, 0.5, 1.0, 1.5]) {
+        assert!((got - want).abs() < 0.01, "{starts:?}");
+    }
+    s.doc.undo();
+    s.doc.undo();
     // A selection starting on a hit counts its start.
     s.doc.undo();
     assert_eq!(s.slice_at_transients(a, Some((0.1, 1.5))), Ok(3));

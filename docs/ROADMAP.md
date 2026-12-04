@@ -45,9 +45,9 @@ fades, silence, DC, polarity, reverse, channel swap and mono mix, crop,
 trim silence, delete, copy and paste, with zoom to single samples
 and auditioning, and cuts work on reversed and tempo-following clips; still to come
 there: cuts on takes, spectral repair, an operation record, and mapping regions to zones of
-one multi-sample instrument. Regions export as files and become Sampler
-channels. Markers and
-regions on audio files are done. Also still to come: dedicated Core
+one multi-sample instrument. Markers and regions on audio files are
+done, with slicing at transients; regions export as files and become
+clips, Sampler channels or a pattern that plays them back. Also still to come: dedicated Core
 Audio / WASAPI / ASIO backends, engine process isolation.
 
 ## Phase 3: plugins

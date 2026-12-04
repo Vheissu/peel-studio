@@ -66,7 +66,9 @@ web view.
 - **Recording.** Computer keyboard and MIDI keyboards (with MPE), note
   recording, and audio recording onto armed lanes with input monitoring,
   count-in, punch, loop takes and comping, plus an audio editor for
-  gain, normalize, fades, silence, crop, delete, copy and paste.
+  gain, normalize, fades, silence, reverse, crop, delete, copy and paste,
+  with markers and regions, slicing at transients, and regions as clips,
+  Sampler channels, a pattern or files.
 - **Files.** Open project format with atomic saves, autosave and crash
   recovery. MIDI import and export. WAV, MP3, FLAC and AIFF export of the
   mix or stems.
