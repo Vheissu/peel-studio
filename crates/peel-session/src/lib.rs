@@ -309,6 +309,7 @@ impl Session {
         self.poll_audio_edit();
         self.poll_stretches();
         self.poll_analyses();
+        self.replan_changed_lanes();
         self.extend_performance();
         self.poll_recording();
         for (asset, result) in self.samples.poll() {

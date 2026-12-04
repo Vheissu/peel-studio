@@ -802,3 +802,43 @@ fn an_audio_edit_moves_a_whole_comp_to_the_new_file() {
     assert!(targets.iter().all(|t| asset_of(*t) == new));
     assert_ne!(asset_of(other), new);
 }
+
+#[test]
+fn an_audio_edit_in_a_saved_project_is_managed_and_reopens() {
+    let dir = Scratch::new();
+    let wav = dir.path("steady.wav");
+    write_wav(&wav, &[&vec![0.25f32; 48_000]], 48_000, WavFormat::FLOAT32).unwrap();
+    let project = dir.path("song.peel");
+    let mut s = session();
+    let l0 = lane(&s, 0);
+    let id = s.add_audio_clip(l0, Time::ZERO, &wav).unwrap();
+    s.save(Some(project.clone())).expect("save");
+    s.edit_audio(id, None, crate::AudioEdit::Gain(-6.0))
+        .unwrap();
+    wait(&mut s, "edit", |s| !s.audio_edit_busy());
+    let (new, _) = clip_parts(&first_clip(&s));
+    let asset = s.project().asset(new).unwrap().clone();
+    assert!(asset.managed, "copied into the project's media");
+    let path = s.asset_path(&asset);
+    assert!(path.exists());
+    // The working file went once the managed copy was made.
+    let leftovers: Vec<_> = std::fs::read_dir(s.recordings_dir())
+        .map(|d| d.flatten().map(|e| e.path()).collect())
+        .unwrap_or_default();
+    assert!(
+        leftovers
+            .iter()
+            .all(|p| !p.to_string_lossy().contains("edit-")),
+        "{leftovers:?}"
+    );
+    s.doc.undo();
+    s.doc.redo();
+    let saved = s.save(None).expect("save again");
+    let mut t = session();
+    t.open(&saved).expect("reopen");
+    let (reopened, _) = clip_parts(&first_clip(&t));
+    assert_eq!(reopened, new);
+    let a = t.project().asset(new).unwrap().clone();
+    let got = peel_media::decode_file(t.asset_path(&a)).unwrap();
+    assert!((got.channels[0][100] - 0.25 * db_to_gain(-6.0)).abs() < 1e-6);
+}

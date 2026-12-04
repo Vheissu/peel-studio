@@ -5201,6 +5201,25 @@ fn the_audio_editor_silences_a_dragged_selection() {
     );
     let (a, b) = h.studio.ws.sample.selection.expect("a selection");
     assert!((a - 0.25).abs() < 0.02 && (b - 0.5).abs() < 0.02, "{a} {b}");
+    // A double-click selects the clip's part, and it survives the frames
+    // after the second press while the button is still down.
+    let c = vec2(plot.x + plot.w * 0.7, y);
+    h.move_to(c);
+    h.move_to(c);
+    h.press(0);
+    h.release(0);
+    h.ui.input.double_clicked = true;
+    h.press(0);
+    h.frames(3);
+    h.release(0);
+    h.frames(2);
+    let whole = h.studio.ws.sample.selection.expect("the clip's part");
+    assert!(whole.0 < 0.01 && whole.1 > 0.99, "{whole:?}");
+    h.drag(
+        vec2(plot.x + plot.w * 0.25, y),
+        vec2(plot.x + plot.w * 0.5, y),
+        6,
+    );
     h.click(W::new(("sample-edit", 5usize)));
     assert!(h.session().audio_edit_busy(), "Silence started");
     let t0 = std::time::Instant::now();

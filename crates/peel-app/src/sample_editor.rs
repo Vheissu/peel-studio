@@ -317,6 +317,8 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
             ws.sample.drag_from = None;
         }
         if resp.double_clicked {
+            // The second press is not the start of a drag.
+            ws.sample.drag_from = None;
             ws.sample.selection = Some((w0.max(0.0), w1.min(duration)));
         }
         if let Some((a, b)) = ws.sample.selection {
@@ -340,7 +342,9 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
 
         // Levels of the selection (or file), then what an edit touches.
         let key = (asset, ws.sample.selection);
-        if ws.sample.stats.as_ref().is_none_or(|(k, _)| *k != key)
+        // Measured once a drag settles, not on every frame of it.
+        if ws.sample.drag_from.is_none()
+            && ws.sample.stats.as_ref().is_none_or(|(k, _)| *k != key)
             && let Some(buf) = s.sample(asset)
         {
             let rate = f64::from(buf.sample_rate);

@@ -1521,7 +1521,12 @@ impl Studio {
         if self.quit {
             win.exit();
         }
-        if self.session.is_playing() {
+        // Background work that lands in the project keeps frames coming,
+        // so its result shows without waiting for input.
+        if self.session.is_playing()
+            || self.session.audio_edit_busy()
+            || self.session.render_progress().is_some()
+        {
             ui.request_repaint();
         }
         let dirty = if self.session.doc.is_dirty() {

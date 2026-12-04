@@ -47,6 +47,8 @@ pub(crate) struct Performance {
     horizon: Time,
     /// Seeds Random and Other follow actions, fresh for each performance.
     salt: u64,
+    /// The launch settings the queued launches were planned with.
+    planned_with: Vec<SlotLaunch>,
 }
 
 /// A launchable clip in the performance grid.
@@ -274,6 +276,7 @@ impl Session {
             self.stop();
             self.perform = Some(Performance {
                 salt: Id::new().as_u128() as u64,
+                planned_with: self.project().arrangement().launch.clone(),
                 ..Performance::default()
             });
             self.set_mode(PlayMode::Song);
@@ -350,7 +353,35 @@ impl Session {
                 follow,
             });
         });
-        self.rechain_lane(lane);
+        self.replan_changed_lanes();
+    }
+
+    /// Replans the lanes whose launch settings differ from the ones their
+    /// queued launches were planned with, however they changed (a menu, an
+    /// undo, a script).
+    pub(crate) fn replan_changed_lanes(&mut self) {
+        let Some(perf) = self.perform.as_ref() else {
+            return;
+        };
+        let now = &self.project().arrangement().launch;
+        if *now == perf.planned_with {
+            return;
+        }
+        let mut lanes: Vec<Id> = now
+            .iter()
+            .filter(|l| !perf.planned_with.contains(l))
+            .chain(perf.planned_with.iter().filter(|l| !now.contains(l)))
+            .map(|l| l.lane)
+            .collect();
+        lanes.sort();
+        lanes.dedup();
+        let now = now.clone();
+        if let Some(perf) = self.perform.as_mut() {
+            perf.planned_with = now;
+        }
+        for lane in lanes {
+            self.rechain_lane(lane);
+        }
     }
 
     /// Plays a lane's follow actions forward again from what is sounding
@@ -1003,6 +1034,16 @@ mod tests {
         assert_eq!(
             launches(&s, lane),
             vec![(a, Time::beats(0), Some(Time::beats(4)))]
+        );
+        // Undoing a change replans too, on the next tick.
+        s.set_slot_launch(lane, a, LaunchMode::Trigger, next);
+        assert!(launches(&s, lane).len() > 1, "following again");
+        s.doc.undo();
+        s.tick();
+        assert_eq!(
+            launches(&s, lane),
+            vec![(a, Time::beats(0), Some(Time::beats(4)))],
+            "back to Stop after a bar"
         );
         // A stop made by hand stays when settings change.
         s.set_slot_launch(lane, a, LaunchMode::Trigger, None);
