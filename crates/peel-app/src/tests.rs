@@ -5546,5 +5546,15 @@ fn the_audio_editor_menu_swaps_channels_and_trims_silence() {
         "{}",
         sec(after.end())
     );
+    // A selection becomes a clip of its own on the same lane.
+    let clips = h.session().project().arrangement().clips.len();
+    h.studio.ws.sample.selection = Some((0.1, 0.2));
+    h.click(W::new(("sample-more", id)));
+    h.click(menu.with(("item", 6usize)));
+    assert_eq!(h.session().project().arrangement().clips.len(), clips + 1);
+    assert_eq!(
+        h.session().doc.undo_label(),
+        Some("New clip from selection")
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

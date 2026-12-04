@@ -276,7 +276,7 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
         bar.cut_left(10.0);
         let more_r = bar.cut_left(ui.measure("More", t.label).x + 22.0);
         let more = ui.button(W::new(("sample-more", clip_id)), more_r, "More");
-        ui.tooltip(&more, "Reverse, channels and trimming silence");
+        ui.tooltip(&more, "Reverse, channels, trimming silence and new clips");
         let menu_id = W::new(("sample-more-menu", clip_id));
         if more.clicked {
             ui.open_popup(menu_id, more_r);
@@ -297,6 +297,8 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
             MenuItem::new("Mix to mono").enabled(stereo),
             MenuItem::Separator,
             MenuItem::new("Trim silence").enabled(trim.is_some()),
+            MenuItem::Separator,
+            MenuItem::new("New clip from selection").enabled(ws.sample.selection.is_some()),
         ];
         let mut trim_chosen = false;
         match ui.menu(menu_id, vec2(more_r.x, more_r.bottom() + 4.0), &items) {
@@ -304,6 +306,24 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
             Some(1) => chosen = Some(AudioEdit::SwapChannels),
             Some(2) => chosen = Some(AudioEdit::MixToMono),
             Some(4) if trim.is_some() => trim_chosen = true,
+            Some(6) => {
+                if let Some(range) = ws.sample.selection {
+                    match s.clip_from_audio(clip_id, range) {
+                        Ok(new) => {
+                            let p = s.project();
+                            let bar = p.time_signature.bar_length();
+                            let at = p
+                                .arrangement()
+                                .clips
+                                .iter()
+                                .find(|c| c.id == new)
+                                .map_or(0, |c| (c.start.as_f64() / bar.as_f64()).round() as i64 + 1);
+                            s.notify(format!("Added a clip at bar {at}"), false);
+                        }
+                        Err(e) => s.notify(e, true),
+                    }
+                }
+            }
             _ => {}
         }
         if busy {

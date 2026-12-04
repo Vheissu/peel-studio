@@ -162,7 +162,9 @@ selected, in at the cursor a click leaves. A paste can come from another
 clip's file; its rate and channels are matched to this one. **More**
 holds Reverse, Swap channels and Mix to mono (stereo files), and Trim
 silence, which crops the file to where its sound starts and ends (above
-−60 dBFS). The readout below shows the
+−60 dBFS). **New clip from selection** adds a clip that plays just the
+selection, with this clip's settings, on the same lane at the first bar
+after it with room; no new file is written. The readout below shows the
 peak, RMS and DC offset of the selection and counts clipped samples.
 
 Each edit writes a new file and switches the clip to it as one undo step.

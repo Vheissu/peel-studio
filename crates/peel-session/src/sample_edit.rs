@@ -654,6 +654,66 @@ impl Session {
         Ok(())
     }
 
+    /// Adds a clip that plays seconds `range` of `clip`'s file, with the
+    /// clip's settings, on the same lane at the first bar after it where
+    /// it fits. Returns the new clip.
+    pub fn clip_from_audio(&mut self, clip: Id, range: (f64, f64)) -> Result<Id, String> {
+        let (a, b) = (range.0.min(range.1).max(0.0), range.0.max(range.1));
+        if b - a < 1e-3 {
+            return Err("Select the audio for the new clip first".into());
+        }
+        let p = self.project();
+        let arr = p.arrangement();
+        let src = arr
+            .clips
+            .iter()
+            .find(|c| c.id == clip)
+            .filter(|c| matches!(c.content, ClipContent::Audio { .. }))
+            .ok_or("That is not an audio clip")?;
+        let tempo = TempoMap::from_segments(&p.tempo);
+        let bar = p.time_signature.bar_length();
+        let mut c = src.clone();
+        c.id = Id::new();
+        if let ClipContent::Audio { take, .. } = &mut c.content {
+            *take = None;
+        }
+        // Length and offset at a start, through the clip's stretch.
+        let fit = |c: &mut Clip, start: Time| {
+            c.start = start;
+            let ratio = crate::compile::stretch_ratio(&tempo, c).unwrap_or(1.0);
+            let s0 = tempo.beat_to_seconds(start.as_f64());
+            let end = Time::from_f64(tempo.seconds_to_beat(s0 + (b - a) * ratio), FINE);
+            c.length = end - start;
+            c.offset = Time::from_f64(a * ratio * tempo.bpm_at(start.as_f64()) / 60.0, FINE);
+        };
+        let mut start = src.end().ceil_to(bar);
+        for _ in 0..4096 {
+            fit(&mut c, start);
+            let blocker = arr
+                .clips
+                .iter()
+                .filter(|o| o.track == c.track && o.start < c.end() && c.start < o.end())
+                .map(Clip::end)
+                .max();
+            match blocker {
+                Some(end) => start = end.ceil_to(bar).max(start + bar),
+                None => break,
+            }
+        }
+        if let ClipContent::Audio {
+            fade_in, fade_out, ..
+        } = &mut c.content
+        {
+            *fade_in = (*fade_in).min(c.length);
+            *fade_out = (*fade_out).min(c.length - *fade_in);
+        }
+        let id = c.id;
+        self.doc.edit("New clip from selection", |p| {
+            p.arrangement_mut().clips.push(c);
+        });
+        Ok(id)
+    }
+
     /// The stretch of `asset` from where its sound starts to where it
     /// ends, in seconds; `None` while it loads or when it is silent.
     pub fn audio_sound_span(&self, asset: Id) -> Option<(f64, f64)> {

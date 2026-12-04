@@ -1135,3 +1135,39 @@ fn a_paste_over_the_clips_whole_part_becomes_the_clip() {
         c.length
     );
 }
+
+#[test]
+fn a_selection_becomes_a_new_clip_after_the_clip() {
+    let dir = Scratch::new();
+    let wav = dir.path("ramp.wav");
+    write_ramp(&wav, 48_000, 96_000);
+    let mut s = session();
+    let l0 = lane(&s, 0);
+    let id = s.add_audio_clip(l0, Time::beats(2), &wav).unwrap();
+    // Something in the way on the next bar.
+    s.add_audio_clip(l0, Time::beats(8), &wav).unwrap();
+    assert!(s.clip_from_audio(id, (0.5, 0.5)).is_err(), "no selection");
+    let new = s.clip_from_audio(id, (0.5, 1.0)).unwrap();
+    assert_eq!(s.doc.undo_label(), Some("New clip from selection"));
+    let c = s
+        .project()
+        .arrangement()
+        .clips
+        .iter()
+        .find(|c| c.id == new)
+        .unwrap()
+        .clone();
+    assert_eq!(c.track, l0);
+    assert_eq!(
+        (c.start, c.length, c.offset),
+        (Time::beats(12), Time::beats(1), Time::beats(1))
+    );
+    // Song 6.2 s plays file 0.7 s.
+    let out = read_wav(&export_to(&mut s, &dir.path("a.wav"), 48_000).unwrap());
+    let i = (6.2 * 48_000.0) as usize;
+    assert!(
+        (out[i] - ramp_data(96_000)[33_600]).abs() < 1e-6,
+        "{}",
+        out[i]
+    );
+}
