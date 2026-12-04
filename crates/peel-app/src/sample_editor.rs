@@ -7,7 +7,7 @@ use peel_document::{ClipContent, Id};
 use peel_session::{AudioEdit, AudioStats, Session};
 use peel_time::TempoMap;
 use peel_ui::Id as W;
-use peel_ui::{Align, Color, CursorIcon, LayerId, Rect, Ui, icons};
+use peel_ui::{Align, Color, CursorIcon, LayerId, MenuItem, Rect, Ui, icons, vec2};
 
 use crate::workspace::{Focus, Workspace};
 
@@ -272,6 +272,44 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
             format!("Paste over the selection, or in at the cursor ({cmd}+V)")
         });
         ui.tooltip(&paste, &paste_tip);
+        // Less common edits, in a menu.
+        bar.cut_left(10.0);
+        let more_r = bar.cut_left(ui.measure("More", t.label).x + 22.0);
+        let more = ui.button(W::new(("sample-more", clip_id)), more_r, "More");
+        ui.tooltip(&more, "Reverse, channels and trimming silence");
+        let menu_id = W::new(("sample-more-menu", clip_id));
+        if more.clicked {
+            ui.open_popup(menu_id, more_r);
+        }
+        let stereo = channels_of(&info) >= 2;
+        // Trimming crops the file to where its sound starts and ends.
+        let trim = ui
+            .is_popup_open(menu_id)
+            .then(|| s.audio_sound_span(asset))
+            .flatten()
+            .filter(|&(a, b)| {
+            (a > 1e-4 || b < duration - 1e-4)
+                && s.cut_refusal(clip_id, (a, b), AudioEdit::Crop).is_none()
+        });
+        let items = [
+            MenuItem::new("Reverse"),
+            MenuItem::new("Swap channels").enabled(stereo),
+            MenuItem::new("Mix to mono").enabled(stereo),
+            MenuItem::Separator,
+            MenuItem::new("Trim silence").enabled(trim.is_some()),
+        ];
+        let mut trim_chosen = false;
+        match ui.menu(menu_id, vec2(more_r.x, more_r.bottom() + 4.0), &items) {
+            Some(0) => chosen = Some(AudioEdit::Reverse),
+            Some(1) => chosen = Some(AudioEdit::SwapChannels),
+            Some(2) => chosen = Some(AudioEdit::MixToMono),
+            Some(4) if trim.is_some() => trim_chosen = true,
+            _ => {}
+        }
+        if busy {
+            chosen = None;
+            trim_chosen = false;
+        }
         let keys = !busy && !ui.any_popup() && !ui.text_focus();
         let copy_key = keys && ui.input.take_command("c", false);
         let cut_key = keys && ui.input.take_command("x", false);
@@ -323,7 +361,6 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
                 },
             }
         };
-        ui.text(bar, &scope, t.label, if busy { t.accent } else { t.text_dim }, Align::End);
 
         let foot = body.cut_bottom(40.0);
         let ruler = body.cut_top(20.0);
@@ -598,6 +635,14 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
         }
         let mut foot = foot;
         let line1 = foot.cut_top(20.0);
+        // What the edits apply to, at the right of the readout.
+        ui.text(
+            line1,
+            &scope,
+            t.label,
+            if busy { t.accent } else { t.text_dim },
+            Align::End,
+        );
         if let Some((_, st)) = ws.sample.stats.as_ref().filter(|(k, _)| *k == key) {
             let clip_note = if st.clipped > 0 {
                 format!("  ·  {} clipped", st.clipped)
@@ -640,6 +685,10 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
             Align::Start,
         );
 
+        if trim_chosen && let Some(span) = trim {
+            ws.sample.selection = Some(span);
+            chosen = Some(AudioEdit::Crop);
+        }
         if let Some(edit) = chosen {
             let range = if edit == AudioEdit::Paste {
                 paste_at
@@ -691,6 +740,11 @@ fn db_label(db: f32) -> String {
     } else {
         format!("{db:.1} dB")
     }
+}
+
+/// The file's channel count, or 1 when unknown.
+fn channels_of(info: &Option<peel_document::AudioAsset>) -> u16 {
+    info.as_ref().map_or(1, |a| a.channels.max(1))
 }
 
 #[cfg(test)]

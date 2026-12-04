@@ -41,7 +41,8 @@ processing, persistence and tests all exist.
 ## Phase 2: recording and deeper editing
 
 Take lanes and comping are done. The audio editor has gain, normalize,
-fades, silence, DC, polarity, crop, delete, copy and paste, with zoom to single samples
+fades, silence, DC, polarity, reverse, channel swap and mono mix, crop,
+trim silence, delete, copy and paste, with zoom to single samples
 and auditioning, and cuts work on reversed and tempo-following clips; still to come
 there: cuts on takes, markers and regions, spectral repair and an
 operation record. Also still to come: dedicated Core

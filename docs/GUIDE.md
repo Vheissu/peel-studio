@@ -159,7 +159,10 @@ and Delete (or the Delete key) removes it; both need a selection. Copy
 (Cmd/Ctrl+C) keeps the selection, Cmd/Ctrl+X copies and deletes it, and
 Paste (Cmd/Ctrl+V) puts the copy over the selection or, with nothing
 selected, in at the cursor a click leaves. A paste can come from another
-clip's file; its rate and channels are matched to this one. The readout below shows the
+clip's file; its rate and channels are matched to this one. **More**
+holds Reverse, Swap channels and Mix to mono (stereo files), and Trim
+silence, which crops the file to where its sound starts and ends (above
+−60 dBFS). The readout below shows the
 peak, RMS and DC offset of the selection and counts clipped samples.
 
 Each edit writes a new file and switches the clip to it as one undo step.

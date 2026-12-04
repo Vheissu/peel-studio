@@ -7,7 +7,7 @@
 
 mod audio;
 pub use audio::PitchAnalysis;
-pub use sample_edit::{AudioEdit, AudioStats, NORMALIZE_DBFS, audio_stats};
+pub use sample_edit::{AudioEdit, AudioStats, NORMALIZE_DBFS, SILENCE_DBFS, audio_stats};
 pub mod audition;
 mod bounce;
 mod compile;

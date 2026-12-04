@@ -5436,3 +5436,115 @@ fn the_inspector_waveform_opens_the_audio_editor() {
     assert_eq!(h.studio.ws.sample.clip, Some(id));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_audio_editor_menu_swaps_channels_and_trims_silence() {
+    let mut h = Harness::new();
+    let dir = temp_scripts_dir("sample-more");
+    std::fs::create_dir_all(&dir).unwrap();
+    h.studio.session.set_recordings_dir(Some(dir.join("edits")));
+    // Stereo, a quarter second of silence at each end.
+    let wav = dir.join("stereo.wav");
+    let sound = |v: f32| -> Vec<f32> {
+        (0..48_000)
+            .map(|i| {
+                if (12_000..36_000).contains(&i) {
+                    v
+                } else {
+                    0.0
+                }
+            })
+            .collect()
+    };
+    let (l, r) = (sound(0.2), sound(0.6));
+    peel_media::write_wav(&wav, &[&l, &r], 48_000, peel_media::WavFormat::FLOAT32).unwrap();
+    let lane = h.session().project().arrangement().tracks[0].id;
+    let id = h
+        .studio
+        .session
+        .add_audio_clip(lane, Time::beats(40), &wav)
+        .unwrap();
+    let asset_of = |h: &Harness| match h
+        .session()
+        .project()
+        .arrangement()
+        .clips
+        .iter()
+        .find(|c| c.id == id)
+        .unwrap()
+        .content
+    {
+        peel_document::ClipContent::Audio { asset, .. } => asset,
+        _ => unreachable!(),
+    };
+    let t0 = std::time::Instant::now();
+    while h.session().sample(asset_of(&h)).is_none() {
+        assert!(t0.elapsed().as_secs() < 10, "audio never loaded");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.frame();
+    }
+    crate::sample_editor::open(&mut h.studio.ws, id);
+    h.frames(2);
+    let finish = |h: &mut Harness| {
+        let t0 = std::time::Instant::now();
+        while h.session().audio_edit_busy() {
+            assert!(t0.elapsed().as_secs() < 10, "edit never finished");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            h.frame();
+        }
+    };
+    let menu = W::new(("sample-more-menu", id));
+    h.click(W::new(("sample-more", id)));
+    h.click(menu.with(("item", 1usize)));
+    finish(&mut h);
+    assert_eq!(h.session().doc.undo_label(), Some("Swap channels"));
+    let t0 = std::time::Instant::now();
+    while h.session().sample(asset_of(&h)).is_none() {
+        assert!(t0.elapsed().as_secs() < 10, "new audio never loaded");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.frame();
+    }
+    let buf = h.session().sample(asset_of(&h)).unwrap();
+    assert!(
+        (buf.channels[0][24_000] - 0.6).abs() < 1e-6,
+        "left is the old right"
+    );
+
+    let before = h
+        .session()
+        .project()
+        .arrangement()
+        .clips
+        .iter()
+        .find(|c| c.id == id)
+        .unwrap()
+        .clone();
+    h.click(W::new(("sample-more", id)));
+    h.click(menu.with(("item", 4usize)));
+    finish(&mut h);
+    assert_eq!(h.session().doc.undo_label(), Some("Crop audio"));
+    let after = h
+        .session()
+        .project()
+        .arrangement()
+        .clips
+        .iter()
+        .find(|c| c.id == id)
+        .unwrap()
+        .clone();
+    // The half second of sound stays where it played.
+    let tempo = peel_time::TempoMap::from_segments(&h.session().project().tempo);
+    let s0 = tempo.beat_to_seconds(before.start.as_f64());
+    let sec = |t: Time| tempo.beat_to_seconds(t.as_f64()) - s0;
+    assert!(
+        (sec(after.start) - 0.25).abs() < 1e-6,
+        "{}",
+        sec(after.start)
+    );
+    assert!(
+        (sec(after.end()) - 0.75).abs() < 1e-6,
+        "{}",
+        sec(after.end())
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

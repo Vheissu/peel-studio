@@ -42,6 +42,12 @@ pub enum AudioEdit {
     RemoveDc,
     /// Flips the polarity.
     Invert,
+    /// Plays the selection backwards.
+    Reverse,
+    /// Swaps the left and right channels.
+    SwapChannels,
+    /// Puts the mix of all channels on each of them.
+    MixToMono,
     /// Keeps only the selection.
     Crop,
     /// Removes the selection and closes the gap.
@@ -66,6 +72,9 @@ impl AudioEdit {
             AudioEdit::Silence => "Silence".into(),
             AudioEdit::RemoveDc => "Remove DC offset".into(),
             AudioEdit::Invert => "Invert polarity".into(),
+            AudioEdit::Reverse => "Reverse audio".into(),
+            AudioEdit::SwapChannels => "Swap channels".into(),
+            AudioEdit::MixToMono => "Mix to mono".into(),
             AudioEdit::Crop => "Crop audio".into(),
             AudioEdit::Delete => "Delete audio".into(),
             AudioEdit::Paste => "Paste audio".into(),
@@ -304,7 +313,47 @@ pub fn apply_edit(
         }
     };
     let before: Vec<Vec<f32>> = channels.iter().map(|c| c[a..b].to_vec()).collect();
+    // Moves each channel towards `target` (frames `a..b`), easing at the
+    // edges like a gain change.
+    let blend = |channels: &mut [Vec<f32>], target: &[Vec<f32>]| {
+        for (ch, t) in channels.iter_mut().zip(target) {
+            for (i, x) in ch.iter_mut().enumerate().take(b).skip(a) {
+                let w = weight(i);
+                *x = if w >= 1.0 {
+                    t[i - a]
+                } else {
+                    *x + (t[i - a] - *x) * w
+                };
+            }
+        }
+    };
     match edit {
+        AudioEdit::Reverse => {
+            let target: Vec<Vec<f32>> = before
+                .iter()
+                .map(|c| c.iter().rev().copied().collect())
+                .collect();
+            blend(channels, &target);
+        }
+        AudioEdit::SwapChannels => {
+            if before.len() < 2 {
+                return false;
+            }
+            let mut target = before.clone();
+            target.swap(0, 1);
+            blend(channels, &target);
+        }
+        AudioEdit::MixToMono => {
+            if before.len() < 2 {
+                return false;
+            }
+            let k = before.len() as f32;
+            let mono: Vec<f32> = (0..len)
+                .map(|i| before.iter().map(|c| c[i]).sum::<f32>() / k)
+                .collect();
+            let target = vec![mono; before.len()];
+            blend(channels, &target);
+        }
         AudioEdit::Gain(db) => gain_by(channels, 10f32.powf(db / 20.0)),
         AudioEdit::Silence => gain_by(channels, 0.0),
         AudioEdit::Invert => gain_by(channels, -1.0),
@@ -347,6 +396,21 @@ pub fn apply_edit(
         .iter()
         .zip(&before)
         .any(|(c, old)| c[a..b] != old[..])
+}
+
+/// Level below which the ends of a file count as silence, in dBFS.
+pub const SILENCE_DBFS: f32 = -60.0;
+
+/// The stretch of `buf` from its first to its last sample above
+/// [`SILENCE_DBFS`], in seconds; `None` when it is all silence.
+pub fn sound_span(buf: &SampleBuffer) -> Option<(f64, f64)> {
+    let floor = 10f32.powf(SILENCE_DBFS / 20.0);
+    let frames = buf.channels.first().map_or(0, Vec::len);
+    let loud = |i: usize| buf.channels.iter().any(|c| c[i].abs() > floor);
+    let first = (0..frames).find(|&i| loud(i))?;
+    let last = (0..frames).rev().find(|&i| loud(i))?;
+    let rate = f64::from(buf.sample_rate);
+    Some((first as f64 / rate, (last + 1) as f64 / rate))
 }
 
 /// Level figures for a stretch of audio, for the editor's readout.
@@ -588,6 +652,12 @@ impl Session {
             loop_range: None,
         }));
         Ok(())
+    }
+
+    /// The stretch of `asset` from where its sound starts to where it
+    /// ends, in seconds; `None` while it loads or when it is silent.
+    pub fn audio_sound_span(&self, asset: Id) -> Option<(f64, f64)> {
+        sound_span(&*self.samples.cached(asset)?)
     }
 
     /// Seconds of audio copied, if any.
@@ -845,6 +915,7 @@ mod tests {
             AudioEdit::Silence,
             AudioEdit::RemoveDc,
             AudioEdit::Invert,
+            AudioEdit::Reverse,
         ] {
             let mut c = src.clone();
             assert!(
@@ -856,6 +927,56 @@ mod tests {
                 assert_eq!(c[ch][20_000..], src[ch][20_000..], "{edit:?} after");
             }
         }
+    }
+
+    #[test]
+    fn reverse_swap_and_mono_move_samples_and_channels() {
+        let l: Vec<f32> = (0..1_000).map(|i| i as f32 * 1e-3).collect();
+        let r = vec![0.25f32; 1_000];
+        // Whole file: exact, no edge eases.
+        let mut c = vec![l.clone(), r.clone()];
+        assert!(apply_edit(&mut c, 48_000, (0, 1_000), AudioEdit::Reverse));
+        assert_eq!(c[0][0], l[999]);
+        assert_eq!(c[0][999], l[0]);
+        let mut c = vec![l.clone(), r.clone()];
+        assert!(apply_edit(
+            &mut c,
+            48_000,
+            (0, 1_000),
+            AudioEdit::SwapChannels
+        ));
+        assert_eq!((c[0].clone(), c[1].clone()), (r.clone(), l.clone()));
+        let mut c = vec![l.clone(), r.clone()];
+        assert!(apply_edit(&mut c, 48_000, (0, 1_000), AudioEdit::MixToMono));
+        assert_eq!(c[0], c[1]);
+        assert!((c[0][500] - (l[500] + 0.25) / 2.0).abs() < 1e-7);
+        // A mono file has no channels to swap or mix.
+        let mut m = vec![l.clone()];
+        assert!(!apply_edit(
+            &mut m,
+            48_000,
+            (0, 1_000),
+            AudioEdit::SwapChannels
+        ));
+        assert!(!apply_edit(
+            &mut m,
+            48_000,
+            (0, 1_000),
+            AudioEdit::MixToMono
+        ));
+    }
+
+    #[test]
+    fn the_sound_span_skips_silence_at_both_ends() {
+        let mut x = vec![0.0f32; 48_000];
+        for v in &mut x[12_000..36_000] {
+            *v = 0.3;
+        }
+        x[100] = 1e-4; // below -60 dBFS: still silence
+        let buf = SampleBuffer::new("t", 48_000.0, vec![x]);
+        assert_eq!(sound_span(&buf), Some((0.25, 0.75)));
+        let quiet = SampleBuffer::new("q", 48_000.0, vec![vec![0.0; 100]]);
+        assert_eq!(sound_span(&quiet), None);
     }
 
     #[test]
