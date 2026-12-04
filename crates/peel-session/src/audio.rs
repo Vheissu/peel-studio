@@ -37,6 +37,21 @@ pub(crate) struct AudioState {
     pub stretching: std::collections::HashMap<Id, Id>,
     pub stretch_tx: Option<std::sync::mpsc::Sender<(Id, SampleBuffer)>>,
     pub stretch_rx: Option<std::sync::mpsc::Receiver<(Id, SampleBuffer)>>,
+    /// The derived copy each clip last played, so it keeps sounding while
+    /// a new one (after a pitch edit) renders.
+    pub last_derived: std::collections::HashMap<Id, Arc<SampleBuffer>>,
+    /// Pitch analyses for the pitch editor, by asset, and those running.
+    pub analyses: std::collections::HashMap<Id, Arc<PitchAnalysis>>,
+    pub analysing: HashSet<Id>,
+    pub analysis_tx: Option<std::sync::mpsc::Sender<(Id, PitchAnalysis)>>,
+    pub analysis_rx: Option<std::sync::mpsc::Receiver<(Id, PitchAnalysis)>>,
+}
+
+/// What the pitch editor shows for an asset: its pitch track and notes.
+#[derive(Clone, Debug, Default)]
+pub struct PitchAnalysis {
+    pub track: peel_effects::melody::PitchTrack,
+    pub notes: Vec<peel_effects::melody::NoteBlob>,
 }
 
 /// Assets used by audio clips of the active arrangement (muted or not, so
@@ -348,33 +363,49 @@ impl Session {
                 self.samples.request(id, path, rate);
             }
         }
-        // Stretched copies for clips that follow the song tempo, made in
-        // the background the first time a ratio is needed.
+        // Derived copies: tuned for clips with pitch edits, stretched for
+        // clips that follow the song tempo. Made in the background the first
+        // time one is needed; until it lands the clip keeps the copy it
+        // played before, or its plain audio when it is not stretched.
         let tempo = TempoMap::from_segments(&self.doc.project().tempo);
-        let wanted: Vec<(Id, Id, f64)> = self
+        type Want = (Id, Id, Id, Vec<peel_document::PitchEdit>, Option<f64>);
+        let wanted: Vec<Want> = self
             .doc
             .project()
             .arrangement()
             .clips
             .iter()
             .filter_map(|c| {
-                let ClipContent::Audio { asset, .. } = &c.content else {
+                let ClipContent::Audio { asset, pitch, .. } = &c.content else {
                     return None;
                 };
-                let r = crate::compile::stretch_ratio(&tempo, c)?;
-                Some((*asset, crate::compile::stretched_key(*asset, r), r))
+                let key = crate::compile::clip_source_key(&tempo, c)?;
+                (key != *asset).then(|| {
+                    let ratio = crate::compile::stretch_ratio(&tempo, c);
+                    (c.id, *asset, key, pitch.clone(), ratio)
+                })
             })
             .collect();
-        let keep: HashSet<Id> = wanted.iter().map(|w| w.1).collect();
+        let keep: HashSet<Id> = wanted.iter().map(|w| w.2).collect();
         self.audio.stretched.retain(|k, _| keep.contains(k));
-        for (asset, key, ratio) in wanted {
+        let clips: HashSet<Id> = wanted.iter().map(|w| w.0).collect();
+        self.audio.last_derived.retain(|c, _| clips.contains(c));
+        for (clip, asset, key, edits, ratio) in wanted {
             if let Some(buf) = self.audio.stretched.get(&key) {
                 out.insert(key, buf.clone());
+                self.audio.last_derived.insert(clip, buf.clone());
                 continue;
             }
             let Some(src) = out.get(&asset).cloned() else {
                 continue;
             };
+            if let std::collections::hash_map::Entry::Vacant(e) = out.entry(key) {
+                if let Some(prev) = self.audio.last_derived.get(&clip) {
+                    e.insert(prev.clone());
+                } else if ratio.is_none() {
+                    e.insert(src.clone());
+                }
+            }
             if self.audio.stretching.contains_key(&asset) {
                 continue;
             }
@@ -388,7 +419,7 @@ impl Session {
             std::thread::Builder::new()
                 .name("peel-stretch".into())
                 .spawn(move || {
-                    let buf = crate::export::stretched(&src, ratio);
+                    let buf = crate::export::derived(&src, &edits, ratio);
                     if let Some(tx) = tx {
                         let _ = tx.send((key, buf));
                     }
@@ -414,6 +445,53 @@ impl Session {
             self.audio.generation += 1;
         }
         any
+    }
+
+    /// The pitch analysis of `asset` for the pitch editor. Starts one in the
+    /// background the first time it is asked for once the audio is
+    /// decoded; `None` until it is ready.
+    pub fn pitch_analysis(&mut self, asset: Id) -> Option<Arc<PitchAnalysis>> {
+        if let Some(a) = self.audio.analyses.get(&asset) {
+            return Some(a.clone());
+        }
+        if self.audio.analysing.contains(&asset) {
+            return None;
+        }
+        let src = self.samples.cached(asset)?;
+        self.audio.analysing.insert(asset);
+        if self.audio.analysis_tx.is_none() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.audio.analysis_tx = Some(tx);
+            self.audio.analysis_rx = Some(rx);
+        }
+        let tx = self.audio.analysis_tx.clone();
+        std::thread::Builder::new()
+            .name("peel-pitch".into())
+            .spawn(move || {
+                let track = crate::export::pitch_track(&src);
+                let notes = peel_effects::melody::notes(&track);
+                if let Some(tx) = tx {
+                    let _ = tx.send((asset, PitchAnalysis { track, notes }));
+                }
+            })
+            .ok();
+        None
+    }
+
+    /// True while a pitch analysis runs.
+    pub fn analysing_pitch(&self) -> bool {
+        !self.audio.analysing.is_empty()
+    }
+
+    /// Takes finished pitch analyses.
+    pub(crate) fn poll_analyses(&mut self) {
+        let Some(rx) = &self.audio.analysis_rx else {
+            return;
+        };
+        while let Ok((asset, a)) = rx.try_recv() {
+            self.audio.analysing.remove(&asset);
+            self.audio.analyses.insert(asset, Arc::new(a));
+        }
     }
 
     /// True while a tempo-following clip's audio is being stretched.

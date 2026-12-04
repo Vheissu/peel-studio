@@ -21,8 +21,11 @@ pub const NOTE_EXPRESSION_SCHEMA: u32 = 2;
 /// First schema that stores loop-recording takes. Older readers would drop
 /// the take tags on save and leave the stack as loose muted clips.
 pub const TAKES_SCHEMA: u32 = 3;
+/// First schema that stores note-level pitch edits on audio clips. Older
+/// readers would drop them and play the clip uncorrected.
+pub const PITCH_SCHEMA: u32 = 4;
 /// Newest project schema this reader supports.
-pub const SCHEMA_VERSION: u32 = TAKES_SCHEMA;
+pub const SCHEMA_VERSION: u32 = PITCH_SCHEMA;
 
 /// Key used for a step that has not been given a pitch (C5 in Peel's
 /// convention, MIDI 60).
@@ -513,6 +516,10 @@ pub enum ClipContent {
         /// group (see [`Take`]).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         take: Option<Take>,
+        /// Note-level pitch changes, applied to the source before any
+        /// time-stretch or reversal (see [`PitchEdit`]).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pitch: Vec<PitchEdit>,
     },
     /// An envelope that drives one parameter while the clip plays.
     Automation {
@@ -611,6 +618,15 @@ impl ClipContent {
             fade_out: Time::ZERO,
             source_bpm: None,
             take: None,
+            pitch: Vec::new(),
+        }
+    }
+
+    /// The pitch edits of an audio clip (empty for other clips).
+    pub fn pitch_edits(&self) -> &[PitchEdit] {
+        match self {
+            ClipContent::Audio { pitch, .. } => pitch,
+            _ => &[],
         }
     }
 
@@ -621,6 +637,24 @@ impl ClipContent {
             _ => None,
         }
     }
+}
+
+/// A change to the pitch of one stretch of an audio clip's source. Times
+/// are seconds into the asset, so trimming, slicing or moving the clip
+/// keeps each edit on the audio it was made for.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PitchEdit {
+    pub start: f64,
+    pub end: f64,
+    /// Semitones the note moves by.
+    #[serde(default)]
+    pub shift: f32,
+    /// 0 keeps the note's drift around `centre`; 1 holds it on `centre`.
+    #[serde(default)]
+    pub flatten: f32,
+    /// The note's detected centre (fractional MIDI), which `flatten` aims
+    /// at.
+    pub centre: f32,
 }
 
 /// A pass of a loop recording. The passes of one recording on one lane share

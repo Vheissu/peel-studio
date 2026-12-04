@@ -490,6 +490,7 @@ fn the_cli_style_render_includes_clips_too() {
             fade_out: Time::ZERO,
             source_bpm: None,
             take: None,
+            pitch: Vec::new(),
         },
     });
     let samples = HashMap::from([(
@@ -525,4 +526,119 @@ fn the_cli_style_render_includes_clips_too() {
             mix[start + k]
         );
     }
+}
+
+// ---------------------------------------------------------------------
+// Pitch edits
+// ---------------------------------------------------------------------
+
+/// A one-second voice-like A3 (MIDI 57).
+fn write_voice(path: &Path) {
+    let x: Vec<f32> = (0..48_000)
+        .map(|i| {
+            let t = i as f64 / 48_000.0;
+            (1..=10)
+                .map(|h| 0.2 / h as f64 * (std::f64::consts::TAU * 220.0 * h as f64 * t).sin())
+                .sum::<f64>() as f32
+        })
+        .collect();
+    write_wav(path, &[&x], 48_000, WavFormat::FLOAT32).unwrap();
+}
+
+/// Median pitch (MIDI) heard in `x` between two times in seconds.
+fn heard_midi(x: &[f32], from: f64, to: f64) -> f32 {
+    let t = peel_effects::melody::analyze(x, 48_000.0);
+    let mut v: Vec<f32> = t
+        .times
+        .iter()
+        .zip(&t.midi)
+        .filter(|(time, m)| {
+            let s = **time as f64 / 48_000.0;
+            s >= from && s <= to && m.is_finite()
+        })
+        .map(|(_, m)| *m)
+        .collect();
+    v.sort_by(f32::total_cmp);
+    v[v.len() / 2]
+}
+
+fn raise_a_tone(s: &mut Session) {
+    s.doc.edit("Pitch", |p| {
+        if let ClipContent::Audio { pitch, .. } = &mut p.arrangement_mut().clips[0].content {
+            pitch.push(peel_document::PitchEdit {
+                start: 0.1,
+                end: 0.9,
+                shift: 2.0,
+                flatten: 0.0,
+                centre: 57.0,
+            });
+        }
+    });
+}
+
+#[test]
+fn a_pitch_edit_plays_a_tuned_copy_and_undo_restores_the_original() {
+    let dir = Scratch::new();
+    let wav = dir.path("voice.wav");
+    write_voice(&wav);
+    let mut s = session();
+    s.set_mode(PlayMode::Song);
+    let l0 = lane(&s, 0);
+    s.add_audio_clip(l0, Time::ZERO, &wav).unwrap();
+    let (asset, _) = clip_parts(&first_clip(&s));
+    wait(&mut s, "decoded", |s| {
+        !s.plan.as_ref().unwrap().audio.is_empty()
+    });
+    let original = s.sample(asset).unwrap();
+    let plays = |s: &Session| s.plan.as_ref().unwrap().audio[0].sample.clone();
+    assert!(
+        Arc::ptr_eq(&plays(&s), &original),
+        "no edits: the asset itself"
+    );
+
+    raise_a_tone(&mut s);
+    // Until the render lands the clip keeps sounding.
+    assert_eq!(s.plan.as_ref().unwrap().audio.len(), 1);
+    wait(&mut s, "tuned", |s| !Arc::ptr_eq(&plays(s), &original));
+    let tuned = plays(&s);
+    let midi = heard_midi(&tuned.channels[0], 0.3, 0.7);
+    assert!((midi - 59.0).abs() < 0.1, "tuned to {midi}");
+
+    s.doc.undo();
+    s.tick();
+    assert!(
+        Arc::ptr_eq(&plays(&s), &original),
+        "undo plays the original"
+    );
+}
+
+#[test]
+fn export_includes_pitch_edits() {
+    let dir = Scratch::new();
+    let wav = dir.path("voice.wav");
+    write_voice(&wav);
+    let mut s = session();
+    let l0 = lane(&s, 0);
+    s.add_audio_clip(l0, Time::ZERO, &wav).unwrap();
+    raise_a_tone(&mut s);
+    let out = dir.path("mix.wav");
+    export_to(&mut s, &out, 48_000).unwrap();
+    let mix = read_wav(&out);
+    let midi = heard_midi(&mix, 0.3, 0.7);
+    assert!((midi - 59.0).abs() < 0.1, "exported at {midi}");
+}
+
+#[test]
+fn the_pitch_editor_gets_the_notes_of_a_clip() {
+    let dir = Scratch::new();
+    let wav = dir.path("voice.wav");
+    write_voice(&wav);
+    let mut s = session();
+    let l0 = lane(&s, 0);
+    s.add_audio_clip(l0, Time::ZERO, &wav).unwrap();
+    let (asset, _) = clip_parts(&first_clip(&s));
+    wait(&mut s, "analysed", |s| s.pitch_analysis(asset).is_some());
+    let a = s.pitch_analysis(asset).unwrap();
+    assert_eq!(a.notes.len(), 1, "{:?}", a.notes);
+    assert!((a.notes[0].centre - 57.0).abs() < 0.1);
 }

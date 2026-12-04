@@ -708,3 +708,38 @@ fn takes_raise_the_schema_so_older_readers_cannot_drop_them() {
     p.schema = manifest.schema;
     assert_eq!(load(&path).unwrap().project, p);
 }
+
+#[test]
+fn pitch_edits_round_trip_and_raise_the_schema() {
+    let dir = tempdir().unwrap();
+    let (mut p, path) = project_with_media(dir.path());
+    let mut edited = 0;
+    let clips = p
+        .arrangements
+        .iter_mut()
+        .flat_map(|a| std::sync::Arc::make_mut(a).clips.iter_mut());
+    for c in clips {
+        if let peel_document::ClipContent::Audio { pitch, .. } = &mut c.content {
+            pitch.push(peel_document::PitchEdit {
+                start: 0.25,
+                end: 0.75,
+                shift: 2.0,
+                flatten: 0.5,
+                centre: 60.3,
+            });
+            edited += 1;
+        }
+    }
+    assert!(edited > 0, "the fixture has audio clips");
+    save(&p, &path).unwrap();
+    let manifest = read_manifest(&path).unwrap();
+    assert_eq!(manifest.schema, peel_document::PITCH_SCHEMA);
+    assert!(
+        manifest
+            .required_capabilities
+            .iter()
+            .any(|c| c == "pitch_edits")
+    );
+    p.schema = manifest.schema;
+    assert_eq!(load(&path).unwrap().project, p);
+}

@@ -3015,6 +3015,7 @@ dependencies = [
  "peel-devices",
  "peel-document",
  "peel-dsp",
+ "peel-effects",
  "peel-engine",
  "peel-host-clap",
  "peel-media",

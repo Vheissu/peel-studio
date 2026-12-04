@@ -15,6 +15,7 @@ peel-time.workspace = true
 peel-document.workspace = true
 peel-dsp.workspace = true
 peel-devices.workspace = true
+peel-effects.workspace = true
 peel-engine.workspace = true
 peel-media.workspace = true
 peel-project.workspace = true

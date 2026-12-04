@@ -279,7 +279,6 @@ fn audio_region(
     ctx: &CompileContext,
 ) -> Option<AudioRegion> {
     let ClipContent::Audio {
-        asset,
         gain_db,
         reversed,
         track,
@@ -290,8 +289,9 @@ fn audio_region(
     else {
         return None;
     };
-    // A clip that follows the song tempo plays a stretched copy.
-    let key = stretch_ratio(tempo, clip).map_or(*asset, |r| stretched_key(*asset, r));
+    // A clip with pitch edits plays a tuned copy, and one that follows the
+    // song tempo a stretched copy (of the tuned one, if both).
+    let key = clip_source_key(tempo, clip)?;
     let sample = ctx.samples.get(&key)?;
     if !clip.length.is_positive() {
         return None;
@@ -335,6 +335,41 @@ pub fn stretch_ratio(tempo: &TempoMap, clip: &peel_document::Clip) -> Option<f64
 pub fn stretched_key(asset: Id, ratio: f64) -> Id {
     let r = (ratio * 1000.0).round() as u128;
     Id::from_u128(asset.as_u128() ^ r.wrapping_mul(0x9E37_79B9_7F4A_7C15_F39C_C060_5CED_C835) ^ 1)
+}
+
+/// The key a copy of `asset` with pitch `edits` applied is passed to
+/// [`compile`] under. Equal edits give equal keys.
+pub fn tuned_key(asset: Id, edits: &[peel_document::PitchEdit]) -> Id {
+    // FNV-1a over the edits' bits.
+    let mut h: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
+    let mut feed = |bits: u64| {
+        for b in bits.to_le_bytes() {
+            h ^= u128::from(b);
+            h = h.wrapping_mul(0x0000_0000_0100_0000_0000_0000_0000_013B);
+        }
+    };
+    for e in edits {
+        feed(e.start.to_bits());
+        feed(e.end.to_bits());
+        feed(u64::from(e.shift.to_bits()));
+        feed(u64::from(e.flatten.to_bits()));
+        feed(u64::from(e.centre.to_bits()));
+    }
+    Id::from_u128(asset.as_u128() ^ h ^ 2)
+}
+
+/// The key an audio clip's sound is passed to [`compile`] under: its asset,
+/// or the tuned and/or stretched copy it plays. `None` for other clips.
+pub fn clip_source_key(tempo: &TempoMap, clip: &Clip) -> Option<Id> {
+    let ClipContent::Audio { asset, pitch, .. } = &clip.content else {
+        return None;
+    };
+    let base = if pitch.is_empty() {
+        *asset
+    } else {
+        tuned_key(*asset, pitch)
+    };
+    Some(stretch_ratio(tempo, clip).map_or(base, |r| stretched_key(base, r)))
 }
 
 /// Swing offset for a note start (delays off-beat 16ths).
@@ -1010,6 +1045,7 @@ mod tests {
             fade_out: Time::beats(1),
             source_bpm: None,
             take: None,
+            pitch: Vec::new(),
         };
         let (plan, index) = f.compile(PlayMode::Song);
         assert_eq!(plan.audio.len(), 1);
@@ -1076,6 +1112,7 @@ mod tests {
             fade_out: Time::beats(3),
             source_bpm: None,
             take: None,
+            pitch: Vec::new(),
         };
         let r = &f.compile(PlayMode::Song).0.audio[0];
         assert_eq!(r.fade_in_beats, 2.0);
@@ -1132,6 +1169,7 @@ mod tests {
             fade_out: Time::ZERO,
             source_bpm: None,
             take: None,
+            pitch: Vec::new(),
         };
         f.p.arrangement_mut().clips[0].start = Time::ZERO;
         let (quieter, _) = f.compile(PlayMode::Song);

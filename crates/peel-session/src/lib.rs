@@ -6,6 +6,7 @@
 //! so a fader move never rebuilds the plan.
 
 mod audio;
+pub use audio::PitchAnalysis;
 pub mod audition;
 mod bounce;
 mod compile;
@@ -285,6 +286,7 @@ impl Session {
         }
         self.poll_bounce();
         self.poll_stretches();
+        self.poll_analyses();
         self.extend_performance();
         self.poll_recording();
         for (asset, result) in self.samples.poll() {

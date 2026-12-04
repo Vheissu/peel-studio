@@ -522,23 +522,73 @@ fn clip_audio(
         };
         out.insert(*asset, buf);
     }
-    // Tempo-following clips play stretched copies.
+    // Tuned and tempo-following clips play derived copies.
     let tempo = peel_time::TempoMap::from_segments(&project.tempo);
     for clip in &arr.clips {
-        let (ClipContent::Audio { asset, .. }, Some(ratio)) =
-            (&clip.content, crate::compile::stretch_ratio(&tempo, clip))
-        else {
+        let ClipContent::Audio { asset, pitch, .. } = &clip.content else {
             continue;
         };
-        let key = crate::compile::stretched_key(*asset, ratio);
-        if out.contains_key(&key) {
+        let Some(key) = crate::compile::clip_source_key(&tempo, clip) else {
+            continue;
+        };
+        if key == *asset || out.contains_key(&key) {
             continue;
         }
         if let Some(src) = out.get(asset).cloned() {
-            out.insert(key, Arc::new(stretched(&src, ratio)));
+            let ratio = crate::compile::stretch_ratio(&tempo, clip);
+            out.insert(key, Arc::new(derived(&src, pitch, ratio)));
         }
     }
     Ok(out)
+}
+
+/// A clip's sound from its asset's: pitch edits applied first, then the
+/// time-stretch.
+pub(crate) fn derived(
+    src: &SampleBuffer,
+    edits: &[peel_document::PitchEdit],
+    ratio: Option<f64>,
+) -> SampleBuffer {
+    let copy: SampleBuffer;
+    let src = if edits.is_empty() {
+        src
+    } else {
+        copy = tuned(src, edits);
+        &copy
+    };
+    match ratio {
+        Some(r) => stretched(src, r),
+        None => src.clone(),
+    }
+}
+
+/// A copy of a sample with note-level pitch edits applied.
+pub(crate) fn tuned(src: &SampleBuffer, edits: &[peel_document::PitchEdit]) -> SampleBuffer {
+    let track = pitch_track(src);
+    let edits: Vec<peel_effects::melody::PitchEdit> = edits
+        .iter()
+        .map(|e| peel_effects::melody::PitchEdit {
+            start: e.start,
+            end: e.end,
+            shift: e.shift,
+            flatten: e.flatten,
+            centre: e.centre,
+        })
+        .collect();
+    let channels = peel_effects::melody::render(&src.channels, src.sample_rate, &track, &edits);
+    let mut out = SampleBuffer::new(src.name.clone(), src.sample_rate, channels);
+    out.root_key = src.root_key;
+    out
+}
+
+/// The pitch track of a sample's downmix.
+pub(crate) fn pitch_track(src: &SampleBuffer) -> peel_effects::melody::PitchTrack {
+    let n = src.frames();
+    let k = src.channels.len().max(1) as f32;
+    let mono: Vec<f32> = (0..n)
+        .map(|i| src.channels.iter().map(|c| c[i]).sum::<f32>() / k)
+        .collect();
+    peel_effects::melody::analyze(&mono, src.sample_rate)
 }
 
 /// A time-stretched copy of a sample (pitch kept).

@@ -209,6 +209,7 @@ pub fn rich_project(managed_asset: Option<peel_document::AudioAsset>) -> Project
                 fade_out: Time::new(3, 8),
                 source_bpm: None,
                 take: None,
+                pitch: Vec::new(),
             },
         });
     }

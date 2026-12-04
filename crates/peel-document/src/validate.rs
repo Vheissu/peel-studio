@@ -237,6 +237,7 @@ pub fn validate(p: &Project) -> Vec<Issue> {
                     gain_db,
                     fade_in,
                     fade_out,
+                    pitch,
                     ..
                 } => {
                     if p.asset(*asset).is_none() {
@@ -250,6 +251,19 @@ pub fn validate(p: &Project) -> Vec<Issue> {
                     }
                     if !gain_db.is_finite() {
                         issues.push(Issue::error("audio clip with a non-finite gain"));
+                    }
+                    let bad_edit = |e: &crate::PitchEdit| {
+                        !(e.start.is_finite()
+                            && e.end.is_finite()
+                            && e.start >= 0.0
+                            && e.start < e.end
+                            && e.shift.is_finite()
+                            && e.shift.abs() <= 24.0
+                            && (0.0..=1.0).contains(&e.flatten)
+                            && e.centre.is_finite())
+                    };
+                    if pitch.iter().any(bad_edit) {
+                        issues.push(Issue::error("audio clip with an invalid pitch edit"));
                     }
                 }
                 ClipContent::Automation { target, points } => {

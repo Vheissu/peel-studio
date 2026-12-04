@@ -247,6 +247,7 @@ mod tests {
             fade_out: Time::new(5, 4),
             source_bpm: None,
             take: None,
+            pitch: Vec::new(),
         };
         let json = serde_json::to_string(&faded).unwrap();
         assert!(
@@ -287,6 +288,7 @@ mod tests {
                 fade_out: Time::ZERO,
                 source_bpm: None,
                 take: None,
+                pitch: Vec::new(),
             },
         };
         p.assets.push(asset.clone());
@@ -392,5 +394,19 @@ mod take_tests {
         assert_eq!(a.clips[1].content.take().map(|t| t.active), Some(true));
         assert!(!a.select_take(ids[0], 9), "no such take");
         assert!(!a.select_take(plain, 1), "not a take");
+    }
+}
+
+#[cfg(test)]
+mod pitch_edit_tests {
+    use super::*;
+
+    #[test]
+    fn clips_without_pitch_edits_write_no_field_and_old_clips_load() {
+        let plain = ClipContent::audio(Id::new(), Id::new());
+        let json = serde_json::to_string(&plain).unwrap();
+        assert!(!json.contains("pitch"), "{json}");
+        let back: ClipContent = serde_json::from_str(&json).unwrap();
+        assert!(back.pitch_edits().is_empty());
     }
 }
