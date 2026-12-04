@@ -383,7 +383,8 @@ impl Session {
         }
         perf.log
             .retain(|(k, l)| !(*k == lane && dropped.contains(&(l.start, l.template.id))));
-        self.performance_changed(now);
+        // A settings change never starts the transport.
+        self.replan_performance(now);
     }
 
     /// Waits for the next controller note and maps it to `target`. The
@@ -781,6 +782,16 @@ impl Session {
     }
 
     fn performance_changed(&mut self, at: Time) {
+        self.replan_performance(at);
+        if !self.is_playing() {
+            self.seek(0.0);
+            self.play();
+        }
+    }
+
+    /// Plays follow actions forward from `at` and logs new launches,
+    /// without touching the transport.
+    fn replan_performance(&mut self, at: Time) {
         let ahead = Time::beats(AHEAD);
         if let Some(p) = self.perform.as_mut() {
             p.horizon = p.horizon.max(at + ahead);
@@ -800,10 +811,6 @@ impl Session {
             }
         }
         self.synced = None;
-        if !self.is_playing() {
-            self.seek(0.0);
-            self.play();
-        }
     }
 
     /// The project the plan is compiled from while performing.
@@ -983,6 +990,10 @@ mod tests {
         // A no longer follows: it plays on, and the queued chain goes.
         s.set_slot_launch(lane, a, LaunchMode::Trigger, None);
         assert_eq!(launches(&s, lane), vec![(a, Time::beats(0), None)]);
+        // While stopped, a settings change replans without playing.
+        s.stop();
+        s.set_slot_launch(lane, a, LaunchMode::Trigger, None);
+        assert!(!s.is_playing(), "a menu change does not start playback");
         // Following again picks the chain back up from A.
         let stop = Some(Follow {
             after_bars: 1,
