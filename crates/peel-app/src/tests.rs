@@ -5622,6 +5622,18 @@ fn the_audio_editor_menu_swaps_channels_and_trims_silence() {
     }
     assert_eq!(h.session().project().channels.len(), channels + 1);
     assert_eq!(h.session().doc.undo_label(), Some("Regions to samplers"));
+    // Slices to pattern: the channels and a pattern playing them.
+    let patterns = h.session().project().patterns.len();
+    h.click(W::new(("sample-more", id)));
+    h.click(menu.with(("item", 12usize)));
+    let t0 = std::time::Instant::now();
+    while h.session().region_job_busy() {
+        assert!(t0.elapsed().as_secs() < 10, "slices never written");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.frame();
+    }
+    assert_eq!(h.session().doc.undo_label(), Some("Slices to pattern"));
+    assert_eq!(h.session().project().patterns.len(), patterns + 1);
     // Right-click, Rename: the field takes the new name.
     let point = m.iter().find(|m| m.end.is_none()).unwrap().clone();
     let mark_menu = W::new(("sample-mark-menu", id));

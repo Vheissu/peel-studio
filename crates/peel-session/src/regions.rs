@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
-use peel_document::{AudioAsset, Id};
+use peel_document::{AudioAsset, Id, Time};
 use peel_media::WavFormat;
 
 use crate::Session;
@@ -16,13 +16,17 @@ use crate::Session;
 pub(crate) enum RegionTarget {
     /// Left in this folder.
     Folder(PathBuf),
-    /// Turned into Sampler channels (the files are working files).
-    Samplers,
+    /// Turned into Sampler channels (the files are working files), with a
+    /// pattern playing them at their places when `pattern` is set.
+    Samplers { pattern: bool },
 }
 
 /// One region written to disk.
 struct Written {
     name: String,
+    /// Where the region sits in the source, in seconds.
+    start: f64,
+    end: f64,
     path: PathBuf,
     sample_rate: u32,
     channels: u16,
@@ -86,6 +90,8 @@ fn write_regions(
             .map_err(|e| format!("Could not write {}: {e}", path.display()))?;
         out.push(Written {
             name: name.clone(),
+            start: *a,
+            end: *b,
             path,
             sample_rate: rate,
             channels: buf.channels.len() as u16,
@@ -113,7 +119,15 @@ impl Session {
     /// region, as one undo step once the regions are written.
     pub fn regions_to_samplers(&mut self, asset: Id) -> Result<(), String> {
         let dir = self.recordings_dir();
-        self.start_region_job(asset, dir, RegionTarget::Samplers)
+        self.start_region_job(asset, dir, RegionTarget::Samplers { pattern: false })
+    }
+
+    /// Like [`regions_to_samplers`](Session::regions_to_samplers), and adds
+    /// a pattern that plays each region's channel where the region sits in
+    /// the file (at the song's tempo), so the slices play the file back.
+    pub fn slices_to_pattern(&mut self, asset: Id) -> Result<(), String> {
+        let dir = self.recordings_dir();
+        self.start_region_job(asset, dir, RegionTarget::Samplers { pattern: true })
     }
 
     /// Adds a region from each detected hit to the next, within `range`
@@ -217,7 +231,7 @@ impl Session {
         if regions.is_empty() {
             return Err("Add a region first".into());
         }
-        if matches!(target, RegionTarget::Samplers)
+        if matches!(target, RegionTarget::Samplers { .. })
             && self.project().mixer.tracks.len() + regions.len() > peel_engine::MAX_TRACKS
         {
             return Err(format!(
@@ -275,7 +289,7 @@ impl Session {
                     false,
                 );
             }
-            RegionTarget::Samplers => {
+            RegionTarget::Samplers { pattern } => {
                 // The file must still be in the project (the project may
                 // have changed meanwhile); otherwise nothing lands.
                 let Some(source_hash) = self.project().asset(job.source).map(|a| a.hash.clone())
@@ -285,29 +299,78 @@ impl Session {
                     }
                     return;
                 };
-                let assets: Vec<(String, AudioAsset)> = written
+                let stem = self
+                    .project()
+                    .asset(job.source)
+                    .map(|a| {
+                        a.name
+                            .rsplit_once('.')
+                            .map_or(a.name.as_str(), |(s, _)| s)
+                            .to_string()
+                    })
+                    .unwrap_or_default();
+                let assets: Vec<(Written, AudioAsset)> = written
                     .into_iter()
                     .filter_map(|w| {
-                        let (name, path) = (w.name.clone(), w.path.clone());
-                        let made = self.region_asset(w);
+                        let made = self.region_asset(&w);
                         if made.is_none() {
-                            let _ = std::fs::remove_file(&path);
+                            let _ = std::fs::remove_file(&w.path);
                         }
-                        Some((name, made?))
+                        Some((w, made?))
                     })
                     .collect();
                 let added = assets.len();
-                self.doc.edit("Regions to samplers", |p| {
-                    for (name, asset) in assets {
+                let label = if pattern {
+                    "Slices to pattern"
+                } else {
+                    "Regions to samplers"
+                };
+                let mut pattern_id = None;
+                self.doc.edit(label, |p| {
+                    let bpm = p.tempo.first().map_or(120.0, |t| t.bpm);
+                    let bar = p.time_signature.bar_length();
+                    let origin = assets
+                        .iter()
+                        .map(|(w, _)| w.start)
+                        .fold(f64::INFINITY, f64::min);
+                    let beat = |sec: f64| Time::from_f64((sec - origin) * bpm / 60.0, 960);
+                    let mut notes = Vec::new();
+                    for (w, asset) in assets {
                         crate::credits::inherit_credit(p, &source_hash, &asset.hash);
                         let mut dev = crate::template::device("peel.sampler", None);
                         dev.sample = Some(asset.id);
                         p.assets.push(asset);
                         let k = p.channels.len();
-                        crate::template::add_channel(p, &name, k * 5 + 2, dev, 60);
+                        let ch = crate::template::add_channel(p, &w.name, k * 5 + 2, dev, 60);
+                        let start = beat(w.start);
+                        let length = (beat(w.end) - start).max(Time::new(1, 16));
+                        notes.push(peel_document::Note::new(ch, start, length, 60, 1.0));
+                    }
+                    if pattern && !notes.is_empty() {
+                        notes.sort_by_key(|n| (n.start, n.key));
+                        let end = notes
+                            .iter()
+                            .map(|n| n.start + n.length)
+                            .max()
+                            .unwrap_or(bar);
+                        let n = p.patterns.len();
+                        let id = Id::new();
+                        p.patterns.push(std::sync::Arc::new(peel_document::Pattern {
+                            id,
+                            name: format!("{stem} slices"),
+                            color: peel_document::PALETTE
+                                [(n * 5 + 3) % peel_document::PALETTE.len()],
+                            length: end.ceil_to(bar).max(bar),
+                            notes,
+                            expression: Vec::new(),
+                        }));
+                        pattern_id = Some(id);
                     }
                 });
                 self.sync();
+                if let Some(id) = pattern_id {
+                    self.select_pattern(id);
+                }
                 self.notify(
                     format!(
                         "Added {added} Sampler channel{}",
@@ -321,7 +384,7 @@ impl Session {
 
     /// The asset for a region file: managed when the project is saved (the
     /// working file is then removed), otherwise the file where it is.
-    fn region_asset(&self, w: Written) -> Option<AudioAsset> {
+    fn region_asset(&self, w: &Written) -> Option<AudioAsset> {
         let name = format!("{}.wav", safe_name(&w.name));
         if let Some(project) = &self.path {
             let probe = peel_project::AudioProbe {

@@ -1480,6 +1480,72 @@ fn slicing_at_transients_makes_a_region_per_hit() {
     // Within a selection: only the hits inside it.
     s.doc.undo();
     assert_eq!(s.slice_at_transients(a, Some((0.5, 1.5))), Ok(2));
+    // The slices as Sampler channels, and a pattern playing them back in
+    // place: half a second apart is a beat apart at 120 bpm.
+    s.doc.undo();
+    s.set_recordings_dir(Some(dir.path("edits")));
+    assert_eq!(s.slice_at_transients(a, None), Ok(4));
+    let channels = s.project().channels.len();
+    s.slices_to_pattern(a).unwrap();
+    wait(&mut s, "slices", |s| !s.region_job_busy());
+    assert_eq!(s.doc.undo_label(), Some("Slices to pattern"));
+    let p = s.project();
+    assert_eq!(p.channels.len(), channels + 4);
+    let pat = p.pattern(s.selected_pattern()).unwrap();
+    assert_eq!(pat.name, "hits slices");
+    assert_eq!(pat.length, Time::beats(4));
+    let starts: Vec<f64> = pat.notes.iter().map(|n| n.start.as_f64()).collect();
+    for (got, want) in starts.iter().zip([0.0, 1.0, 2.0, 3.0]) {
+        assert!((got - want).abs() < 0.02, "{starts:?}");
+    }
+    let new_channels: Vec<Id> = p.channels[channels..].iter().map(|c| c.id).collect();
+    assert!(
+        pat.notes
+            .iter()
+            .all(|n| new_channels.contains(&n.channel) && n.key == 60)
+    );
+    // Played from the Playlist (the original clip muted), the hits come
+    // back on their beats: the pattern at beat 2 puts them at 1.0, 1.5,
+    // 2.0 and 2.5 s.
+    let pid = pat.id;
+    let lane1 = lane(&s, 1);
+    s.doc.edit("Place", |p| {
+        let arr = p.arrangement_mut();
+        for c in &mut arr.clips {
+            c.muted = true;
+        }
+        arr.clips.push(Clip {
+            id: Id::new(),
+            track: lane1,
+            start: Time::beats(2),
+            length: Time::beats(4),
+            offset: Time::ZERO,
+            muted: false,
+            content: ClipContent::Pattern { pattern: pid },
+        });
+    });
+    for c in &new_channels {
+        wait(&mut s, "slice loads", |s| {
+            let dev = s.project().channel(*c).unwrap().device.sample.unwrap();
+            s.sample(dev).is_some()
+        });
+    }
+    let out = read_wav(&export_to(&mut s, &dir.path("slices.wav"), 48_000).unwrap());
+    let rms = |a: f64, b: f64| {
+        let (i, j) = ((a * 48_000.0) as usize, (b * 48_000.0) as usize);
+        (out[i..j].iter().map(|v| v * v).sum::<f32>() / (j - i) as f32).sqrt()
+    };
+    for t in [1.0, 1.5, 2.0, 2.5] {
+        assert!(
+            rms(t - 0.05, t - 0.01) < 0.05,
+            "quiet before {t}: {}",
+            rms(t - 0.05, t - 0.01)
+        );
+        assert!(rms(t, t + 0.04) > 0.2, "a hit at {t}: {}", rms(t, t + 0.04));
+    }
+    s.doc.undo();
+    s.doc.undo();
+    assert_eq!(s.project().channels.len(), channels);
     // A selection starting on a hit counts its start.
     s.doc.undo();
     assert_eq!(s.slice_at_transients(a, Some((0.1, 1.5))), Ok(3));

@@ -329,6 +329,7 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
             MenuItem::new("Slice at transients"),
             MenuItem::new("Regions to clips").enabled(has_regions),
             MenuItem::new("Regions to samplers").enabled(has_regions && !s.region_job_busy()),
+            MenuItem::new("Slices to pattern").enabled(has_regions && !s.region_job_busy()),
             MenuItem::new("Export regions…").enabled(has_regions && !s.region_job_busy()),
         ];
         let mut add_mark = false;
@@ -345,6 +346,11 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
                 }
             }
             Some(12) => {
+                if let Err(e) = s.slices_to_pattern(asset) {
+                    s.notify(e, true);
+                }
+            }
+            Some(13) => {
                 let start = s.recordings_dir();
                 if let Some(dir) = crate::dialogs::folder(&start)
                     && let Err(e) = s.export_regions(asset, &dir)
