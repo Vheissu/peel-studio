@@ -642,3 +642,55 @@ fn the_pitch_editor_gets_the_notes_of_a_clip() {
     assert_eq!(a.notes.len(), 1, "{:?}", a.notes);
     assert!((a.notes[0].centre - 57.0).abs() < 0.1);
 }
+
+#[test]
+fn a_comp_join_between_takes_crossfades_without_a_dip() {
+    let dir = Scratch::new();
+    let wav = dir.path("steady.wav");
+    // A steady level: any dip at a join shows directly.
+    write_wav(
+        &wav,
+        &[&vec![0.5f32; 48_000 * 4]],
+        48_000,
+        WavFormat::FLOAT32,
+    )
+    .unwrap();
+    let mut s = session();
+    let l0 = lane(&s, 0);
+    let id = s.add_audio_clip(l0, Time::ZERO, &wav).unwrap();
+    let group = Id::new();
+    s.doc.edit("Takes", |p| {
+        let arr = p.arrangement_mut();
+        let base = arr.clips[0].clone();
+        arr.clips.clear();
+        for n in 1..=2u32 {
+            let mut c = base.clone();
+            if n == 2 {
+                c.id = Id::new();
+            }
+            c.length = Time::beats(8);
+            c.muted = n != 2;
+            if let ClipContent::Audio { take, .. } = &mut c.content {
+                *take = Some(peel_document::Take {
+                    group,
+                    number: n,
+                    active: n == 2,
+                });
+            }
+            arr.clips.push(c);
+        }
+        assert!(arr.comp_take(id, Time::beats(2), Time::beats(4), 1));
+    });
+    let out = dir.path("mix.wav");
+    export_to(&mut s, &out, 48_000).unwrap();
+    let mix = read_wav(&out);
+    let steady = mix[30_000];
+    assert!(steady > 0.3, "the clip sounds: {steady}");
+    // Joins at beats 2 and 4 (samples 48000 and 96000).
+    for join in [48_000usize, 96_000] {
+        let low = mix[join - 4_000..join + 4_000]
+            .iter()
+            .fold(f32::MAX, |a, &b| a.min(b));
+        assert!(low > steady * 0.95, "dip at {join}: {low} vs {steady}");
+    }
+}

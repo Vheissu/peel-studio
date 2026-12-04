@@ -400,8 +400,9 @@ parts that play are lit. Swipe across a take to play it over that range
 (snapped to sixteenths; hold Alt for free edges), or click a lit or dim
 segment to switch the whole segment. Click the ruler to move the
 playhead and press Space to listen. The recording splits where the take
-changes, with a short fade on each side of the join; where the same take
-plays on both sides of an old cut, the pieces join up again. Every take
+changes and the two takes crossfade there: the outgoing take plays on
+briefly past the cut while the next fades in. Where the same take plays
+on both sides of an old cut, the pieces join up again. Every take
 stays whole underneath, so a later swipe can widen, narrow or undo any
 choice. After comping, each segment is its own stack in the playlist.
 In Pattern mode, Record captures accepted hardware, computer-keyboard,

@@ -180,6 +180,7 @@ pub fn compile(p: &Project, ctx: &CompileContext) -> (RenderPlan, PlanIndex) {
                 .filter(|t| t.muted)
                 .map(|t| t.id)
                 .collect();
+            let tails = comp_tails(arr);
             for clip in &arr.clips {
                 if clip.muted || muted_tracks.contains(&clip.track) {
                     continue;
@@ -205,9 +206,15 @@ pub fn compile(p: &Project, ctx: &CompileContext) -> (RenderPlan, PlanIndex) {
                         }
                     }
                     ClipContent::Audio { .. } => {
-                        if let Some(region) =
+                        if let Some(mut region) =
                             audio_region(clip, &tempo, &index, index.tracks[&master_id], ctx)
                         {
+                            // A comp join: play on past the cut while the
+                            // next take fades in, so the two crossfade
+                            // instead of both fading to silence.
+                            if tails.contains(&clip.id) {
+                                region.end_beat += region.fade_out_beats;
+                            }
                             audio.push(region);
                         }
                     }
@@ -256,6 +263,36 @@ pub fn compile(p: &Project, ctx: &CompileContext) -> (RenderPlan, PlanIndex) {
     };
     plan.prepare_expression_chase();
     (plan, index)
+}
+
+/// Playing takes that hand over to a different playing take at a faded
+/// comp join: the take on the left of each such join. Its audio carries on
+/// in the file past the cut, so it can sound for the length of its fade
+/// while the right one fades in.
+fn comp_tails(arr: &peel_document::Arrangement) -> std::collections::HashSet<Id> {
+    let fades = |c: &Clip| match &c.content {
+        ClipContent::Audio {
+            take: Some(_),
+            reversed: false,
+            fade_in,
+            fade_out,
+            ..
+        } if !c.muted => Some((*fade_in, *fade_out)),
+        _ => None,
+    };
+    arr.clips
+        .iter()
+        .filter(|l| {
+            fades(l).is_some_and(|(_, out)| out.is_positive())
+                && arr.clips.iter().any(|r| {
+                    r.id != l.id
+                        && r.track == l.track
+                        && r.start == l.start + l.length
+                        && fades(r).is_some_and(|(fade_in, _)| fade_in.is_positive())
+                })
+        })
+        .map(|l| l.id)
+        .collect()
 }
 
 /// Seconds into its file at which an audio clip starts sounding.
