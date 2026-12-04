@@ -572,15 +572,8 @@ impl Session {
             let _ = std::fs::remove_file(&done.path);
             return Err("the clip changed while it was processing".into());
         };
-        let mut asset = self.derived_asset(&done, &source)?;
-        if asset.hash == source.hash {
-            return Ok(());
-        }
-        let asset_id = Id::new();
-        asset.id = asset_id;
-        self.samples
-            .insert(asset_id, done.engine.clone(), done.peaks.clone());
-        // A cut moves only this clip, remapped onto the new file; other
+        // A cut is checked again against the clip as it is now (it may
+        // have been reversed or made a take meanwhile), then remapped; other
         // edits move every take of the recording.
         let (targets, remapped) = if job.edit.changes_length() {
             let tempo = TempoMap::from_segments(&self.project().tempo);
@@ -592,13 +585,37 @@ impl Session {
                 .find(|c| c.id == job.clip)
                 .cloned()
                 .expect("checked above");
-            let Some(moved) = remap_cut_clip(&clip, &tempo, done.cut, job.edit) else {
-                return Err("nothing of the clip would be left".into());
+            let moved = match self.cut_refusal(job.clip, done.cut, job.edit) {
+                Some(why) => Err(why),
+                None => remap_cut_clip(&clip, &tempo, done.cut, job.edit)
+                    .ok_or_else(|| "nothing of the clip would be left".to_string()),
             };
-            (vec![job.clip], Some(moved))
+            match moved {
+                Ok(moved) => (vec![job.clip], Some(moved)),
+                Err(why) => {
+                    let _ = std::fs::remove_file(&done.path);
+                    return Err(why);
+                }
+            }
         } else {
             (self.audio_edit_targets(job.clip), None)
         };
+        let mut asset = match self.derived_asset(&done, &source) {
+            Ok(a) => a,
+            Err(e) => {
+                let _ = std::fs::remove_file(&done.path);
+                return Err(e);
+            }
+        };
+        if asset.hash == source.hash {
+            // The same audio: nothing to do, and no working file to keep.
+            let _ = std::fs::remove_file(&done.path);
+            return Ok(());
+        }
+        let asset_id = Id::new();
+        asset.id = asset_id;
+        self.samples
+            .insert(asset_id, done.engine.clone(), done.peaks.clone());
         let source_hash = source.hash.clone();
         self.doc.edit(job.edit.label(), |p| {
             crate::credits::inherit_credit(p, &source_hash, &asset.hash);
