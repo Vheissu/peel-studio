@@ -169,8 +169,9 @@ its join.
 
 All the takes of a loop recording switch together; other clips that use
 the same file keep the original. Crop and Delete apply to the clip you
-opened only, and not to takes, reversed clips or clips that follow the
-song tempo.
+opened only, and not to takes or reversed clips. On a clip that follows
+the song tempo they cut the file and keep the stretch, so what is left
+still plays where it did.
 
 ## Clip editing
 

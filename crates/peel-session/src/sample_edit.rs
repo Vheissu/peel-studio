@@ -137,8 +137,11 @@ pub fn remap_cut_clip(
 ) -> Option<Clip> {
     let s0 = tempo.beat_to_seconds(clip.start.as_f64());
     let s1 = tempo.beat_to_seconds(clip.end().as_f64());
-    let w0 = crate::compile::clip_source_start_seconds(tempo, clip);
-    let w1 = w0 + (s1 - s0);
+    // A clip that follows the song tempo plays a stretched copy: its
+    // window in file seconds is the stretched one over the ratio.
+    let ratio = crate::compile::stretch_ratio(tempo, clip).unwrap_or(1.0);
+    let w0 = crate::compile::clip_source_start_seconds(tempo, clip) / ratio;
+    let w1 = w0 + (s1 - s0) / ratio;
     let map = |t: f64| match edit {
         AudioEdit::Crop => t.clamp(a, b) - a,
         _ if t <= a => t,
@@ -151,7 +154,7 @@ pub fn remap_cut_clip(
     }
     // A crop moves the start by what was trimmed off the front.
     let new_s0 = match edit {
-        AudioEdit::Crop => s0 + (w0.max(a) - w0),
+        AudioEdit::Crop => s0 + (w0.max(a) - w0) * ratio,
         _ => s0,
     };
     // A delete keeps the start exactly; a crop moves it.
@@ -159,11 +162,14 @@ pub fn remap_cut_clip(
         AudioEdit::Crop => Time::from_f64(tempo.seconds_to_beat(new_s0), FINE),
         _ => clip.start,
     };
-    let end = Time::from_f64(tempo.seconds_to_beat(new_s0 + (n1 - n0)), FINE);
     let mut c = clip.clone();
     c.start = start;
+    // The stretch is set by the tempo where the clip starts, which a crop
+    // may move.
+    let ratio = crate::compile::stretch_ratio(tempo, &c).unwrap_or(1.0);
+    let end = Time::from_f64(tempo.seconds_to_beat(new_s0 + (n1 - n0) * ratio), FINE);
     c.length = end - start;
-    c.offset = Time::from_f64(n0 * tempo.bpm_at(start.as_f64()) / 60.0, FINE);
+    c.offset = Time::from_f64(n0 * ratio * tempo.bpm_at(start.as_f64()) / 60.0, FINE);
     if let ClipContent::Audio {
         fade_in,
         fade_out,
@@ -482,12 +488,7 @@ impl Session {
             .clips
             .iter()
             .find(|c| c.id == clip)?;
-        let ClipContent::Audio {
-            reversed,
-            source_bpm,
-            ..
-        } = &c.content
-        else {
+        let ClipContent::Audio { reversed, .. } = &c.content else {
             return Some("That is not an audio clip".into());
         };
         if c.content.take().is_some() {
@@ -495,9 +496,6 @@ impl Session {
         }
         if *reversed {
             return Some("Play the clip forwards to cut it".into());
-        }
-        if source_bpm.is_some() {
-            return Some("Clips that follow the song tempo cannot be cut yet".into());
         }
         let tempo = TempoMap::from_segments(&self.project().tempo);
         if remap_cut_clip(c, &tempo, range, edit).is_none() {
@@ -864,6 +862,32 @@ mod tests {
         // Nothing of the clip left: refused.
         assert!(remap_cut_clip(&c, &tempo, (1.6, 1.9), AudioEdit::Crop).is_none());
         assert!(remap_cut_clip(&c, &tempo, (0.4, 1.6), AudioEdit::Delete).is_none());
+    }
+
+    #[test]
+    fn a_cut_on_a_clip_following_the_tempo_maps_through_the_stretch() {
+        let tempo = tempo_120();
+        // Recorded at 60 bpm, so at 120 it plays twice as fast: each file
+        // second sounds for half a second (one beat).
+        let mut c = clip_at(4, Time::beats(1), 2);
+        if let ClipContent::Audio { source_bpm, .. } = &mut c.content {
+            *source_bpm = Some(60.0);
+        }
+        // Offset 1 beat = 0.5 s of the stretched copy = file 1 s; the clip
+        // plays file 1..3 s.
+        let crop = remap_cut_clip(&c, &tempo, (1.25, 1.75), AudioEdit::Crop).unwrap();
+        assert_eq!(crop.start, Time::new(17, 4), "file 1.25 s sat at beat 4.25");
+        assert_eq!(crop.length, Time::new(1, 2));
+        assert_eq!(crop.offset, Time::ZERO);
+        let ClipContent::Audio { pitch, .. } = &crop.content else {
+            unreachable!()
+        };
+        assert!(pitch.is_empty(), "the edit at 1.0..1.2 s is cut away");
+        // Deleting file 1.0..1.5 s leaves 1.5 s of file: 1.5 beats.
+        let del = remap_cut_clip(&c, &tempo, (1.0, 1.5), AudioEdit::Delete).unwrap();
+        assert_eq!(del.start, Time::beats(4));
+        assert_eq!(del.length, Time::new(3, 2));
+        assert_eq!(del.offset, Time::beats(1));
     }
 
     #[test]

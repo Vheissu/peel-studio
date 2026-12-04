@@ -925,3 +925,61 @@ fn a_cropped_clip_reopens_at_the_same_times() {
         (cropped.start, cropped.offset, cropped.length)
     );
 }
+
+#[test]
+fn a_crop_on_a_clip_following_the_tempo_keeps_its_audio_in_place() {
+    let dir = Scratch::new();
+    let wav = dir.path("burst.wav");
+    // Two seconds: quiet, a 440 Hz burst at 1.0..1.5 s, quiet.
+    let rate = 48_000usize;
+    let data: Vec<f32> = (0..2 * rate)
+        .map(|i| {
+            let t = i as f32 / rate as f32;
+            if (1.0..1.5).contains(&t) {
+                0.5 * (t * 440.0 * std::f32::consts::TAU).sin()
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    write_wav(&wav, &[&data], rate as u32, WavFormat::FLOAT32).unwrap();
+    let mut s = session();
+    s.set_recordings_dir(Some(dir.path("edits")));
+    let l0 = lane(&s, 0);
+    let id = s.add_audio_clip(l0, Time::beats(2), &wav).unwrap();
+    // Recorded at 60 bpm: at 120 the whole file sounds in one second, so
+    // the burst plays at 1.5..1.75 s of the song.
+    s.doc.edit("Follow", |p| {
+        let c = p
+            .arrangement_mut()
+            .clips
+            .iter_mut()
+            .find(|c| c.id == id)
+            .unwrap();
+        c.length = Time::beats(2);
+        if let ClipContent::Audio { source_bpm, .. } = &mut c.content {
+            *source_bpm = Some(60.0);
+        }
+    });
+    let rms = |x: &[f32], a: f64, b: f64| {
+        let j = ((b * rate as f64) as usize).min(x.len());
+        let i = ((a * rate as f64) as usize).min(j - 1);
+        (x[i..j].iter().map(|v| v * v).sum::<f32>() / (j - i) as f32).sqrt()
+    };
+    let before = read_wav(&export_to(&mut s, &dir.path("a.wav"), 48_000).unwrap());
+    assert!(rms(&before, 1.55, 1.7) > 0.2, "the burst plays");
+    assert_eq!(
+        s.cut_refusal(id, (0.75, 1.75), crate::AudioEdit::Crop),
+        None
+    );
+    s.edit_audio(id, Some((0.75, 1.75)), crate::AudioEdit::Crop)
+        .unwrap();
+    wait(&mut s, "crop", |s| !s.audio_edit_busy());
+    let c = first_clip(&s);
+    assert_eq!(c.start, Time::new(11, 4), "file 0.75 s sat at song 1.375 s");
+    assert_eq!(c.length, Time::beats(1));
+    let after = read_wav(&export_to(&mut s, &dir.path("b.wav"), 48_000).unwrap());
+    assert!(rms(&after, 1.55, 1.7) > 0.2, "the burst still plays there");
+    assert!(rms(&after, 1.0, 1.24) < 1e-6, "the front is gone");
+    assert!(rms(&after, 1.88, 2.0) < 1e-6, "the end is gone");
+}
