@@ -42,7 +42,7 @@ processing, persistence and tests all exist.
 
 Take lanes and comping are done. The audio editor has gain, normalize,
 fades, silence, DC, polarity, crop, delete, copy and paste, with zoom to single samples
-and auditioning, and cuts work on tempo-following clips; still to come
+and auditioning, and cuts work on reversed and tempo-following clips; still to come
 there: cuts on takes, markers and regions, spectral repair and an
 operation record. Also still to come: dedicated Core
 Audio / WASAPI / ASIO backends, engine process isolation.

@@ -215,8 +215,11 @@ pub fn remap_cut_clip(
     if n1 - n0 < 1e-4 {
         return None;
     }
-    // A crop moves the start by what was trimmed off the front.
+    // A crop moves the start by what was trimmed off what plays first:
+    // the front of the window, or its end when the clip plays reversed.
+    let reversed = matches!(clip.content, ClipContent::Audio { reversed: true, .. });
     let new_s0 = match edit {
+        AudioEdit::Crop if reversed => s0 + (w1 - w1.min(b)) * ratio,
         AudioEdit::Crop => s0 + (w0.max(a) - w0) * ratio,
         _ => s0,
     };
@@ -617,14 +620,11 @@ impl Session {
             .clips
             .iter()
             .find(|c| c.id == clip)?;
-        let ClipContent::Audio { reversed, .. } = &c.content else {
+        if !matches!(c.content, ClipContent::Audio { .. }) {
             return Some("That is not an audio clip".into());
-        };
+        }
         if c.content.take().is_some() {
             return Some("Takes keep their length so they stay in line".into());
-        }
-        if *reversed {
-            return Some("Play the clip forwards to cut it".into());
         }
         let inserted = match edit {
             AudioEdit::Paste => match &self.audio_clipboard {

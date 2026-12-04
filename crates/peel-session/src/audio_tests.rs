@@ -1039,3 +1039,62 @@ fn copied_audio_pastes_in_at_a_point_or_over_a_selection() {
     wait(&mut s, "replace", |s| !s.audio_edit_busy());
     assert_eq!(first_clip(&s).length, Time::new(7, 2));
 }
+
+#[test]
+fn a_crop_and_a_delete_on_a_reversed_clip_keep_what_is_heard_in_place() {
+    let dir = Scratch::new();
+    let wav = dir.path("ramp.wav");
+    write_ramp(&wav, 48_000, 96_000);
+    let mut s = session();
+    s.set_recordings_dir(Some(dir.path("edits")));
+    let l0 = lane(&s, 0);
+    let id = s.add_audio_clip(l0, Time::beats(2), &wav).unwrap();
+    s.doc.edit("Reverse", |p| {
+        let c = p
+            .arrangement_mut()
+            .clips
+            .iter_mut()
+            .find(|c| c.id == id)
+            .unwrap();
+        if let ClipContent::Audio { reversed, .. } = &mut c.content {
+            *reversed = true;
+        }
+    });
+    // Song 1..3 s plays the file from 2 s back to 0.
+    let before = read_wav(&export_to(&mut s, &dir.path("a.wav"), 48_000).unwrap());
+
+    // Crop to file 0.5..1.5 s: it played at song 1.5..2.5 s and still does.
+    assert_eq!(s.cut_refusal(id, (0.5, 1.5), crate::AudioEdit::Crop), None);
+    s.edit_audio(id, Some((0.5, 1.5)), crate::AudioEdit::Crop)
+        .unwrap();
+    wait(&mut s, "crop", |s| !s.audio_edit_busy());
+    assert_eq!(first_clip(&s).start, Time::beats(3));
+    let after = read_wav(&export_to(&mut s, &dir.path("b.wav"), 48_000).unwrap());
+    for i in [73_000usize, 96_000, 118_000] {
+        assert!(
+            (after[i] - before[i]).abs() < 1e-6,
+            "sample {i}: {} vs {}",
+            after[i],
+            before[i]
+        );
+    }
+    assert!(after[60_000].abs() < 1e-9, "the end of the file is gone");
+
+    // Undo, then delete file 0.5..1.0 s (song 2.0..2.5 s): what played
+    // before it stays, what came after moves half a second earlier.
+    s.doc.undo();
+    s.edit_audio(id, Some((0.5, 1.0)), crate::AudioEdit::Delete)
+        .unwrap();
+    wait(&mut s, "delete", |s| !s.audio_edit_busy());
+    let cut = read_wav(&export_to(&mut s, &dir.path("c.wav"), 48_000).unwrap());
+    assert!(
+        (cut[60_000] - before[60_000]).abs() < 1e-6,
+        "before the cut"
+    );
+    assert!(
+        (cut[100_000] - before[124_000]).abs() < 1e-6,
+        "after the cut"
+    );
+    let c = first_clip(&s);
+    assert_eq!((c.start, c.length), (Time::beats(2), Time::beats(3)));
+}
