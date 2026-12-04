@@ -17,7 +17,20 @@ is available as a native effect and from the master strip.
 The EQ has a low shelf, two parametric bells, a high shelf and low/high
 cuts. Drag a band node to set frequency and gain; adjust Q to change its
 width. The response curve shows the actual filter response. Factory
-presets include Flat, Clean Low End, Vocal Presence, Air and Telephone.
+presets include Flat, Clean Low End, Vocal Presence, Air, Telephone,
+De-Ess, Tame Low End and Wide Air.
+
+Select a band to set its channel and dynamics below the band table.
+**Channel** makes the band work on the stereo signal, or only on its mid
+or side part (a side-only high shelf widens the top; a side-only low cut
+tightens the bass). **Dynamic** makes the band react to its own part of
+the signal: as that rises above **Threshold**, the band's gain moves by
+up to the Dynamic amount, all of it 12 dB above the threshold. A negative
+amount ducks harshness or boom only when it is there; a positive one lifts
+a band when it plays. The plot draws a thin line where a dynamic band
+goes at full range. **Auto gain** next to Output offsets the average
+boost or cut of the bands, so switching the EQ on and off compares tone,
+not level.
 
 The analyzer reads the selected EQ's input and output, rather than the
 final master signal. Its spectra use dBFS; the filter response uses dB.

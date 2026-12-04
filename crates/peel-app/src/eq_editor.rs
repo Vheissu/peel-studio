@@ -518,6 +518,26 @@ fn plot_area(
                 c.alpha(0.10),
             );
         }
+        // A dynamic band also shows where it goes at full range.
+        let range = value(dev, desc, &format!("band{band}.range"));
+        if range.abs() >= 0.05 {
+            let mut moved = params.clone();
+            if let Some(i) = desc
+                .params
+                .iter()
+                .position(|p| p.key == format!("band{band}.gain"))
+            {
+                moved[i] += range;
+            }
+            let pts: Vec<Vec2> = xs
+                .iter()
+                .map(|x| {
+                    let db = peel_effects::eq::eq_band_response_db(&moved, band, sr, plot.f_of(*x));
+                    vec2(*x, plot.y_gain(db))
+                })
+                .collect();
+            ui.scene.polyline(&pts, 1.0, c.alpha(0.7));
+        }
     }
     let total: Vec<Vec2> = xs
         .iter()
@@ -1174,6 +1194,26 @@ fn rail_bands(
     if resp.released {
         s.doc.end_gesture();
     }
+    orow.cut_left(8.0);
+    let auto = value(dev, desc, "auto_gain") >= 0.5;
+    let ar = orow.cut_left(76.0).shrink2(0.0, 4.0);
+    if chip(ui, W::new(("eq-auto", dev.id)), ar, "Auto gain", auto) {
+        set(
+            s,
+            dev.id,
+            "auto_gain",
+            if auto { 0.0 } else { 1.0 },
+            W::new(("eq-auto-g", dev.id)).0,
+        );
+        s.doc.end_gesture();
+    }
+    let band = ws.fx.eq.band;
+    if (1..=4).contains(&band) {
+        r.cut_top(10.0);
+        ui.scene.hline(r.x, r.right(), r.y, t.line);
+        r.cut_top(10.0);
+        band_dynamics(ui, &mut r, dev, desc, s, band);
+    }
     r.cut_top(10.0);
     crate::util::hint(
         ui,
@@ -1181,6 +1221,114 @@ fn rail_bands(
         r,
         "Drag a node for frequency and gain, scroll over it for Q, double-click to switch a band on or off. Hold Shift to move slowly.",
     );
+}
+
+/// The selected band's channel and dynamics.
+fn band_dynamics(
+    ui: &mut Ui,
+    r: &mut Rect,
+    dev: &DeviceInstance,
+    desc: &'static DeviceDescriptor,
+    s: &mut Session,
+    band: usize,
+) {
+    let t = ui.theme.clone();
+    let key = |k: &str| format!("band{band}.{k}");
+    let label_w = 70.0;
+    ui.text(
+        r.cut_top(18.0),
+        &format!("Band {band}"),
+        t.label,
+        Color::hex(BAND_COLORS[band - 1]),
+        Align::Start,
+    );
+    r.cut_top(4.0);
+
+    let mut row = r.cut_top(28.0);
+    ui.text(
+        row.cut_left(label_w),
+        "Channel",
+        t.caption,
+        t.text_dim,
+        Align::Start,
+    );
+    let mut mode = (value(dev, desc, &key("mode")).round() as usize).min(2);
+    if ui.segmented(
+        W::new(("eq-mode", dev.id, band)),
+        row.cut_left(180.0).shrink2(0.0, 3.0),
+        peel_effects::eq::CHANNELS,
+        &mut mode,
+    ) {
+        set(
+            s,
+            dev.id,
+            &key("mode"),
+            mode as f32,
+            W::new(("eq-mode-g", band, mode)).0,
+        );
+        s.doc.end_gesture();
+    }
+    r.cut_top(2.0);
+
+    let range = value(dev, desc, &key("range"));
+    for (name, k, lo, hi, fmt) in [
+        (
+            "Dynamic",
+            "range",
+            -24.0,
+            24.0,
+            (|v: f64| {
+                if v.abs() < 0.05 {
+                    "Off".to_string()
+                } else {
+                    format!("{v:+.1} dB")
+                }
+            }) as fn(f64) -> String,
+        ),
+        (
+            "Threshold",
+            "threshold",
+            -60.0,
+            0.0,
+            (|v: f64| format!("{v:.1} dB")) as fn(f64) -> String,
+        ),
+    ] {
+        let mut row = r.cut_top(28.0);
+        let dim = k == "threshold" && range.abs() < 0.05;
+        ui.text(
+            row.cut_left(label_w),
+            name,
+            t.caption,
+            if dim { t.text_faint } else { t.text_dim },
+            Align::Start,
+        );
+        let id = W::new(("eq-dyn", dev.id, band, k));
+        let mut v = f64::from(value(dev, desc, &key(k)));
+        let resp = ui.drag_number(
+            id,
+            row.cut_left(80.0).shrink2(0.0, 3.0),
+            &mut v,
+            lo,
+            hi,
+            0.1,
+            t.readout_small,
+            if dim { t.text_faint } else { t.text },
+            fmt,
+        );
+        ui.name(&resp, &format!("Band {band} {}", name.to_lowercase()));
+        if k == "range" {
+            ui.tooltip(
+                &resp,
+                "How far the band's gain moves when its part of the signal gets loud. Negative ducks it; positive lifts it.",
+            );
+        }
+        if resp.changed {
+            set(s, dev.id, &key(k), (v as f32 * 10.0).round() / 10.0, id.0);
+        }
+        if resp.released {
+            s.doc.end_gesture();
+        }
+    }
 }
 
 #[cfg(test)]
