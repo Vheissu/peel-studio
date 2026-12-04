@@ -264,6 +264,7 @@ impl Session {
             self.playing = false;
         }
         self.engine_started = self.playing && running;
+        self.check_loop_recording();
         if self.plugins.poll() {
             // Plugins referenced by the project can now be created.
             self.synced = None;

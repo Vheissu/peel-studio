@@ -380,8 +380,9 @@ const MIN_PASS: f64 = 0.25;
 /// `[from, to)` and picks the take that plays: the last complete pass, or
 /// the longest if none is complete. `start_beat` is where the file's first
 /// frame belongs on the unwrapped timeline; the transport wraps at `to`
-/// back to `from`. `None` if the recording never wrapped or leaves fewer
-/// than two passes, so it is placed as one ordinary take.
+/// back to `from`. `None` if the recording never wrapped, so it is placed
+/// as one ordinary take. A single surviving pass is returned too: it must be
+/// placed at its own window, not as the whole file from `start_beat`.
 fn loop_passes(
     tempo: &TempoMap,
     start_beat: f64,
@@ -437,7 +438,7 @@ fn loop_passes(
     }
     let longest = passes.iter().map(|p| p.1).fold(0.0f64, f64::max);
     passes.retain(|p| p.1 >= loop_s * MIN_PASS || p.1 >= longest);
-    if passes.len() < 2 {
+    if passes.is_empty() {
         return None;
     }
     let chosen = passes.iter().rposition(|p| p.2).unwrap_or_else(|| {
@@ -959,6 +960,24 @@ impl Session {
             && self.mode == PlayMode::Song
     }
 
+    /// Ends a loop recording whose loop was turned off or moved: its passes
+    /// are split by the range it started with.
+    pub(crate) fn check_loop_recording(&mut self) {
+        let Some(range) = self.rec.active.as_ref().and_then(|a| a.loop_takes) else {
+            return;
+        };
+        let now = self.looping.then(|| {
+            self.doc
+                .project()
+                .arrangement()
+                .loop_range
+                .map(|(a, b)| (a.as_f64().max(0.0), b.as_f64()))
+        });
+        if now.flatten() != Some(range) {
+            self.finish_recording_with(true, Some("the loop changed".into()));
+        }
+    }
+
     /// A loop recording runs: the transport wraps at the loop range and
     /// never stops at the end of the arrangement.
     pub(crate) fn recording_loops(&self) -> bool {
@@ -1065,6 +1084,7 @@ impl Session {
             let (asset, import_warning) = self.recorded_asset(&wav, name);
             let asset_id = asset.id;
             let mut placements = Vec::new();
+            let stacked = passes.len() > 1;
             for &lane in &lanes {
                 let group = Id::new();
                 for (i, &(start, length, offset)) in passes.iter().enumerate() {
@@ -1073,7 +1093,7 @@ impl Session {
                         start,
                         length,
                         offset,
-                        take: Some(Take {
+                        take: stacked.then_some(Take {
                             group,
                             number: i as u32 + 1,
                             active: i == chosen,
@@ -1083,16 +1103,27 @@ impl Session {
             }
             let ids = self.place_audio_clips("Record audio", Some(asset), asset_id, &placements);
             self.sync();
-            let mut text = format!(
-                "Recorded {} takes onto {} lane{}; take {} plays",
-                passes.len(),
-                lanes.len(),
-                if lanes.len() == 1 { "" } else { "s" },
-                chosen + 1
-            );
-            let error = problem.is_some() || import_warning.is_some();
+            let plural = if lanes.len() == 1 { "" } else { "s" };
+            let mut text = if stacked {
+                format!(
+                    "Recorded {} takes onto {} lane{plural}; take {} plays",
+                    passes.len(),
+                    lanes.len(),
+                    chosen + 1
+                )
+            } else {
+                format!("Recorded one pass onto {} lane{plural}", lanes.len())
+            };
+            let dropped = shared.dropped_frames();
+            let error = problem.is_some() || import_warning.is_some() || dropped > 0;
             if let Some(why) = problem {
                 text.push_str(&format!(", but it stopped early: {why}"));
+            }
+            if dropped > 0 {
+                text.push_str(&format!(
+                    ". The disk fell behind and {:.2} s of the take is silent",
+                    dropped as f64 / f64::from(wav.sample_rate.max(1))
+                ));
             }
             if let Some(warning) = import_warning {
                 text.push_str(&format!(". {warning}"));

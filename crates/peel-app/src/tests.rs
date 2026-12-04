@@ -4850,3 +4850,59 @@ mod lifecycle {
         }
     }
 }
+
+#[test]
+fn a_take_stack_clicks_as_its_shown_take_and_its_menu_picks_another() {
+    let mut h = Harness::new();
+    h.studio.ws.playlist.fit = 0;
+    let lane = h.session().project().arrangement().tracks[0].id;
+    let track = h.session().project().mixer.master().id;
+    let (asset, group) = (peel_document::Id::new(), peel_document::Id::new());
+    let takes: Vec<peel_document::Clip> = (1..=3u32)
+        .map(|n| {
+            let mut content = ClipContent::audio(asset, track);
+            if let ClipContent::Audio { take, .. } = &mut content {
+                *take = Some(peel_document::Take {
+                    group,
+                    number: n,
+                    active: n == 3,
+                });
+            }
+            peel_document::Clip {
+                id: peel_document::Id::new(),
+                track: lane,
+                start: Time::beats(40),
+                length: Time::beats(4),
+                offset: Time::beats(4 * (n as i64 - 1)),
+                muted: n != 3,
+                content,
+            }
+        })
+        .collect();
+    let ids: Vec<_> = takes.iter().map(|c| c.id).collect();
+    h.studio
+        .session
+        .doc
+        .edit("Takes", |p| p.arrangement_mut().clips.extend(takes.clone()));
+    h.studio.ws.playlist.scroll_beats = 36.0;
+    h.frames(2);
+    // A click lands on the shown take only.
+    clip_menu(&mut h, &takes[2]);
+    assert_eq!(
+        h.studio.ws.playlist.selection,
+        [ids[2]].into_iter().collect()
+    );
+    // Reverse, a separator, then Take 1..3.
+    h.click(W::new("pl-clip-menu").with(("item", 2usize)));
+    let arr = h.session().project().arrangement();
+    let take1 = arr.clips.iter().find(|c| c.id == ids[0]).unwrap();
+    assert_eq!(take1.content.take().map(|t| t.active), Some(true));
+    assert!(!take1.muted);
+    assert!(arr.clips.iter().find(|c| c.id == ids[2]).unwrap().muted);
+    assert_eq!(h.session().doc.undo_label(), Some("Pick take 1"));
+    assert_eq!(
+        h.studio.ws.playlist.selection,
+        [ids[0]].into_iter().collect()
+    );
+    h.frames(1);
+}

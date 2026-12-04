@@ -1056,6 +1056,14 @@ fn selected_stacks(s: &Session, ws: &Workspace) -> Vec<Clip> {
         .collect()
 }
 
+/// The ids of `clip`'s take stack, or just `clip`.
+fn stack_ids(s: &Session, clip: Id) -> HashSet<Id> {
+    match s.project().arrangement().take_stack(clip) {
+        v if v.len() > 1 => v.iter().map(|c| c.id).collect(),
+        _ => [clip].into_iter().collect(),
+    }
+}
+
 /// Gives copied takes new group ids, so a copy is a stack of its own.
 fn fresh_take_groups(clips: &mut [Clip]) {
     let mut map: HashMap<Id, Id> = HashMap::new();
@@ -1884,16 +1892,34 @@ fn clips(
                         let new_start = Time::from_f64(raw.max(0.0), 960)
                             .round_to(snap)
                             .clamp(lo.max(Time::ZERO), hi);
-                        let d = new_start - orig.start;
-                        let cid = orig.id;
-                        let (o_off, o_len) = (orig.offset, orig.length);
+                        // A take stack trims as one, from where each take
+                        // stood when the drag began.
+                        let stack = stack_ids(s, orig.id);
+                        let origins: Vec<Clip> = if st.origin.is_empty() {
+                            vec![orig.clone()]
+                        } else {
+                            st.origin
+                                .iter()
+                                .filter(|c| stack.contains(&c.id))
+                                .cloned()
+                                .collect()
+                        };
+                        let new_start = origins
+                            .iter()
+                            .filter(|c| c.id != orig.id)
+                            .fold(new_start, |at, c| {
+                                at.max(c.start - c.offset).min(c.end() - snap)
+                            });
                         s.doc.edit_gesture(st.gesture, "Trim clip", |p| {
-                            if let Some(c) =
-                                p.arrangement_mut().clips.iter_mut().find(|c| c.id == cid)
-                            {
-                                c.start = new_start;
-                                c.offset = o_off + d;
-                                c.length = o_len - d;
+                            for o in &origins {
+                                if let Some(c) =
+                                    p.arrangement_mut().clips.iter_mut().find(|c| c.id == o.id)
+                                {
+                                    let d = new_start - o.start;
+                                    c.start = new_start;
+                                    c.offset = o.offset + d;
+                                    c.length = o.length - d;
+                                }
                             }
                         });
                         ui.set_cursor(CursorIcon::EwResize);
@@ -1906,7 +1932,7 @@ fn clips(
                         } else {
                             Time::new(1, 16)
                         };
-                        let cid = orig.id;
+                        let stack = stack_ids(s, orig.id);
                         let fade_in_kind = st.kind == Drag::FadeIn;
                         let raw = if fade_in_kind {
                             beat - orig.start.as_f64()
@@ -1924,8 +1950,11 @@ fn clips(
                                 "Change fade out"
                             },
                             |p| {
-                                if let Some(c) =
-                                    p.arrangement_mut().clips.iter_mut().find(|c| c.id == cid)
+                                for c in p
+                                    .arrangement_mut()
+                                    .clips
+                                    .iter_mut()
+                                    .filter(|c| stack.contains(&c.id))
                                 {
                                     let len = c.length;
                                     if let ClipContent::Audio {
@@ -1975,13 +2004,14 @@ fn clips(
                     if let Some(orig) = &st.clip {
                         let raw_end = orig.end().as_f64() + (beat - st.start_beat);
                         let end = Time::from_f64(raw_end, 960).round_to(snap);
-                        let len = (end - orig.start).max(snap);
-                        let cid = orig.id;
+                        let end = end.max(orig.start + snap);
+                        // A take stack keeps one end for all its takes.
+                        let stack = stack_ids(s, orig.id);
                         s.doc.edit_gesture(st.gesture, "Resize clip", |p| {
-                            if let Some(c) =
-                                p.arrangement_mut().clips.iter_mut().find(|c| c.id == cid)
-                            {
-                                c.length = len;
+                            for c in p.arrangement_mut().clips.iter_mut() {
+                                if stack.contains(&c.id) {
+                                    c.length = (end - c.start).max(snap);
+                                }
                             }
                         });
                         ui.set_cursor(CursorIcon::EwResize);
@@ -2006,9 +2036,9 @@ fn clips(
                 }
                 Drag::Erase => {
                     if let Some((c, _)) = &hit {
-                        let cid = c.id;
+                        let gone = stack_ids(s, c.id);
                         s.doc.edit_gesture(st.gesture, "Delete clips", |p| {
-                            p.arrangement_mut().clips.retain(|x| x.id != cid)
+                            p.arrangement_mut().clips.retain(|x| !gone.contains(&x.id))
                         });
                     }
                 }
@@ -3002,14 +3032,30 @@ fn take_preview(ui: &mut Ui, v: &View, tracks: &[Track], s: &Session) {
     let st = W::new("take-start");
     let status = s.recording_status().filter(|r| !r.waiting_for_transport);
     let Some(status) = status else {
-        *ui.state::<Option<f64>>(st) = None;
+        *ui.state::<Option<(f64, f64, u32)>>(st) = None;
         return;
     };
     let now = s.position();
-    let start = *ui.state::<Option<f64>>(st).get_or_insert(now);
+    // (start, last playhead, pass). A loop recording wraps: the playhead
+    // jumps back, and the next pass draws from the loop start.
+    let (start, pass) = {
+        let state = ui.state::<Option<(f64, f64, u32)>>(st);
+        let (mut start, last, mut pass) = state.unwrap_or((now, now, 1));
+        if now + 1e-6 < last {
+            start = s.loop_take_range().map_or(now, |(a, _)| a).min(now);
+            pass += 1;
+        }
+        *state = Some((start, now, pass));
+        (start, pass)
+    };
     if now <= start {
         return;
     }
+    let label = if pass > 1 {
+        format!("Recording take {pass}")
+    } else {
+        "Recording".to_string()
+    };
     let t = ui.theme.clone();
     ui.scene.push_clip(v.lanes);
     for lane in &status.lanes {
@@ -3034,7 +3080,7 @@ fn take_preview(ui: &mut Ui, v: &View, tracks: &[Track], s: &Session) {
                 h: 18.0,
                 ..r
             },
-            "Recording",
+            &label,
             t.caption,
             ink_on(t.record),
             Align::Start,

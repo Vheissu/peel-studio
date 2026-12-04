@@ -261,9 +261,20 @@ fn loop_takes_trim_a_pre_roll_and_drop_a_late_fragment() {
     let (passes, _) = loop_passes(&tempo, 7.5, 4.25, (4.0, 8.0)).unwrap();
     assert_eq!(passes.len(), 2);
     assert_eq!(passes[0].2, Time::new(1, 2));
-    // Without a wrap, or with one pass left, it is an ordinary take.
+    // Without a wrap it is an ordinary take.
     assert_eq!(loop_passes(&tempo, 4.0, 1.9, (4.0, 8.0)), None);
-    assert_eq!(loop_passes(&tempo, 4.0, 2.2, (4.0, 8.0)), None);
+    // One pass left after the fragments go keeps its own window.
+    assert_eq!(
+        loop_passes(&tempo, 4.0, 2.2, (4.0, 8.0)),
+        Some((vec![(beats(4), beats(4), beats(0))], 0))
+    );
+    // Started half a beat before the wrap, one full pass, stopped just
+    // after the next wrap: the pass sits on the loop, half a beat into the
+    // file, not at beat 7.5.
+    assert_eq!(
+        loop_passes(&tempo, 7.5, 2.45, (4.0, 8.0)),
+        Some((vec![(beats(4), beats(4), Time::new(1, 2))], 0))
+    );
     // No complete pass: the longest plays.
     let (passes, chosen) = loop_passes(&tempo, 6.0, 1.9, (4.0, 8.0)).unwrap();
     assert_eq!(passes.len(), 2);
@@ -1062,4 +1073,24 @@ fn punch_wins_over_loop_takes() {
         None,
         "Loop off records straight through"
     );
+}
+
+#[test]
+fn changing_the_loop_ends_a_loop_recording() {
+    let dir = Scratch::new();
+    let (mut s, mut input, lane) = rig(&dir);
+    s.arm_lane(lane, true);
+    s.doc.edit("Loop", |p| {
+        p.arrangement_mut().loop_range = Some((beats(8), beats(9)))
+    });
+    s.seek(8.0);
+    s.start_recording().expect("start");
+    wait(&mut s, "the transport", transport_running);
+    feed(&mut input, &ramp(9_600));
+    s.doc.edit("Move loop", |p| {
+        p.arrangement_mut().loop_range = Some((beats(16), beats(17)))
+    });
+    s.tick();
+    assert!(!s.is_recording(), "the take ended");
+    assert!(!recorded_clips(&s).is_empty(), "and kept what was recorded");
 }

@@ -669,6 +669,8 @@ impl Engine {
                 }
             }
             EngineCommand::Play => {
+                // Play during a count starts now, from where it would have.
+                self.transport.count_in = None;
                 if !self.transport.playing {
                     self.transport.playing = true;
                     let pos = self.start_beat(self.transport.position, true);
