@@ -866,7 +866,7 @@ fn track_heads(ui: &mut Ui, r: Rect, v: &View, tracks: &[Track], s: &mut Session
         let ink = crate::util::ink_on(fill);
         let mut inner = row.shrink2(10.0, 0.0);
         inner.cut_right(2.0);
-        let led_r = inner.cut_right(20.0);
+        let led_r = inner.cut_right(22.0);
         // Record arm, shown on hover or while armed.
         let arm_r = inner.cut_right(24.0);
         let armed = s.is_lane_armed(tr.id);
@@ -901,7 +901,31 @@ fn track_heads(ui: &mut Ui, r: Rect, v: &View, tracks: &[Track], s: &mut Session
                 s.arm_lane(tr.id, !armed);
             }
         }
-        let led = ui.led(W::new(("pl-led", tr.id)), led_r, !tr.muted, ink);
+        // The lane's activator, numbered: dark and lit while the lane plays,
+        // an empty outline when muted.
+        let led = ui.interact_button(
+            W::new(("pl-led", tr.id)),
+            led_r,
+            if tr.muted { "Unmute lane" } else { "Mute lane" },
+        );
+        let pad = Rect::from_center(led_r.center(), 18.0, 14.0);
+        let num = format!("{}", i + 1);
+        if tr.muted {
+            ui.scene.outline(
+                pad,
+                2.0,
+                1.0,
+                ink.alpha(if led.hovered { 0.8 } else { 0.45 }),
+            );
+            ui.text(pad, &num, t.caption, ink.alpha(0.6), Align::Center);
+        } else {
+            let bg = ink.alpha(if led.hovered { 0.85 } else { 0.72 });
+            ui.scene.rect(pad, 2.0, bg);
+            ui.text(pad, &num, t.caption, fill, Align::Center);
+        }
+        if led.hovered {
+            ui.set_cursor(CursorIcon::Pointer);
+        }
         ui.tooltip(&led, if tr.muted { "Unmute lane" } else { "Mute lane" });
         if led.clicked {
             let tid = tr.id;

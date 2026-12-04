@@ -147,8 +147,11 @@ playlist lane header and clips. Other chrome never borrows it.
 
 Clips are filled with their color, a shade darker under a full-color name
 strip, and draw their notes and waveforms in dark ink. Lane headers are
-filled with the lane's color and named in dark ink; a muted lane or clip
-drops to a grey trace of its color. A selected clip keeps a light
+filled with the lane's color and named in dark ink, with a numbered
+activator on the right: a dark pad while the lane plays, an empty outline
+when muted. A muted lane or clip drops to a grey trace of its color.
+Perform slots use the same clip color a step darker; the playing slot is
+full strength with a light frame, and a queued one pulses that frame. A selected clip keeps a light
 outline and its name strip turns light, so the selection reads on any
 color. Automation clips stay dark: a body and header tinted with their
 target's color and the curve drawn in it, so they sit behind the clips

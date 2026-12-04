@@ -172,16 +172,29 @@ pub fn draw(ui: &mut Ui, r: Rect, tools: Rect, s: &mut Session, _ws: &mut Worksp
             let state = s.slot_state(*lane, slot.clip);
             let id = W::new(("perform-slot", slot.clip));
             let resp = ui.interact_button(id, cell, &slot.name);
+            // Clips keep their own color like in the playlist, a step
+            // darker until they play; the playing one is full and framed.
             let c = col(slot.color);
-            let (fill, ink) = match state {
-                SlotState::Playing => (c, ink_on(c)),
-                SlotState::Queued => (c.alpha(0.25 + 0.35 * pulse), t.text),
-                SlotState::Stopping => (c.alpha(0.5 + 0.3 * pulse), ink_on(c)),
-                SlotState::Idle => (c.alpha(if resp.hovered { 0.28 } else { 0.16 }), t.text),
+            let resting = c.mix(t.panel_alt, 0.38);
+            let fill = match state {
+                SlotState::Playing => c,
+                SlotState::Stopping => resting.mix(c, pulse),
+                SlotState::Queued | SlotState::Idle => resting,
             };
+            let fill = if resp.hovered {
+                fill.lighten(0.06)
+            } else {
+                fill
+            };
+            let ink = ink_on(fill);
             ui.scene.rect(cell, t.radius_m, fill);
-            if state == SlotState::Queued {
-                ui.scene.outline(cell, t.radius_m, 1.5, c);
+            match state {
+                SlotState::Playing => ui.scene.outline(cell, t.radius_m, 2.0, t.text),
+                SlotState::Queued => {
+                    ui.scene
+                        .outline(cell, t.radius_m, 2.0, t.text.alpha(0.35 + 0.55 * pulse))
+                }
+                _ => {}
             }
             let mut inner = cell.shrink2(10.0, 0.0);
             let icon = match state {
