@@ -1094,3 +1094,44 @@ fn changing_the_loop_ends_a_loop_recording() {
     assert!(!s.is_recording(), "the take ended");
     assert!(!recorded_clips(&s).is_empty(), "and kept what was recorded");
 }
+
+#[test]
+fn recording_the_same_loop_again_adds_to_its_stack() {
+    let dir = Scratch::new();
+    let (mut s, mut input, lane) = rig(&dir);
+    s.arm_lane(lane, true);
+    s.doc.edit("Loop", |p| {
+        p.arrangement_mut().loop_range = Some((beats(8), beats(9)))
+    });
+    for _ in 0..2 {
+        s.seek(8.0);
+        s.start_recording().expect("start");
+        wait(&mut s, "the transport", transport_running);
+        feed(&mut input, &ramp(72_000));
+        s.stop();
+        s.stop_recording();
+        wait(&mut s, "the transport to stop", |s| !transport_running(s));
+    }
+    let clips = recorded_clips(&s);
+    let groups: std::collections::HashSet<Id> = clips
+        .iter()
+        .filter_map(|c| c.content.take().map(|t| t.group))
+        .collect();
+    assert_eq!(groups.len(), 1, "one stack");
+    let mut numbers: Vec<u32> = clips
+        .iter()
+        .filter_map(|c| c.content.take().map(|t| t.number))
+        .collect();
+    numbers.sort();
+    assert_eq!(numbers, (1..=numbers.len() as u32).collect::<Vec<_>>());
+    let playing: Vec<&peel_document::Clip> = clips.iter().filter(|c| !c.muted).collect();
+    assert_eq!(playing.len(), 1, "only the newest run's chosen take sounds");
+    assert!(playing[0].content.take().unwrap().active);
+    // The second run is one undo step that brings the first run's take back.
+    s.doc.undo();
+    let after: Vec<_> = recorded_clips(&s)
+        .into_iter()
+        .filter(|c| !c.muted)
+        .collect();
+    assert_eq!(after.len(), 1);
+}

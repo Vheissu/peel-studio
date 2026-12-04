@@ -345,6 +345,11 @@ fn placement_for_take(
     Some((start, Time::new(ticks, TIME_GRID), offset))
 }
 
+/// The loop range of a loop recording.
+fn range_of(active: &Active) -> (f64, f64) {
+    active.loop_takes.unwrap_or((0.0, 0.0))
+}
+
 /// Trims a take's `(start, length, offset)` to the punch range `[from, to)`,
 /// or `None` if they do not overlap. The offset moves by the audio cut from
 /// the head, expressed at the tempo of the new start.
@@ -1086,16 +1091,19 @@ impl Session {
             let mut placements = Vec::new();
             let stacked = passes.len() > 1;
             for &lane in &lanes {
-                let group = Id::new();
+                // Recording the same loop again adds to the lane's stack.
+                let (group, first) = self
+                    .stack_on(lane, range_of(&active))
+                    .unwrap_or((Id::new(), 1));
                 for (i, &(start, length, offset)) in passes.iter().enumerate() {
                     placements.push(Placement {
                         lane,
                         start,
                         length,
                         offset,
-                        take: stacked.then_some(Take {
+                        take: (stacked || first > 1).then_some(Take {
                             group,
-                            number: i as u32 + 1,
+                            number: first + i as u32,
                             active: i == chosen,
                         }),
                     });
@@ -1202,6 +1210,26 @@ impl Session {
         }
         self.notify(text, error);
         self.rec.finished = ids;
+    }
+
+    /// The take stack on `lane` that covers `range`, with the number its
+    /// next take gets.
+    fn stack_on(&self, lane: Id, (from, to): (f64, f64)) -> Option<(Id, u32)> {
+        let arr = self.doc.project().arrangement();
+        let group = arr.clips.iter().find_map(|c| {
+            let t = c.content.take()?;
+            let inside =
+                c.track == lane && c.start.as_f64() >= from - 1e-9 && c.end().as_f64() <= to + 1e-9;
+            inside.then_some(t.group)
+        })?;
+        let last = arr
+            .clips
+            .iter()
+            .filter_map(|c| c.content.take().filter(|t| t.group == group))
+            .map(|t| t.number)
+            .max()
+            .unwrap_or(0);
+        Some((group, last + 1))
     }
 
     fn next_recording_name(&self) -> String {

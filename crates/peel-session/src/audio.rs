@@ -217,6 +217,25 @@ impl Session {
                 });
                 placed.push(*id);
             }
+            // A new active take joining an existing stack takes over from
+            // the take that played.
+            let joined: std::collections::HashSet<Id> = placements
+                .iter()
+                .filter_map(|pl| pl.take.filter(|t| t.active).map(|t| t.group))
+                .collect();
+            if !joined.is_empty() {
+                for c in p.arrangement_mut().clips.iter_mut() {
+                    if ids.contains(&c.id) {
+                        continue;
+                    }
+                    if let ClipContent::Audio { take: Some(t), .. } = &mut c.content
+                        && joined.contains(&t.group)
+                    {
+                        t.active = false;
+                        c.muted = true;
+                    }
+                }
+            }
         });
         placed
     }

@@ -348,7 +348,9 @@ With Loop on and a loop range set, recording keeps cycling the range and
 each pass becomes a take, stacked on the lane. The last complete pass
 plays; the playlist shows it as "Take 3/4" and the clip's right-click
 menu picks another. Moving, copying, slicing or deleting the clip acts on
-the whole stack. A pass Stop cuts off near its start is dropped. Punch
+the whole stack. A pass Stop cuts off near its start is dropped.
+Recording the same loop again adds its passes to the lane's stack, and
+the new run's take plays. Punch
 takes priority: with both on, the range is used as punch points.
 In Pattern mode, Record captures accepted hardware, computer-keyboard,
 mouse-piano and scripted notes through the same performance feed. Pitch
