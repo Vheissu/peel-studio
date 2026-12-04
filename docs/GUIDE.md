@@ -120,6 +120,11 @@ scale, keeping the formants. Speed sets how fast it reaches the note: 0
 snaps at once for the hard, stepped sound, and longer times leave scoops
 and vibrato alone. Amount scales the correction, and Transpose and Formant
 move the whole line. Breaths and consonants pass through untouched.
+Humanize slows the correction on held notes, so short notes snap into
+place while long ones keep their natural drift and vibrato. Vibrato adds
+a steady vibrato that fades in after each note starts. Presets range
+from the stepped Hard Snap and minor-key Heartbreak Robot to the gentle
+Silk Lift, Diva Vibrato, Late Night Croon and Helium Sparkle.
 
 Both report their latency, and the mixer compensates for it.
 

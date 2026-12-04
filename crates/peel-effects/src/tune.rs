@@ -7,6 +7,13 @@
 //! longer times leave scoops and vibrato alone. Amount scales the
 //! correction, and Transpose and Formant move the result as a whole.
 //!
+//! Humanize slows the correction the longer a note is held: quick notes
+//! still land at Speed, while a held note glides at up to Speed plus
+//! 400 ms, so its natural drift and vibrato survive. Vibrato adds a
+//! steady vibrato of the given depth and rate on top of the corrected
+//! note; it fades in over a quarter second after each note starts, as a
+//! singer's would, and stops with the note.
+//!
 //! A note keeps its target until the voice is clearly nearer another one,
 //! so a pitch that hovers between two notes does not flap. Breaths,
 //! consonants and silence are left uncorrected: the correction glides back
@@ -14,6 +21,7 @@
 //! moment in the input, not the newest one, so note changes land on time.
 //! Tune has a fixed latency, which the host compensates.
 
+use peel_dsp::delay::fast_sin_turns;
 use peel_dsp::device::{DeviceDescriptor, DeviceKind, ProcessContext};
 use peel_dsp::param::{ParamDescriptor, ParamId, Unit};
 use peel_dsp::preset::Preset;
@@ -34,6 +42,16 @@ pub const ID_AMOUNT: ParamId = 4;
 pub const ID_TRANSPOSE: ParamId = 5;
 pub const ID_FORMANT: ParamId = 6;
 pub const ID_MIX: ParamId = 7;
+pub const ID_HUMANIZE: ParamId = 8;
+pub const ID_VIBRATO: ParamId = 9;
+pub const ID_VIBRATO_RATE: ParamId = 10;
+
+/// Extra glide time a fully humanized, fully held note gets.
+const HUMANIZE_MS: f32 = 400.0;
+/// How long a note must be held to get all of it.
+const HUMANIZE_HOLD_MS: f32 = 300.0;
+/// Vibrato fade-in after a note starts.
+const VIBRATO_ONSET_MS: f32 = 250.0;
 
 /// How much nearer another note must be before the target moves, in
 /// semitones past the halfway point.
@@ -43,7 +61,7 @@ const RELEASE_MS: f32 = 40.0;
 /// Detections kept: comfortably more than the latency spans.
 const TRACK_LEN: usize = 64;
 
-static PARAMS: [ParamDescriptor; 7] = [
+static PARAMS: [ParamDescriptor; 10] = [
     ParamDescriptor::choice(ID_KEY, "key", "Key", "Scale", KEYS, 0),
     ParamDescriptor::choice(ID_SCALE, "scale", "Scale", "Scale", SCALES, 0),
     ParamDescriptor::power(
@@ -87,6 +105,36 @@ static PARAMS: [ParamDescriptor; 7] = [
         0.0,
         Unit::Semitones,
     ),
+    ParamDescriptor::linear(
+        ID_HUMANIZE,
+        "humanize",
+        "Humanize",
+        "Style",
+        0.0,
+        1.0,
+        0.0,
+        Unit::Percent,
+    ),
+    ParamDescriptor::linear(
+        ID_VIBRATO,
+        "vibrato",
+        "Vibrato",
+        "Style",
+        0.0,
+        100.0,
+        0.0,
+        Unit::Cents,
+    ),
+    ParamDescriptor::linear(
+        ID_VIBRATO_RATE,
+        "vibrato.rate",
+        "Vibrato Rate",
+        "Style",
+        3.0,
+        8.0,
+        5.5,
+        Unit::Hertz,
+    ),
     ParamDescriptor::linear(ID_MIX, "mix", "Mix", "Output", 0.0, 1.0, 1.0, Unit::Percent),
 ];
 
@@ -100,30 +148,68 @@ pub static DESCRIPTOR: DeviceDescriptor = DeviceDescriptor {
     params: &PARAMS,
 };
 
-pub static PRESETS: [Preset; 6] = [
+pub static PRESETS: [Preset; 11] = [
     Preset {
         name: "Default",
         params: &[],
     },
     Preset {
         name: "Natural",
-        params: &[("speed", 80.0), ("amount", 0.8)],
+        params: &[("speed", 80.0), ("amount", 0.8), ("humanize", 0.4)],
     },
     Preset {
-        name: "Hard Tune",
-        params: &[("speed", 0.0)],
+        // The stepped, robotic snap, in a major key.
+        name: "Hard Snap",
+        params: &[("scale", 1.0), ("speed", 0.0)],
     },
     Preset {
-        name: "Gentle Lift",
-        params: &[("speed", 200.0), ("amount", 0.5)],
+        name: "Silk Lift",
+        params: &[("speed", 45.0), ("amount", 0.9), ("humanize", 0.8)],
     },
     Preset {
-        name: "Minor Robot",
-        params: &[("key", 9.0), ("scale", 2.0), ("speed", 0.0)],
+        // Hard snap in a minor key with a slightly darker throat.
+        name: "Heartbreak Robot",
+        params: &[
+            ("key", 9.0),
+            ("scale", 2.0),
+            ("speed", 0.0),
+            ("formant", -0.8),
+        ],
+    },
+    Preset {
+        name: "Diva Vibrato",
+        params: &[
+            ("speed", 15.0),
+            ("humanize", 0.5),
+            ("vibrato", 35.0),
+            ("vibrato.rate", 5.8),
+        ],
+    },
+    Preset {
+        name: "Late Night Croon",
+        params: &[
+            ("speed", 120.0),
+            ("amount", 0.7),
+            ("humanize", 0.9),
+            ("vibrato", 15.0),
+            ("vibrato.rate", 4.6),
+        ],
+    },
+    Preset {
+        name: "Pentatonic Bot",
+        params: &[("scale", 6.0), ("speed", 0.0), ("key", 9.0)],
+    },
+    Preset {
+        name: "Helium Sparkle",
+        params: &[("transpose", 12.0), ("formant", 3.0), ("speed", 0.0)],
     },
     Preset {
         name: "Octave Down Voice",
         params: &[("transpose", -12.0), ("formant", -1.0)],
+    },
+    Preset {
+        name: "Gentle Lift",
+        params: &[("speed", 200.0), ("amount", 0.5)],
     },
 ];
 
@@ -142,6 +228,10 @@ pub struct Tune {
     correction: f32,
     /// Grain centre of the last correction step.
     last_time: i64,
+    /// Samples the current target note has been held.
+    held: f32,
+    /// Vibrato phase in turns.
+    vib_phase: f32,
     dry: Smoothed,
     wet: Smoothed,
     silence: SilenceTracker,
@@ -165,6 +255,8 @@ impl Tune {
             target: None,
             correction: 0.0,
             last_time: 0,
+            held: 0.0,
+            vib_phase: 0.0,
             dry: Smoothed::new(0.0),
             wet: Smoothed::new(1.0),
             silence: SilenceTracker::default(),
@@ -197,6 +289,14 @@ struct Corrector<'a> {
     target: &'a mut Option<i32>,
     correction: &'a mut f32,
     last_time: &'a mut i64,
+    held: &'a mut f32,
+    vib_phase: &'a mut f32,
+    humanize_samples: f32,
+    hold_samples: f32,
+    onset_samples: f32,
+    /// Vibrato depth in semitones and rate in turns per sample.
+    vibrato: f32,
+    vibrato_rate: f32,
     key: usize,
     scale: usize,
     speed_samples: f32,
@@ -218,10 +318,18 @@ impl Corrector<'_> {
                 in_scale(n, self.key, self.scale) && (midi - n as f32).abs() < 0.5 + HYSTERESIS
             });
             let note = keep.unwrap_or_else(|| nearest_in_scale(midi, self.key, self.scale));
+            if *self.target == Some(note) {
+                *self.held += elapsed;
+            } else {
+                *self.held = 0.0;
+            }
             *self.target = Some(note);
-            ((note as f32 - midi) * self.amount, self.speed_samples)
+            let hold = (*self.held / self.hold_samples.max(1.0)).min(1.0);
+            let tau = self.speed_samples + self.humanize_samples * hold;
+            ((note as f32 - midi) * self.amount, tau)
         } else {
             *self.target = None;
+            *self.held = 0.0;
             (0.0, self.release_samples)
         };
         let k = if tau <= 1.0 {
@@ -233,9 +341,18 @@ impl Corrector<'_> {
         if !self.correction.is_finite() {
             *self.correction = 0.0;
         }
+        let mut vib = 0.0;
+        if self.vibrato > 0.0 && self.target.is_some() {
+            *self.vib_phase += self.vibrato_rate * elapsed;
+            *self.vib_phase -= self.vib_phase.floor();
+            let fade = (*self.held / self.onset_samples.max(1.0)).min(1.0);
+            vib = self.vibrato * fade * fast_sin_turns(*self.vib_phase);
+        } else {
+            *self.vib_phase = 0.0;
+        }
         GrainSpec {
             period: d.period,
-            ratio: 2f32.powf((*self.correction + self.transpose) / 12.0),
+            ratio: 2f32.powf((*self.correction + vib + self.transpose) / 12.0),
             formant: 2f32.powf(self.formant / 12.0),
         }
     }
@@ -281,6 +398,8 @@ impl Fx for Tune {
         self.target = None;
         self.correction = 0.0;
         self.last_time = 0;
+        self.held = 0.0;
+        self.vib_phase = 0.0;
         self.silence.reset();
     }
 
@@ -295,6 +414,9 @@ impl Fx for Tune {
         let amount = v(ID_AMOUNT);
         let transpose = v(ID_TRANSPOSE).round();
         let formant = v(ID_FORMANT);
+        let humanize_samples = v(ID_HUMANIZE) * HUMANIZE_MS * 0.001 * sr;
+        let vibrato = v(ID_VIBRATO) * 0.01;
+        let vibrato_rate = v(ID_VIBRATO_RATE) / sr;
         for (l, r) in left.iter_mut().zip(right.iter_mut()) {
             let (in_l, in_r) = (sanitize(*l), sanitize(*r));
             if let Some(d) = self.detector.push(0.5 * (in_l + in_r)) {
@@ -307,6 +429,13 @@ impl Fx for Tune {
                 target: &mut self.target,
                 correction: &mut self.correction,
                 last_time: &mut self.last_time,
+                held: &mut self.held,
+                vib_phase: &mut self.vib_phase,
+                humanize_samples,
+                hold_samples: HUMANIZE_HOLD_MS * 0.001 * sr,
+                onset_samples: VIBRATO_ONSET_MS * 0.001 * sr,
+                vibrato,
+                vibrato_rate,
                 key,
                 scale,
                 speed_samples,
@@ -436,6 +565,83 @@ mod tests {
             energy += f64::from(input[i - lat]).powi(2);
         }
         assert!(err < energy * 0.05, "noise changed: {err} of {energy}");
+    }
+
+    /// Spread in cents of the fundamental's frequency, from its rising zero
+    /// crossings: how much the pitch moves.
+    fn pitch_spread_cents(x: &[f32], around: f64) -> f64 {
+        // Isolate the fundamental with a two-pole resonator.
+        let w = std::f64::consts::TAU * around / f64::from(SR);
+        let (r, c) = (0.995f64, 2.0 * w.cos());
+        let (mut y1, mut y2) = (0.0f64, 0.0f64);
+        let f: Vec<f64> = x
+            .iter()
+            .map(|v| {
+                let y = f64::from(*v) + r * c * y1 - r * r * y2;
+                y2 = y1;
+                y1 = y;
+                y
+            })
+            .collect();
+        let mut crossings = Vec::new();
+        for i in 1..f.len() {
+            if f[i - 1] < 0.0 && f[i] >= 0.0 {
+                let t = (i - 1) as f64 + f[i - 1] / (f[i - 1] - f[i]);
+                crossings.push(t);
+            }
+        }
+        // Average over eight periods, so grain jitter does not count.
+        let freqs: Vec<f64> = crossings
+            .windows(9)
+            .map(|w| 8.0 * f64::from(SR) / (w[8] - w[0]))
+            .collect();
+        let (lo, hi) = freqs
+            .iter()
+            .fold((f64::MAX, 0.0f64), |(a, b), v| (a.min(*v), b.max(*v)));
+        cents(hi, lo)
+    }
+
+    #[test]
+    fn vibrato_moves_a_steady_note() {
+        let steady = |depth: f32| {
+            let mut d = Tune::new();
+            d.set_param(ID_SPEED, 0.0);
+            d.set_param(ID_VIBRATO, depth);
+            let out = run(&mut d, 96_000, |i| buzz(220.0, i));
+            pitch_spread_cents(&out[48_000..], 220.0)
+        };
+        let (off, on) = (steady(0.0), steady(50.0));
+        assert!(on > 60.0 && on < 160.0, "with vibrato {on}");
+        assert!(off < on * 0.5, "without {off} with {on}");
+    }
+
+    #[test]
+    fn humanize_leaves_a_held_note_its_drift() {
+        // A held A3 that drifts ±25 cents at 1.5 Hz, phase-continuous.
+        let n = 96_000;
+        let mut phase = 0.0f64;
+        let input: Vec<f32> = (0..n)
+            .map(|i| {
+                let t = i as f64 / f64::from(SR);
+                let cents = 25.0 * (std::f64::consts::TAU * 1.5 * t).sin();
+                phase += 220.0 * 2f64.powf(cents / 1200.0) / f64::from(SR);
+                (1..=10)
+                    .map(|h| {
+                        (0.25 / h as f64 * (std::f64::consts::TAU * h as f64 * phase).sin()) as f32
+                    })
+                    .sum()
+            })
+            .collect();
+        let spread = |humanize: f32| {
+            let mut d = Tune::new();
+            d.set_param(ID_SPEED, 5.0);
+            d.set_param(ID_HUMANIZE, humanize);
+            let out = run(&mut d, n, |i| input[i]);
+            pitch_spread_cents(&out[48_000..], 220.0)
+        };
+        let (snapped, kept) = (spread(0.0), spread(1.0));
+        assert!(kept > snapped * 2.0, "humanized {kept} vs {snapped}");
+        assert!(kept > 25.0, "humanized {kept}");
     }
 
     #[test]
