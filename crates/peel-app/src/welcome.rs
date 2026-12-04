@@ -29,7 +29,7 @@ pub struct WelcomeData<'a> {
 }
 
 /// Height of a template button with the gap under it.
-const TEMPLATE_ROW: f32 = 34.0;
+const TEMPLATE_ROW: f32 = 28.0;
 /// Height of a demo song row with the gap under it.
 const DEMO_ROW: f32 = 56.0;
 
@@ -44,9 +44,9 @@ fn big_button(ui: &mut Ui, id: W, r: Rect, icon: &str, label: &str, primary: boo
     };
     ui.keycap(r, t.radius_m, fill, resp.active);
     let mut inner = r.shrink2(14.0, 0.0);
-    ui.icon(inner.cut_left(20.0), icon, 17.0, ink);
+    ui.icon(inner.cut_left(18.0), icon, 15.0, ink);
     inner.cut_left(12.0);
-    ui.text(inner, label, t.label.size(14.0), ink, Align::Start);
+    ui.text(inner, label, t.label.size(13.0), ink, Align::Start);
     if resp.hovered {
         ui.set_cursor(CursorIcon::Pointer);
     }
@@ -105,7 +105,7 @@ pub fn draw(ui: &mut Ui, data: WelcomeData) -> Option<WelcomeAction> {
         // you left off. The tallest column sets the height.
         let start_h = 56.0
             + 24.0
-            + 96.0
+            + 80.0
             + 22.0
             + 26.0
             + rows as f32 * TEMPLATE_ROW
@@ -163,7 +163,7 @@ pub fn draw(ui: &mut Ui, data: WelcomeData) -> Option<WelcomeAction> {
             (icons::FOLDER_OPEN, "Open project or MIDI", false, 1),
         ];
         for (icon, label, primary, which) in buttons {
-            let r = left.cut_top(44.0);
+            let r = left.cut_top(36.0);
             left.cut_top(4.0);
             if big_button(ui, W::new(("welcome-btn", which)), r, icon, label, primary) {
                 action = Some(if which == 0 {
