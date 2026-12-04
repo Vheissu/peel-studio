@@ -1347,3 +1347,60 @@ fn markers_and_regions_save_follow_edits_and_become_clips() {
     assert_eq!(sig(&t), sig(&s));
     assert_eq!(sig(&t).iter().map(Vec::len).collect::<Vec<_>>(), [2, 3]);
 }
+
+#[test]
+fn regions_export_as_files_and_become_samplers() {
+    let dir = Scratch::new();
+    let wav = dir.path("ramp.wav");
+    write_ramp(&wav, 48_000, 96_000);
+    let mut s = session();
+    s.set_recordings_dir(Some(dir.path("edits")));
+    let l0 = lane(&s, 0);
+    s.add_audio_clip(l0, Time::beats(2), &wav).unwrap();
+    let a = match first_clip(&s).content {
+        ClipContent::Audio { asset, .. } => asset,
+        _ => unreachable!(),
+    };
+    assert!(
+        s.export_regions(a, &dir.path("out")).is_err(),
+        "no regions yet"
+    );
+    s.add_audio_marker(a, 0.25, Some(0.5)).unwrap();
+    s.add_audio_marker(a, 1.0, Some(1.5)).unwrap();
+    s.add_audio_marker(a, 0.1, None).unwrap();
+
+    s.export_regions(a, &dir.path("out")).unwrap();
+    wait(&mut s, "export", |s| !s.region_job_busy());
+    let first = dir.path("out").join("ramp - Region 1.wav");
+    let got = read_wav(&first);
+    assert_eq!(got.len(), 12_000);
+    assert_eq!(
+        got[0],
+        ramp_data(96_000)[12_000],
+        "starts where the region does"
+    );
+    assert!(dir.path("out").join("ramp - Region 2.wav").exists());
+    assert_eq!(
+        std::fs::read_dir(dir.path("out")).unwrap().count(),
+        2,
+        "points are not files"
+    );
+    // Again: new names, nothing overwritten.
+    s.export_regions(a, &dir.path("out")).unwrap();
+    wait(&mut s, "export again", |s| !s.region_job_busy());
+    assert!(dir.path("out").join("ramp - Region 1 (2).wav").exists());
+
+    let channels = s.project().channels.len();
+    s.regions_to_samplers(a).unwrap();
+    wait(&mut s, "samplers", |s| !s.region_job_busy());
+    assert_eq!(s.doc.undo_label(), Some("Regions to samplers"));
+    let p = s.project();
+    assert_eq!(p.channels.len(), channels + 2);
+    let last = p.channels.last().unwrap();
+    assert_eq!(last.name, "Region 2");
+    assert_eq!(last.device.type_id, "peel.sampler");
+    let sample = p.asset(last.device.sample.unwrap()).unwrap();
+    assert_eq!(sample.frames, 24_000);
+    s.doc.undo();
+    assert_eq!(s.project().channels.len(), channels);
+}

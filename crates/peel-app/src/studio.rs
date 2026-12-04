@@ -1530,6 +1530,7 @@ impl Studio {
         // so its result shows without waiting for input.
         if self.session.is_playing()
             || self.session.audio_edit_busy()
+            || self.session.region_job_busy()
             || self.session.render_progress().is_some()
         {
             ui.request_repaint();

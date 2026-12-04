@@ -172,7 +172,11 @@ Markers and regions belong to the file. **M** (or Add marker in More)
 drops a marker at the cursor, or makes a region of the selection. They
 show in the lane under the ruler: click one to go to it (a region
 selects itself), right-click to rename or remove it. **Regions to
-clips** makes a clip of each region along the lane. Edits carry them
+clips** makes a clip of each region along the lane, **Regions to
+samplers** adds a Sampler channel playing each one, and **Export
+regions…** writes each as a WAV file (at the file's own rate, 32-bit
+float, named after the file and the region) in a folder you choose,
+never overwriting a file already there. Edits carry them
 along: a crop keeps what is inside it, a delete or paste moves what
 follows, and a marker in audio that is cut away goes with it. The readout below shows the
 peak, RMS and DC offset of the selection and counts clipped samples.

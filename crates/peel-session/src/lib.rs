@@ -18,6 +18,7 @@ mod io;
 mod perform;
 mod plugins;
 mod record;
+mod regions;
 pub mod sample_edit;
 mod samples;
 pub mod template;
@@ -152,6 +153,7 @@ pub struct Session {
     sample_edit: Option<sample_edit::SampleEditJob>,
     /// Audio copied in the audio editor, for pasting.
     audio_clipboard: Option<Arc<SampleBuffer>>,
+    region_job: Option<regions::RegionJob>,
     perform: Option<perform::Performance>,
     notice: Option<Notice>,
     compensation_notice: Option<String>,
@@ -260,6 +262,7 @@ impl Session {
             bounce: None,
             sample_edit: None,
             audio_clipboard: None,
+            region_job: None,
             perform: None,
             notice: None,
             compensation_notice: None,
@@ -310,6 +313,7 @@ impl Session {
         }
         self.poll_bounce();
         self.poll_audio_edit();
+        self.poll_region_job();
         self.poll_stretches();
         self.poll_analyses();
         self.replan_changed_lanes();

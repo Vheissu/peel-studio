@@ -288,6 +288,9 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
             ui.open_popup(menu_id, more_r);
         }
         let stereo = channels_of(&info) >= 2;
+        let has_regions = info
+            .as_ref()
+            .is_some_and(|a| a.markers.iter().any(|m| m.end.is_some()));
         // Trimming crops the file to where its sound starts and ends.
         let span = if ui.is_popup_open(menu_id) {
             match ws.sample.span {
@@ -323,10 +326,9 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
             })
             .shortcut("M")
             .enabled(ws.sample.selection.is_some() || ws.sample.cursor.is_some()),
-            MenuItem::new("Regions to clips").enabled(
-                info.as_ref()
-                    .is_some_and(|a| a.markers.iter().any(|m| m.end.is_some())),
-            ),
+            MenuItem::new("Regions to clips").enabled(has_regions),
+            MenuItem::new("Regions to samplers").enabled(has_regions && !s.region_job_busy()),
+            MenuItem::new("Export regions…").enabled(has_regions && !s.region_job_busy()),
         ];
         let mut add_mark = false;
         let mut trim_chosen = false;
@@ -336,6 +338,19 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
             Some(2) => chosen = Some(AudioEdit::MixToMono),
             Some(4) if trim.is_some() => trim_chosen = true,
             Some(8) => add_mark = true,
+            Some(10) => {
+                if let Err(e) = s.regions_to_samplers(asset) {
+                    s.notify(e, true);
+                }
+            }
+            Some(11) => {
+                let start = s.recordings_dir();
+                if let Some(dir) = crate::dialogs::folder(&start)
+                    && let Err(e) = s.export_regions(asset, &dir)
+                {
+                    s.notify(e, true);
+                }
+            }
             Some(9) => match s.regions_to_clips(clip_id) {
                 Ok(n) => s.notify(
                     format!("Added {n} clip{}", if n == 1 { "" } else { "s" }),

@@ -1,0 +1,275 @@
+//! The regions of an audio file written out: as files in a folder, or as
+//! Sampler channels that each play one region.
+//!
+//! The source is decoded once, at its own rate, on a worker thread; each
+//! region is written as a 32-bit float WAV. The source is never changed.
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+
+use peel_document::{AudioAsset, Id};
+use peel_media::WavFormat;
+
+use crate::Session;
+
+/// Where finished region files go.
+pub(crate) enum RegionTarget {
+    /// Left in this folder.
+    Folder(PathBuf),
+    /// Turned into Sampler channels (the files are working files).
+    Samplers,
+}
+
+/// One region written to disk.
+struct Written {
+    name: String,
+    path: PathBuf,
+    sample_rate: u32,
+    channels: u16,
+    frames: u64,
+}
+
+pub(crate) struct RegionJob {
+    rx: Receiver<Result<Vec<Written>, String>>,
+    target: RegionTarget,
+}
+
+/// A file name safe on every system: no separators or reserved
+/// characters, and not empty.
+fn safe_name(name: &str) -> String {
+    let s: String = name
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '-',
+            c if c.is_control() => '-',
+            c => c,
+        })
+        .collect();
+    let s = s.trim().trim_matches('.').to_string();
+    if s.is_empty() { "Region".into() } else { s }
+}
+
+/// `dir/stem - name.wav`, numbered if that file already exists.
+fn free_path(dir: &Path, stem: &str, name: &str) -> PathBuf {
+    let base = format!("{} - {}", safe_name(stem), safe_name(name));
+    let first = dir.join(format!("{base}.wav"));
+    if !first.exists() {
+        return first;
+    }
+    (2..)
+        .map(|n| dir.join(format!("{base} ({n}).wav")))
+        .find(|p| !p.exists())
+        .expect("some number is free")
+}
+
+fn write_regions(
+    source: &Path,
+    regions: &[(String, f64, f64)],
+    dir: &Path,
+    stem: &str,
+) -> Result<Vec<Written>, String> {
+    let buf = peel_media::decode_file(source).map_err(|e| e.to_string())?;
+    let rate = buf.sample_rate.round() as u32;
+    let frames = buf.channels.first().map_or(0, Vec::len);
+    let at = |s: f64| ((s.max(0.0) * f64::from(rate)).round() as usize).min(frames);
+    let mut out = Vec::new();
+    for (name, a, b) in regions {
+        let (i, j) = (at(*a), at(*b));
+        if j <= i {
+            continue;
+        }
+        let chans: Vec<&[f32]> = buf.channels.iter().map(|c| &c[i..j]).collect();
+        let path = free_path(dir, stem, name);
+        peel_media::write_wav(&path, &chans, rate, WavFormat::FLOAT32)
+            .map_err(|e| format!("Could not write {}: {e}", path.display()))?;
+        out.push(Written {
+            name: name.clone(),
+            path,
+            sample_rate: rate,
+            channels: buf.channels.len() as u16,
+            frames: (j - i) as u64,
+        });
+    }
+    if out.is_empty() {
+        return Err("The regions are outside the file".into());
+    }
+    Ok(out)
+}
+
+impl Session {
+    /// Writes each region of `asset` as a WAV file in `dir`. The files
+    /// arrive in the background; a notice says when they are written.
+    pub fn export_regions(&mut self, asset: Id, dir: &Path) -> Result<(), String> {
+        self.start_region_job(
+            asset,
+            dir.to_path_buf(),
+            RegionTarget::Folder(dir.to_path_buf()),
+        )
+    }
+
+    /// Adds a Sampler channel for each region of `asset`, playing just that
+    /// region, as one undo step once the regions are written.
+    pub fn regions_to_samplers(&mut self, asset: Id) -> Result<(), String> {
+        let dir = self.recordings_dir();
+        self.start_region_job(asset, dir, RegionTarget::Samplers)
+    }
+
+    /// True while regions are being written.
+    pub fn region_job_busy(&self) -> bool {
+        self.region_job.is_some()
+    }
+
+    fn start_region_job(
+        &mut self,
+        asset: Id,
+        dir: PathBuf,
+        target: RegionTarget,
+    ) -> Result<(), String> {
+        if self.region_job.is_some() {
+            return Err("Still writing the last regions".into());
+        }
+        let a = self
+            .project()
+            .asset(asset)
+            .cloned()
+            .ok_or("That audio is missing")?;
+        let regions: Vec<(String, f64, f64)> = a
+            .markers
+            .iter()
+            .filter_map(|m| Some((m.name.clone(), m.start, m.end?)))
+            .collect();
+        if regions.is_empty() {
+            return Err("Add a region first".into());
+        }
+        if matches!(target, RegionTarget::Samplers)
+            && self.project().mixer.tracks.len() + regions.len() > peel_engine::MAX_TRACKS
+        {
+            return Err(format!(
+                "The mixer has room for {} more tracks",
+                peel_engine::MAX_TRACKS.saturating_sub(self.project().mixer.tracks.len())
+            ));
+        }
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
+        let source = self.asset_path(&a);
+        let stem = a
+            .name
+            .rsplit_once('.')
+            .map_or(a.name.as_str(), |(s, _)| s)
+            .to_string();
+        let (tx, rx) = channel();
+        std::thread::Builder::new()
+            .name("peel-regions".into())
+            .spawn(move || {
+                let _ = tx.send(write_regions(&source, &regions, &dir, &stem));
+            })
+            .map_err(|e| e.to_string())?;
+        self.region_job = Some(RegionJob { rx, target });
+        Ok(())
+    }
+
+    /// Finishes a region job whose files are written. Called from `tick`.
+    pub(crate) fn poll_region_job(&mut self) {
+        let Some(job) = &self.region_job else {
+            return;
+        };
+        let result = match job.rx.try_recv() {
+            Ok(r) => r,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err("Writing the regions stopped".into()),
+        };
+        let job = self.region_job.take().expect("checked above");
+        let written = match result {
+            Ok(w) => w,
+            Err(e) => {
+                self.notify(e, true);
+                return;
+            }
+        };
+        let n = written.len();
+        let plural = if n == 1 { "" } else { "s" };
+        match job.target {
+            RegionTarget::Folder(dir) => {
+                self.notify(
+                    format!("Exported {n} region{plural} to {}", dir.display()),
+                    false,
+                );
+            }
+            RegionTarget::Samplers => {
+                let assets: Vec<(String, AudioAsset)> = written
+                    .into_iter()
+                    .filter_map(|w| Some((w.name.clone(), self.region_asset(w)?)))
+                    .collect();
+                let added = assets.len();
+                self.doc.edit("Regions to samplers", |p| {
+                    for (name, asset) in assets {
+                        let mut dev = crate::template::device("peel.sampler", None);
+                        dev.sample = Some(asset.id);
+                        p.assets.push(asset);
+                        let k = p.channels.len();
+                        crate::template::add_channel(p, &name, k * 5 + 2, dev, 60);
+                    }
+                });
+                self.sync();
+                self.notify(
+                    format!(
+                        "Added {added} Sampler channel{}",
+                        if added == 1 { "" } else { "s" }
+                    ),
+                    false,
+                );
+            }
+        }
+    }
+
+    /// The asset for a region file: managed when the project is saved (the
+    /// working file is then removed), otherwise the file where it is.
+    fn region_asset(&self, w: Written) -> Option<AudioAsset> {
+        let name = format!("{}.wav", safe_name(&w.name));
+        if let Some(project) = &self.path {
+            let probe = peel_project::AudioProbe {
+                sample_rate: w.sample_rate,
+                channels: w.channels,
+                frames: w.frames,
+            };
+            if let Ok(mut asset) =
+                peel_project::import_asset_with(project, &w.path, |_| Some(probe))
+            {
+                let _ = std::fs::remove_file(&w.path);
+                asset.name = name;
+                return Some(asset);
+            }
+        }
+        let bytes = std::fs::read(&w.path).ok()?;
+        Some(AudioAsset {
+            id: Id::new(),
+            hash: blake3::hash(&bytes).to_hex().to_string(),
+            name,
+            path: w.path.to_string_lossy().into_owned(),
+            managed: false,
+            sample_rate: w.sample_rate,
+            channels: w.channels,
+            frames: w.frames,
+            markers: Vec::new(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_are_safe_and_never_overwrite() {
+        assert_eq!(safe_name("Verse: take 2/3"), "Verse- take 2-3");
+        assert_eq!(safe_name("  .. "), "Region");
+        let dir = std::env::temp_dir().join(format!("peel-regions-{}", Id::new()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = free_path(&dir, "vox.wav", "Hook");
+        assert_eq!(first.file_name().unwrap(), "vox.wav - Hook.wav");
+        std::fs::write(&first, b"x").unwrap();
+        let second = free_path(&dir, "vox.wav", "Hook");
+        assert_eq!(second.file_name().unwrap(), "vox.wav - Hook (2).wav");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
