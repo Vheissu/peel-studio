@@ -765,3 +765,36 @@ fn opening_another_project_forgets_the_armed_lanes() {
         "those clips belonged to the old project"
     );
 }
+
+#[test]
+fn a_count_in_holds_the_take_until_the_music_starts() {
+    let dir = Scratch::new();
+    let (mut s, mut input, lane) = rig(&dir);
+    // One bar at 480 BPM is half a second.
+    s.doc.edit("Tempo", |p| p.set_bpm(480.0));
+    s.arm_lane(lane, true);
+    s.set_count_in(1);
+    s.seek(8.0);
+    s.start_recording().expect("start");
+    wait(&mut s, "the count", |s| s.counting_in().is_some());
+    // Input that arrives during the count is not part of the take.
+    feed(&mut input, &ramp(4_800));
+    assert!(!transport_running(&mut s));
+    let status = s.recording_status().expect("status");
+    assert!(
+        status.waiting_for_transport && status.frames == 0,
+        "{status:?}"
+    );
+
+    wait(&mut s, "the transport", transport_running);
+    assert_eq!(s.counting_in(), None);
+    feed(&mut input, &ramp(4_800));
+    let snap = s.engine.input().capture_start().expect("snapshot");
+    assert!(
+        snap.playhead_beat >= 8.0 && snap.playhead_beat < 9.0,
+        "the take began at the play position, not during the count: {}",
+        snap.playhead_beat
+    );
+    s.stop();
+    assert_eq!(recorded_clips(&s).len(), 1);
+}

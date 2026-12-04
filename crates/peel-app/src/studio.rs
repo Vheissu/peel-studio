@@ -1277,6 +1277,15 @@ impl Studio {
                 self.reset_workspace();
             }
         }
+        // Only a recording counts in.
+        let count_in = if self.recorder.armed {
+            self.prefs.count_in
+        } else {
+            0
+        };
+        if self.session.count_in() != count_in {
+            self.session.set_count_in(count_in);
+        }
         self.session.tick();
         // Input meter: peak hold with a fall of about 20 dB a second.
         let (l, r) = self.session.input_level();

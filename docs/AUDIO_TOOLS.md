@@ -330,6 +330,12 @@ Stopping a take closes the WAV file, imports it into the project and
 places audio clips on the armed lanes with latency compensation. The
 audio file is written during recording, rather than kept only in memory.
 A manual recording offset can correct an interface's reported latency.
+
+The count-in control next to the metronome clicks one, two or four bars
+before a recording starts. The clicks sound even with the metronome off,
+the position readout counts down the beats left, and the take starts with
+the music, so nothing from the count reaches the clip. Playing without
+Record armed never counts in.
 In Pattern mode, Record captures accepted hardware, computer-keyboard,
 mouse-piano and scripted notes through the same performance feed. Pitch
 bend, channel/polyphonic aftertouch and MPE slide are saved with each note,

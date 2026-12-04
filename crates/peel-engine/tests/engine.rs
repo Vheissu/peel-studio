@@ -1213,3 +1213,83 @@ fn play_after_the_end_starts_over() {
     let (l, _) = render_blocks(&mut off, 12_000, 256);
     assert_eq!(rising_edges(&l), vec![6_000]);
 }
+
+// ---------------------------------------------------------------------
+// Count-in
+// ---------------------------------------------------------------------
+
+#[test]
+fn count_in_starts_playback_on_the_exact_sample_for_every_block_size() {
+    // 120 BPM at 48 kHz: one beat is 24000 samples, so a one-bar count of
+    // four beats ends at sample 96000, where the note at beat 0 must start.
+    let notes = [note(0.0, 0.5, 1), note(1.0, 0.5, 2)];
+    for block in [1usize, 7, 256, 1000, 4096] {
+        let mut off = rig(plan(constant(120.0), &notes, 1, None, 16.0), None);
+        off.send(EngineCommand::PlayCountIn { bars: 1 });
+        let (l, _) = render_blocks(&mut off, 150_000, block);
+        assert_eq!(rising_edges(&l), [96_000, 120_000], "block {block}");
+    }
+}
+
+#[test]
+fn count_in_clicks_its_beats_and_does_not_report_playing_until_it_ends() {
+    let mut off = rig(plan(constant(120.0), &[], 0, None, 16.0), None);
+    off.set_monitoring(true);
+    // The metronome is off: the count clicks regardless.
+    off.send(EngineCommand::PlayCountIn { bars: 1 });
+    let (l, _) = render_blocks(&mut off, 1_000, 500);
+    assert!(!off.telemetry().playing.load(Ordering::Relaxed));
+    assert_eq!(off.telemetry().count_in.load(Ordering::Relaxed), 4);
+    let (rest, _) = render_blocks(&mut off, 95_000, 500);
+    let all: Vec<f32> = l.iter().chain(rest.iter()).copied().collect();
+    let accent = peak_in(&all, 0..1_500);
+    for k in 1..4 {
+        let beat = peak_in(&all, k * 24_000..k * 24_000 + 1_500);
+        assert!(beat > 0.1 && beat < accent, "click {k}: {beat} vs {accent}");
+        assert_eq!(peak_in(&all, k * 24_000 - 8_000..k * 24_000 - 1), 0.0);
+    }
+    assert!(!off.telemetry().playing.load(Ordering::Relaxed));
+    assert_eq!(off.telemetry().count_in.load(Ordering::Relaxed), 1);
+    render_blocks(&mut off, 2_000, 500);
+    assert!(off.telemetry().playing.load(Ordering::Relaxed));
+    assert_eq!(off.telemetry().count_in.load(Ordering::Relaxed), 0);
+    // After the count the metronome stays off, as it was.
+    let (after, _) = render_blocks(&mut off, 30_000, 500);
+    assert_eq!(peak_in(&after, 0..after.len()), 0.0);
+}
+
+#[test]
+fn stop_and_pause_cancel_a_count_in() {
+    let notes = [note(0.0, 0.5, 1)];
+    for cancel in [EngineCommand::Stop { return_to: 0.0 }, EngineCommand::Pause] {
+        let mut off = rig(plan(constant(120.0), &notes, 1, None, 16.0), None);
+        off.send(EngineCommand::PlayCountIn { bars: 1 });
+        render_blocks(&mut off, 30_000, 256);
+        off.send(cancel);
+        let (l, _) = render_blocks(&mut off, 120_000, 256);
+        assert!(l.iter().all(|&x| x == 0.0));
+        assert!(!off.telemetry().playing.load(Ordering::Relaxed));
+        assert_eq!(off.telemetry().count_in.load(Ordering::Relaxed), 0);
+    }
+}
+
+#[test]
+fn offline_renders_never_hear_the_count() {
+    let mut off = rig(plan(constant(120.0), &[], 0, None, 16.0), None);
+    off.send(EngineCommand::PlayCountIn { bars: 1 });
+    let (l, _) = render_blocks(&mut off, 100_000, 256);
+    assert!(l.iter().all(|&x| x == 0.0));
+}
+
+#[test]
+fn seeking_during_a_count_in_moves_where_playback_starts() {
+    let notes = [note(0.0, 0.5, 1), note(2.5, 0.5, 2)];
+    let mut off = rig(plan(constant(120.0), &notes, 1, None, 16.0), None);
+    off.send(EngineCommand::PlayCountIn { bars: 1 });
+    render_blocks(&mut off, 30_000, 256);
+    off.send(EngineCommand::Seek { beat: 2.0 });
+    let (l, _) = render_blocks(&mut off, 120_000, 256);
+    // The count still ends at sample 96000 (66000 into this render); beat
+    // 2.5 is half a beat after the new start.
+    assert_eq!(rising_edges(&l), [66_000 + 12_000]);
+}

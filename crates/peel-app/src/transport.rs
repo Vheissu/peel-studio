@@ -67,7 +67,7 @@ impl Fit {
     }
 
     fn time(&self) -> f32 {
-        4.0 + self.pos_w() + 13.0 + 88.0 + 13.0 + 40.0 + 13.0 + 30.0 + 4.0
+        4.0 + self.pos_w() + 13.0 + 88.0 + 13.0 + 40.0 + 13.0 + 30.0 + 44.0 + 4.0
     }
 
     fn pos_w(&self) -> f32 {
@@ -511,7 +511,20 @@ fn time(ui: &mut Ui, r: Rect, studio: &mut Studio, fit: Fit) {
         .first()
         .map_or(0.0, |s| beat * 60.0 / s.bpm);
     let time = format!("{}:{:04.1}", (secs / 60.0) as i64, secs % 60.0);
-    ui.text(pr.cut_left(68.0), &pos, t.readout, t.display, Align::Start);
+    let counting = studio.session.counting_in();
+    if let Some(left) = counting {
+        // The beats left before the music starts, in record colour.
+        ui.request_repaint();
+        ui.text(
+            pr.cut_left(68.0),
+            &format!("−{left}"),
+            t.readout,
+            t.record,
+            Align::Start,
+        );
+    } else {
+        ui.text(pr.cut_left(68.0), &pos, t.readout, t.display, Align::Start);
+    }
     if fit.clock {
         ui.text(pr, &time, t.readout_small, t.text_faint, Align::End);
     }
@@ -672,6 +685,59 @@ fn time(ui: &mut Ui, r: Rect, studio: &mut Studio, fit: Fit) {
     ui.tooltip(&m, "Metronome");
     if m.clicked {
         studio.session.set_metronome(!metro_on);
+    }
+
+    // Count-in before recording, in bars.
+    let bars = studio.prefs.count_in;
+    let ci_r = row.cut_left(44.0);
+    let ci_txt = match bars {
+        0 => "Off".to_string(),
+        1 => "1 Bar".to_string(),
+        n => format!("{n} Bars"),
+    };
+    let ci = ui.interact_button(W::new("count-in"), ci_r, "Count-in");
+    ui.describe_node(ci.id, peel_ui::Semantics::patch().value(ci_txt.as_str()));
+    let hot = ui.animate_bool(W::new("count-in"), ci.hovered);
+    if hot > 0.0 {
+        ui.scene.rect(ci_r, t.radius_m, t.control.alpha(hot));
+    }
+    let short = &ci_txt;
+    let lit = if bars == 0 { t.text_faint } else { t.text };
+    ui.text(ci_r, short, t.caption, lit.mix(t.text, hot), Align::Center);
+    ui.tooltip(
+        &ci,
+        if bars == 0 {
+            "Count-in before recording: off"
+        } else {
+            "Count-in before recording"
+        },
+    );
+    if ci.hovered {
+        ui.set_cursor(peel_ui::CursorIcon::Pointer);
+    }
+    ui.focus_ring(ci.id, ci_r, t.radius_m);
+    if ci.clicked {
+        ui.open_popup(W::new("count-in-menu"), ci_r);
+    }
+    let choices = [0u32, 1, 2, 4];
+    let items: Vec<MenuItem> = choices
+        .iter()
+        .map(|&n| {
+            let label = match n {
+                0 => "No count-in".to_string(),
+                1 => "Count in 1 bar".to_string(),
+                n => format!("Count in {n} bars"),
+            };
+            MenuItem::new(label).checked(n == bars)
+        })
+        .collect();
+    if let Some(i) = ui.menu(
+        W::new("count-in-menu"),
+        vec2(ci_r.x, ci_r.bottom() + 4.0),
+        &items,
+    ) {
+        studio.prefs.count_in = choices[i];
+        studio.prefs.save();
     }
 }
 

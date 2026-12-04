@@ -55,6 +55,8 @@ pub struct Prefs {
     /// Folder for new recordings (`None` keeps the default next to the
     /// project).
     pub recordings_dir: Option<PathBuf>,
+    /// Bars clicked before recording starts (0 is off).
+    pub count_in: u32,
 }
 
 impl Default for Prefs {
@@ -88,6 +90,7 @@ impl Default for Prefs {
             output_routes: Vec::new(),
             primary_output: None,
             recordings_dir: None,
+            count_in: 0,
         }
     }
 }

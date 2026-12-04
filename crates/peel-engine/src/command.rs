@@ -94,6 +94,15 @@ pub enum EngineCommand {
     },
 
     Play,
+    /// Click `bars` bars at the tempo of the current position, then play
+    /// from it, starting on the exact sample the count ends. The clicks
+    /// sound whether or not the metronome is on (when monitoring is), and
+    /// the transport does not report playing until the count ends, so input
+    /// capture starts with the music. Stop and Pause cancel the count; Seek
+    /// moves where playback will start.
+    PlayCountIn {
+        bars: u32,
+    },
     /// Stop and release notes; position stays where it is.
     Pause,
     /// Stop, release notes and return to `return_to` (quarter notes).

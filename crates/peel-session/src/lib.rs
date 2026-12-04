@@ -127,6 +127,8 @@ pub struct Session {
     engine_started: bool,
     play_start: f64,
     metronome: bool,
+    /// Bars clicked before Play starts the transport (0 is off).
+    count_in: u32,
     /// Song playback wraps at the loop range (or the arrangement end).
     looping: bool,
     samples: SampleLoader,
@@ -228,6 +230,7 @@ impl Session {
             engine_started: false,
             play_start: 0.0,
             metronome: false,
+            count_in: 0,
             looping: true,
             samples: SampleLoader::new(),
             plugins,
@@ -802,7 +805,11 @@ impl Session {
         } else {
             self.play_start = at;
         }
-        let _ = self.engine.send(EngineCommand::Play);
+        let cmd = match self.count_in {
+            0 => EngineCommand::Play,
+            bars => EngineCommand::PlayCountIn { bars },
+        };
+        let _ = self.engine.send(cmd);
         self.playing = true;
     }
 
@@ -899,6 +906,23 @@ impl Session {
 
     pub fn metronome(&self) -> bool {
         self.metronome
+    }
+
+    /// Bars of count-in the next Play clicks before starting (0 is off).
+    pub fn count_in(&self) -> u32 {
+        self.count_in
+    }
+
+    pub fn set_count_in(&mut self, bars: u32) {
+        self.count_in = bars.min(4);
+    }
+
+    /// Beats of count-in left while one is clicking.
+    pub fn counting_in(&self) -> Option<u32> {
+        match self.engine.telemetry().count_in.load(Ordering::Relaxed) {
+            0 => None,
+            n => Some(n),
+        }
     }
 
     pub fn set_metronome(&mut self, on: bool) {

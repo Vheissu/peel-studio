@@ -13,6 +13,8 @@ pub struct Telemetry {
     /// One selected insert's pre/post audio, copied without blocking the callback.
     pub analysis: crate::analysis::AnalysisTap,
     pub playing: AtomicBool,
+    /// Beats of count-in still to click, 0 when not counting in.
+    pub count_in: AtomicU32,
     /// Latency of the compensated master path, in samples.
     pub compensation_latency: AtomicU32,
     /// Device latency reports, sampled by the callback without allocating.
@@ -78,6 +80,7 @@ impl Telemetry {
         Telemetry {
             analysis: crate::analysis::AnalysisTap::new(),
             playing: AtomicBool::new(false),
+            count_in: AtomicU32::new(0),
             compensation_latency: AtomicU32::new(0),
             slot_latencies: zeros(MAX_SLOTS),
             slot_generations: (0..MAX_SLOTS).map(|_| AtomicU64::new(0)).collect(),

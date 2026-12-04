@@ -79,6 +79,22 @@ struct Transport {
     end_armed: bool,
     /// Next whole beat to click.
     next_click: i64,
+    /// A count-in running before playback starts.
+    count_in: Option<CountIn>,
+}
+
+/// Clicks before the transport starts. Beat `k` of the count sounds at
+/// `first + k * spb`; playback starts at `start` (`first + beats * spb`).
+#[derive(Clone, Copy, Debug)]
+struct CountIn {
+    first: i64,
+    start: i64,
+    spb: f64,
+    beats: u32,
+    next: u32,
+    per_bar: u32,
+    /// Content position playback starts from.
+    beat: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -215,6 +231,7 @@ impl Engine {
                 loop_armed: false,
                 end_armed: false,
                 next_click: 0,
+                count_in: None,
             },
             engine_sample: 0,
             outputs: Box::default(),
@@ -439,7 +456,15 @@ impl Engine {
         }
         let mut done = 0;
         while done < n {
-            let frames = (n - done).min(self.max_block);
+            let mut frames = (n - done).min(self.max_block);
+            // A count-in ends exactly at a chunk boundary, so playback
+            // starts on its sample.
+            if let Some(c) = &self.transport.count_in {
+                let until = c.start - self.engine_sample;
+                if until > 0 {
+                    frames = frames.min(until as usize);
+                }
+            }
             self.render_chunk(
                 &mut left[done..done + frames],
                 &mut right[done..done + frames],
@@ -619,6 +644,30 @@ impl Engine {
                     t.muted = muted;
                 }
             }
+            EngineCommand::PlayCountIn { bars } => {
+                if !self.transport.playing && self.transport.count_in.is_none() {
+                    let pos = self.start_beat(self.transport.position, true);
+                    let bpm = self.plan.tempo.bpm_at(pos);
+                    let spb = if bpm.is_finite() && bpm > 0.0 {
+                        60.0 / bpm * self.sr64
+                    } else {
+                        self.sr64 * 0.5
+                    };
+                    let per_bar = self.plan.beats_per_bar.max(1);
+                    let beats = bars.clamp(1, 8).saturating_mul(per_bar).min(64);
+                    let first = self.engine_sample;
+                    self.transport.position = pos;
+                    self.transport.count_in = Some(CountIn {
+                        first,
+                        start: first + (f64::from(beats) * spb).round() as i64,
+                        spb,
+                        beats,
+                        next: 0,
+                        per_bar,
+                        beat: pos,
+                    });
+                }
+            }
             EngineCommand::Play => {
                 if !self.transport.playing {
                     self.transport.playing = true;
@@ -629,6 +678,7 @@ impl Engine {
                 }
             }
             EngineCommand::Pause => {
+                self.transport.count_in = None;
                 self.compensation.reset();
                 self.telemetry.analysis.invalidate();
                 self.release_sequence_notes(0);
@@ -638,6 +688,7 @@ impl Engine {
                 self.transport.playing = false;
             }
             EngineCommand::Stop { return_to } => {
+                self.transport.count_in = None;
                 self.compensation.reset();
                 self.telemetry.analysis.invalidate();
                 self.release_sequence_notes(0);
@@ -646,6 +697,13 @@ impl Engine {
                 }
                 self.transport.playing = false;
                 self.transport.position = sane_beat(return_to);
+            }
+            EngineCommand::Seek { beat } if self.transport.count_in.is_some() => {
+                let pos = self.start_beat(sane_beat(beat), true);
+                self.transport.position = pos;
+                if let Some(c) = self.transport.count_in.as_mut() {
+                    c.beat = pos;
+                }
             }
             EngineCommand::Seek { beat } => {
                 self.compensation.reset();
@@ -1162,6 +1220,7 @@ impl Engine {
 
         let block_start = self.engine_sample;
         let block_end = block_start + frames as i64;
+        self.run_count_in(block_start, block_end);
         let beat_start = self.transport.position;
         let was_playing = self.transport.playing;
 
@@ -1449,6 +1508,34 @@ impl Engine {
         }
     }
 
+    /// Clicks the count-in beats inside `[block_start, block_end)`, or starts
+    /// playback when the count has reached `block_start`.
+    fn run_count_in(&mut self, block_start: i64, block_end: i64) {
+        let Some(mut c) = self.transport.count_in else {
+            return;
+        };
+        if block_start >= c.start {
+            self.transport.count_in = None;
+            self.transport.playing = true;
+            self.transport.position = c.beat;
+            self.anchor(c.beat);
+            self.transport.next_click = ceil_beat(c.beat);
+            return;
+        }
+        while c.next < c.beats {
+            let at = c.first + (f64::from(c.next) * c.spb).round() as i64;
+            if at >= block_end {
+                break;
+            }
+            if self.monitoring {
+                let offset = (at - block_start).max(0) as u32;
+                self.metronome.trigger(c.next % c.per_bar == 0, offset);
+            }
+            c.next += 1;
+        }
+        self.transport.count_in = Some(c);
+    }
+
     /// Starts metronome clicks for whole beats below `until`.
     fn emit_clicks(&mut self, block_start: i64, until: i64) {
         if !self.monitoring {
@@ -1511,6 +1598,11 @@ impl Engine {
         self.telemetry
             .playing
             .store(self.transport.playing, Ordering::Relaxed);
+        let left = self.transport.count_in.map_or(0, |c| {
+            let elapsed = ((block_end - c.first) as f64 / c.spb).floor().max(0.0) as u32;
+            c.beats.saturating_sub(elapsed).max(1)
+        });
+        self.telemetry.count_in.store(left, Ordering::Relaxed);
     }
 
     // ------------------------------------------------------------------

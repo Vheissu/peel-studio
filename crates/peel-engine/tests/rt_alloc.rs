@@ -128,7 +128,7 @@ fn the_realtime_path_never_allocates() {
     let mut right = vec![0.0f32; 256];
     let mut peak = 0.0f32;
     let mut tails_retired = 0;
-    for block in 0..600u32 {
+    for block in 0..950u32 {
         match block {
             1 => send(EngineCommand::Play),
             2 => send(EngineCommand::Metronome { enabled: true }),
@@ -207,7 +207,13 @@ fn the_realtime_path_never_allocates() {
             }),
             500 => send(EngineCommand::Panic),
             520 => send(EngineCommand::Stop { return_to: 0.0 }),
-            530 => send(EngineCommand::Play),
+            // A count-in that ends mid-run covers its clicks and the chunk
+            // split that starts playback; the second is cut short.
+            525 => send(EngineCommand::PlayCountIn { bars: 1 }),
+            // One bar at 140 BPM is about 321 blocks, so this count ends
+            // and playback starts at block 846.
+            900 => send(EngineCommand::Stop { return_to: 0.0 }),
+            905 => send(EngineCommand::PlayCountIn { bars: 1 }),
             _ => {}
         }
         assert_no_alloc(|| engine.process(&mut left, &mut right));
