@@ -70,6 +70,14 @@ the tank in a guitar amp. Shimmer feeds its tail back an octave up, so
 held notes bloom upward; the feedback scales with Decay so it never runs
 away. Presets include Bright Plate, Spring Tank and Shimmer Pad.
 
+## Delay
+
+**Type** colours the repeats. Digital is clean. Tape wobbles with wow and
+flutter and saturates and darkens each repeat, so echoes thicken and
+fade warm. Filter sweeps a resonant band-pass across the repeats so they
+talk. Diffuse smears each echo into a soft wash, between a delay and a
+reverb. Presets include Warm Tape Echo, Talking Filter and Diffuse Cloud.
+
 ## Mastering
 
 The Mastering effect combines input trim, broad tone EQ, linked bus

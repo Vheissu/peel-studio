@@ -17,12 +17,20 @@
 //!   repeat to the other side: with equal times the echoes arrive left at
 //!   `t`, right at `2t`, left at `3t`, ...
 //! * **Mix** is an equal-power crossfade.
+//! * **Type** colours the repeats. *Digital* is the clean design above.
+//!   *Tape* adds wow and flutter to the read position and saturates and
+//!   darkens each pass through the loop, so repeats wobble, thicken and
+//!   fade into warmth. *Filter* runs the loop through a resonant band-pass
+//!   whose centre sweeps slowly between about 300 Hz and 4.8 kHz, so the
+//!   repeats talk. *Diffuse* passes each repeat through four all-passes,
+//!   smearing echoes into a wash that sits between a delay and a reverb.
 
 use peel_dsp::biquad::{Coeffs, FilterKind, StereoBiquad};
-use peel_dsp::delay::{DelayLine, Lfo, TimeGlide};
+use peel_dsp::delay::{DelayLine, Lfo, TimeGlide, fast_sin_turns};
 use peel_dsp::device::{DeviceDescriptor, DeviceKind, ProcessContext};
 use peel_dsp::param::{ParamDescriptor, ParamId, Unit};
 use peel_dsp::preset::Preset;
+use peel_dsp::reverb::Allpass;
 use peel_dsp::util::{Smoothed, sanitize};
 
 use crate::common::{
@@ -43,6 +51,82 @@ pub const ID_MIX: ParamId = 9;
 pub const ID_MOD_RATE: ParamId = 10;
 pub const ID_MOD_DEPTH: ParamId = 11;
 pub const ID_TIME_CHANGE: ParamId = 12;
+pub const ID_TYPE: ParamId = 13;
+
+pub const TYPES: &[&str] = &["Digital", "Tape", "Filter", "Diffuse"];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Kind {
+    Digital,
+    Tape,
+    Filter,
+    Diffuse,
+}
+
+impl Kind {
+    fn from_value(v: f32) -> Kind {
+        match v.round() as i32 {
+            1 => Kind::Tape,
+            2 => Kind::Filter,
+            3 => Kind::Diffuse,
+            _ => Kind::Digital,
+        }
+    }
+}
+
+/// Tape wow and flutter: rates in hertz and peak excursions in seconds.
+const WOW_HZ: f32 = 0.55;
+const WOW_SECONDS: f32 = 0.0006;
+const FLUTTER_HZ: f32 = 6.3;
+const FLUTTER_SECONDS: f32 = 0.00008;
+/// Tape loop saturation drive and head-loss low-pass.
+const TAPE_DRIVE: f32 = 1.6;
+const TAPE_LP_HZ: f32 = 6_500.0;
+/// Filter sweep: rate, centre, range in octaves either side, and Q.
+const SWEEP_HZ: f32 = 0.18;
+const SWEEP_CENTRE_HZ: f32 = 1_200.0;
+const SWEEP_OCTAVES: f32 = 2.0;
+const SWEEP_Q: f32 = 2.5;
+/// Samples between filter coefficient updates.
+const SWEEP_CONTROL: u32 = 16;
+/// Diffuse all-pass lengths (milliseconds, left and right) and gain.
+const DIFFUSE_MS: [[f32; 4]; 2] = [[3.1, 5.3, 8.9, 13.7], [3.7, 5.9, 9.7, 14.9]];
+const DIFFUSE_GAIN: f32 = 0.62;
+
+/// Topology-preserving state-variable band-pass, normalised to unity gain
+/// at its centre.
+#[derive(Clone, Copy, Default)]
+struct Svf {
+    g: f32,
+    k: f32,
+    ic1: f32,
+    ic2: f32,
+}
+
+impl Svf {
+    fn tune(&mut self, sample_rate: f32, hz: f32, q: f32) {
+        let hz = hz.clamp(20.0, sample_rate * 0.45);
+        self.g = (std::f32::consts::PI * hz / sample_rate).tan();
+        self.k = 1.0 / q;
+    }
+
+    fn reset(&mut self) {
+        self.ic1 = 0.0;
+        self.ic2 = 0.0;
+    }
+
+    #[inline]
+    fn band(&mut self, x: f32) -> f32 {
+        let (g, k) = (self.g, self.k);
+        let a1 = 1.0 / (1.0 + g * (g + k));
+        let v3 = x - self.ic2;
+        let v1 = a1 * self.ic1 + g * a1 * v3;
+        let v2 = self.ic2 + g * v1;
+        self.ic1 = sanitize(2.0 * v1 - self.ic1);
+        self.ic2 = sanitize(2.0 * v2 - self.ic2);
+        v1 * k
+    }
+}
 
 pub const MODE_STEREO: u32 = 0;
 pub const MODE_PING_PONG: u32 = 1;
@@ -62,7 +146,8 @@ const MAX_SECONDS: f32 = 4.0;
 /// Peak modulation excursion at full depth, in seconds.
 const MOD_SECONDS: f32 = 0.003;
 
-static PARAMS: [ParamDescriptor; 13] = [
+static PARAMS: [ParamDescriptor; 14] = [
+    ParamDescriptor::choice(ID_TYPE, "type", "Type", "Time", TYPES, 0),
     ParamDescriptor::choice(ID_MODE, "mode", "Mode", "Time", MODES, 0),
     ParamDescriptor::toggle(ID_SYNC, "sync", "Sync", "Time", true),
     ParamDescriptor::log(
@@ -176,7 +261,7 @@ pub static DESCRIPTOR: DeviceDescriptor = DeviceDescriptor {
     params: &PARAMS,
 };
 
-pub static PRESETS: [Preset; 8] = [
+pub static PRESETS: [Preset; 11] = [
     Preset {
         name: "Eighth Note",
         params: &[],
@@ -268,6 +353,41 @@ pub static PRESETS: [Preset; 8] = [
             ("mix", 0.25),
         ],
     },
+    Preset {
+        name: "Warm Tape Echo",
+        params: &[
+            ("type", 1.0),
+            ("beats.left", 0.75),
+            ("beats.right", 0.75),
+            ("feedback", 0.5),
+            ("feedback.hp", 150.0),
+            ("feedback.lp", 5_000.0),
+            ("mix", 0.28),
+        ],
+    },
+    Preset {
+        name: "Talking Filter",
+        params: &[
+            ("type", 2.0),
+            ("mode", 1.0),
+            ("beats.left", 0.5),
+            ("beats.right", 0.5),
+            ("feedback", 0.6),
+            ("mix", 0.3),
+        ],
+    },
+    Preset {
+        name: "Diffuse Cloud",
+        params: &[
+            ("type", 3.0),
+            ("beats.left", 0.75),
+            ("beats.right", 1.0),
+            ("feedback", 0.65),
+            ("feedback.hp", 200.0),
+            ("feedback.lp", 6_000.0),
+            ("mix", 0.3),
+        ],
+    },
 ];
 
 /// Two read positions with a blend between them, for pitch-stable time
@@ -335,6 +455,17 @@ pub struct Delay {
     fresh: bool,
     spb: f32,
     silence: SilenceTracker,
+    kind: Kind,
+    /// Tape wow and flutter phases (turns) and per-sample increments.
+    wow: [f32; 2],
+    wow_inc: [f32; 2],
+    tape_lp: [f32; 2],
+    tape_lp_a: f32,
+    sweep: [Svf; 2],
+    sweep_phase: f32,
+    sweep_inc: f32,
+    sweep_ctrl: u32,
+    diffuse: [[Allpass; 4]; 2],
 }
 
 impl Default for Delay {
@@ -342,6 +473,20 @@ impl Default for Delay {
         Delay::new()
     }
 }
+
+fn make_diffusers(sample_rate: f32) -> [[Allpass; 4]; 2] {
+    std::array::from_fn(|ch| {
+        std::array::from_fn(|k| {
+            Allpass::new(
+                (DIFFUSE_MS[ch][k] * 0.001 * sample_rate).round().max(2.0) as usize,
+                DIFFUSE_GAIN,
+            )
+        })
+    })
+}
+
+/// Extra read margin Tape needs for its wow and flutter, in seconds.
+const TAPE_MARGIN_SECONDS: f32 = WOW_SECONDS + FLUTTER_SECONDS;
 
 impl Delay {
     pub fn new() -> Delay {
@@ -365,6 +510,16 @@ impl Delay {
             fresh: true,
             spb: 24_000.0,
             silence: SilenceTracker::default(),
+            kind: Kind::Digital,
+            wow: [0.0, 0.37],
+            wow_inc: [0.0; 2],
+            tape_lp: [0.0; 2],
+            tape_lp_a: 0.0,
+            sweep: [Svf::default(); 2],
+            sweep_phase: 0.0,
+            sweep_inc: 0.0,
+            sweep_ctrl: 0,
+            diffuse: make_diffusers(48_000.0),
         };
         Fx::setup(&mut d, 48_000.0, 512);
         d
@@ -380,13 +535,21 @@ impl Delay {
             let id = if channel == 0 { ID_TIME_L } else { ID_TIME_R };
             s.get(id) * 0.001 * self.sample_rate
         };
-        let margin = self.mod_samples + 4.0;
-        let samples = samples.clamp(2.0 + self.mod_samples, (self.max_delay - margin).max(8.0));
+        let extra = if self.kind == Kind::Tape {
+            TAPE_MARGIN_SECONDS * self.sample_rate
+        } else {
+            0.0
+        };
+        let margin = self.mod_samples + extra + 4.0;
+        let samples = samples.clamp(
+            2.0 + self.mod_samples + extra,
+            (self.max_delay - margin).max(8.0),
+        );
         // With no modulation a whole-sample time reads the line exactly. A
         // fractional read low-passes the signal a little, and in the feedback
         // loop that darkens every repeat (about 0.7 dB per repeat at 10 kHz),
         // while the timing error is at most half a sample.
-        if self.mod_samples <= 0.0 {
+        if self.mod_samples <= 0.0 && extra <= 0.0 {
             samples.round()
         } else {
             samples
@@ -455,6 +618,77 @@ impl Delay {
         self.wet.set_target(w);
     }
 
+    fn reset_colour(&mut self) {
+        self.tape_lp = [0.0; 2];
+        for f in &mut self.sweep {
+            f.reset();
+        }
+        self.sweep_ctrl = 0;
+        for chain in &mut self.diffuse {
+            for a in chain {
+                a.clear();
+            }
+        }
+    }
+
+    /// Tape wow and flutter offset in samples for channel `ch`; advances
+    /// the shared phases once per sample when `ch` is 0.
+    #[inline]
+    fn tape_wobble(&mut self, ch: usize) -> f32 {
+        if ch == 0 {
+            for k in 0..2 {
+                self.wow[k] += self.wow_inc[k];
+                self.wow[k] -= self.wow[k].floor();
+            }
+        }
+        // The right channel reads the wow a little later, for width.
+        let off = ch as f32 * 0.13;
+        let sr = self.sample_rate;
+        WOW_SECONDS * sr * fast_sin_turns(self.wow[0] + off)
+            + FLUTTER_SECONDS * sr * fast_sin_turns(self.wow[1] + off)
+    }
+
+    /// Colours what goes back into the lines, per the delay type.
+    #[inline]
+    fn colour(&mut self, w_l: f32, w_r: f32) -> (f32, f32) {
+        match self.kind {
+            Kind::Digital => (w_l, w_r),
+            Kind::Tape => {
+                let a = self.tape_lp_a;
+                let sat = |x: f32| (x * TAPE_DRIVE).tanh() / TAPE_DRIVE;
+                let mut out = [sat(w_l), sat(w_r)];
+                for (o, z) in out.iter_mut().zip(&mut self.tape_lp) {
+                    *z = sanitize((1.0 - a) * *o + a * *z);
+                    *o = *z;
+                }
+                (out[0], out[1])
+            }
+            Kind::Filter => {
+                if self.sweep_ctrl == 0 {
+                    self.sweep_phase += self.sweep_inc * SWEEP_CONTROL as f32;
+                    self.sweep_phase -= self.sweep_phase.floor();
+                    let sr = self.sample_rate;
+                    for (ch, f) in self.sweep.iter_mut().enumerate() {
+                        let s = fast_sin_turns(self.sweep_phase + ch as f32 * 0.25);
+                        let hz = SWEEP_CENTRE_HZ * 2f32.powf(SWEEP_OCTAVES * s);
+                        f.tune(sr, hz, SWEEP_Q);
+                    }
+                    self.sweep_ctrl = SWEEP_CONTROL;
+                }
+                self.sweep_ctrl -= 1;
+                (self.sweep[0].band(w_l), self.sweep[1].band(w_r))
+            }
+            Kind::Diffuse => {
+                let (mut a, mut b) = (w_l, w_r);
+                for k in 0..4 {
+                    a = self.diffuse[0][k].process(a);
+                    b = self.diffuse[1][k].process(b);
+                }
+                (a, b)
+            }
+        }
+    }
+
     fn tail_samples(&self) -> f32 {
         let fb = self.store.get(ID_FEEDBACK);
         let t = self.glide[0].target().max(self.glide[1].target()) + self.mod_samples;
@@ -488,6 +722,10 @@ impl Fx for Delay {
             g.configure(sr, 0.12, 0.4);
         }
         self.fade_step = 1.0 / (CROSSFADE_SECONDS * sr);
+        self.wow_inc = [WOW_HZ / sr, FLUTTER_HZ / sr];
+        self.tape_lp_a = (-std::f32::consts::TAU * TAPE_LP_HZ / sr).exp();
+        self.sweep_inc = SWEEP_HZ / sr;
+        self.diffuse = make_diffusers(sr);
         for l in &mut self.lfo {
             l.set_rate(self.store.get(ID_MOD_RATE), sr);
         }
@@ -541,6 +779,15 @@ impl Fx for Delay {
                     self.crossfade = crossfade;
                 }
             }
+            ID_TYPE => {
+                let kind = Kind::from_value(value);
+                if kind != self.kind {
+                    self.kind = kind;
+                    self.reset_colour();
+                    let spb = self.spb;
+                    self.retarget(spb);
+                }
+            }
             ID_SYNC | ID_TIME_L | ID_TIME_R | ID_BEATS_L | ID_BEATS_R | ID_MODE => {
                 let spb = self.spb;
                 self.retarget(spb);
@@ -555,6 +802,7 @@ impl Fx for Delay {
         }
         self.hp.reset();
         self.lp.reset();
+        self.reset_colour();
         self.fresh = true;
         self.silence.reset();
     }
@@ -567,7 +815,7 @@ impl Fx for Delay {
 
         for (l, r) in left.iter_mut().zip(right.iter_mut()) {
             let (in_l, in_r) = (*l, *r);
-            let (m_l, m_r) = if mod_on {
+            let (mut m_l, mut m_r) = if mod_on {
                 (
                     self.lfo[0].next_sine() * self.mod_samples,
                     self.lfo[1].next_sine() * self.mod_samples,
@@ -575,6 +823,10 @@ impl Fx for Delay {
             } else {
                 (0.0, 0.0)
             };
+            if self.kind == Kind::Tape {
+                m_l += self.tape_wobble(0);
+                m_r += self.tape_wobble(1);
+            }
             let d_l = self.read_tap(0, m_l);
             let d_r = if mode == MODE_MONO {
                 d_l
@@ -595,6 +847,7 @@ impl Fx for Delay {
             let (w_l, w_r) = (inj_l + fb * src_l, inj_r + fb * src_r);
             let (w_l, w_r) = self.hp.process(w_l, w_r);
             let (w_l, w_r) = self.lp.process(w_l, w_r);
+            let (w_l, w_r) = self.colour(w_l, w_r);
             self.lines[0].push(sanitize(soft_limit(w_l)));
             self.lines[1].push(sanitize(soft_limit(w_r)));
 
@@ -648,6 +901,110 @@ mod tests {
         d.set_param(ID_MODE, mode as f32);
         d.prepare(SR, 256);
         d
+    }
+
+    fn typed(kind: Kind, fb: f32) -> Delay {
+        let mut d = free_delay(100.0, 100.0, fb, MODE_STEREO);
+        d.set_param(ID_TYPE, kind as i32 as f32);
+        d
+    }
+
+    fn energy(x: &[f32]) -> f32 {
+        x.iter().map(|v| v * v).sum()
+    }
+
+    #[test]
+    fn every_type_stays_bounded_at_full_feedback() {
+        for kind in [Kind::Digital, Kind::Tape, Kind::Filter, Kind::Diffuse] {
+            let mut d = typed(kind, 0.98);
+            let ctx = ProcessContext::new(SR);
+            let mut peak = 0.0f32;
+            for block in 0..2_000 {
+                let mut l: Vec<f32> = (0..256)
+                    .map(|i| {
+                        if block < 40 {
+                            ((block * 256 + i) as f32 * 0.05).sin()
+                        } else {
+                            0.0
+                        }
+                    })
+                    .collect();
+                let mut r = l.clone();
+                d.process(&ctx, &[], &mut l, &mut r);
+                assert!(l.iter().chain(&r).all(|v| v.is_finite()), "{kind:?}");
+                peak = l.iter().chain(&r).fold(peak, |m, v| m.max(v.abs()));
+            }
+            assert!(peak < 4.0, "{kind:?} peak {peak}");
+        }
+    }
+
+    #[test]
+    fn tape_rounds_off_loud_repeats() {
+        // A loud burst's first echo comes back lower through tape, a quiet
+        // one about the same.
+        let echo = |kind, amp: f32| {
+            let mut d = typed(kind, 0.0);
+            d.set_param(ID_FB_LP, 20_000.0);
+            let n = (0.2 * SR) as usize;
+            let mut l: Vec<f32> = (0..n)
+                .map(|i| {
+                    if i < 2_400 {
+                        amp * (i as f32 * 0.03).sin()
+                    } else {
+                        0.0
+                    }
+                })
+                .collect();
+            let mut r = l.clone();
+            let ctx = ProcessContext::new(SR);
+            for (cl, cr) in l.chunks_mut(256).zip(r.chunks_mut(256)) {
+                d.process(&ctx, &[], cl, cr);
+            }
+            let at = (0.1 * SR) as usize;
+            l[at + 200..at + 2_200]
+                .iter()
+                .fold(0.0f32, |m, v| m.max(v.abs()))
+        };
+        let loud = echo(Kind::Tape, 1.0) / echo(Kind::Digital, 1.0);
+        let quiet = echo(Kind::Tape, 0.05) / echo(Kind::Digital, 0.05);
+        assert!(loud < 0.8, "loud {loud}");
+        assert!(quiet > 0.9, "quiet {quiet}");
+    }
+
+    #[test]
+    fn filter_repeats_lose_their_lows() {
+        // A 60 Hz tone through one echo: the band-pass sits far above it.
+        let echo = |kind| {
+            let mut d = typed(kind, 0.0);
+            d.set_param(ID_FB_HP, 20.0);
+            let n = (0.3 * SR) as usize;
+            let mut l: Vec<f32> = (0..n)
+                .map(|i| 0.5 * (std::f32::consts::TAU * 60.0 * i as f32 / SR).sin())
+                .collect();
+            let mut r = l.clone();
+            let ctx = ProcessContext::new(SR);
+            for (cl, cr) in l.chunks_mut(256).zip(r.chunks_mut(256)) {
+                d.process(&ctx, &[], cl, cr);
+            }
+            energy(&l[(0.15 * SR) as usize..])
+        };
+        let (filter, digital) = (echo(Kind::Filter), echo(Kind::Digital));
+        assert!(filter < digital * 0.1, "filter {filter} digital {digital}");
+    }
+
+    #[test]
+    fn diffuse_smears_an_echo() {
+        let first_echo = |kind| {
+            let mut d = typed(kind, 0.0);
+            let (l, _) = run_impulse(&mut d, (0.2 * SR) as usize);
+            let at = (0.1 * SR) as usize;
+            let w = &l[at - 10..at + 3_000];
+            (w.iter().fold(0.0f32, |m, v| m.max(v.abs())), energy(w))
+        };
+        let (dp, de) = first_echo(Kind::Diffuse);
+        let (gp, ge) = first_echo(Kind::Digital);
+        assert!(dp < gp * 0.7, "peak {dp} vs {gp}");
+        assert!(de > ge * 0.5, "energy {de} vs {ge}");
     }
 
     #[test]
