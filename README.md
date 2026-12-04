@@ -48,9 +48,9 @@ web view.
 - **21 instruments.** A recorded acoustic kit, recorded guitars and bass,
   synthesized drums, a tuned 808, Poly and Cross synths, electric and
   acoustic pianos, mallets, violin, zither, saxophone and a sampler.
-- **21 effects.** EQ, compressor, multiband, limiter, delay, reverb,
-  distortion, filter, modulation, Tape, Gate, Glitch, Crush and a
-  mastering chain. Over 380 factory presets across instruments and
+- **23 effects.** EQ, compressor, multiband, limiter, delay, reverb,
+  distortion, filter, modulation, pitch shifting, pitch correction, Tape,
+  Gate, Glitch, Crush and a mastering chain. Over 380 factory presets across instruments and
   effects, and CLAP plugins load alongside them.
 - **Arrangement.** Pattern, audio and automation clips, fades, slicing,
   markers, tempo changes and ramps, alternate arrangements, and audio

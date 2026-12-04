@@ -7,7 +7,7 @@ mod common;
 use common::*;
 use peel_dsp::{DeviceKind, EventKind, ParamDescriptor};
 
-const TYPE_IDS: [&str; 21] = [
+const TYPE_IDS: [&str; 23] = [
     "peel.fx.eq",
     "peel.fx.compressor",
     "peel.fx.limiter",
@@ -18,6 +18,8 @@ const TYPE_IDS: [&str; 21] = [
     "peel.fx.drive",
     "peel.fx.crush",
     "peel.fx.tape",
+    "peel.fx.pitch",
+    "peel.fx.tune",
     "peel.fx.filter",
     "peel.fx.chorus",
     "peel.fx.utility",

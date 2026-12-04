@@ -25,6 +25,8 @@
 //! | `peel.fx.resonator` | Resonator | Creative |
 //! | `peel.fx.gate` | Gate | Dynamics |
 //! | `peel.fx.tape` | Tape | Distortion |
+//! | `peel.fx.pitch` | Pitch | Pitch |
+//! | `peel.fx.tune` | Tune | Pitch |
 //!
 //! Every effect processes the left and right buffers in place, ignores note
 //! events, splits blocks at parameter events so changes land on the exact
@@ -37,6 +39,7 @@ use peel_dsp::{Device, DeviceDescriptor, Preset};
 
 mod common;
 mod oversample;
+mod pitch_core;
 
 pub mod bass_lift;
 pub mod chorus;
@@ -53,16 +56,18 @@ pub mod limiter;
 pub mod mastering;
 pub mod multiband;
 pub mod phaser;
+pub mod pitch;
 pub mod resonator;
 pub mod reverb;
 pub mod tape;
 pub mod transient;
+pub mod tune;
 pub mod utility;
 pub mod vintage_chorus;
 
 /// Every effect descriptor, in browser order.
 pub fn descriptors() -> &'static [&'static DeviceDescriptor] {
-    static ALL: [&DeviceDescriptor; 21] = [
+    static ALL: [&DeviceDescriptor; 23] = [
         &eq::DESCRIPTOR,
         &compressor::DESCRIPTOR,
         &limiter::DESCRIPTOR,
@@ -73,6 +78,8 @@ pub fn descriptors() -> &'static [&'static DeviceDescriptor] {
         &drive::DESCRIPTOR,
         &crush::DESCRIPTOR,
         &tape::DESCRIPTOR,
+        &pitch::DESCRIPTOR,
+        &tune::DESCRIPTOR,
         &filter::DESCRIPTOR,
         &chorus::DESCRIPTOR,
         &utility::DESCRIPTOR,
@@ -100,6 +107,8 @@ pub fn create(type_id: &str) -> Option<Box<dyn Device>> {
         "peel.fx.transient" => Box::new(transient::Transient::new()),
         "peel.fx.gate" => Box::new(gate::Gate::new()),
         "peel.fx.tape" => Box::new(tape::Tape::new()),
+        "peel.fx.pitch" => Box::new(pitch::Pitch::new()),
+        "peel.fx.tune" => Box::new(tune::Tune::new()),
         "peel.fx.delay" => Box::new(delay::Delay::new()),
         "peel.fx.reverb" => Box::new(reverb::Reverb::new()),
         "peel.fx.drive" => Box::new(drive::Drive::new()),
@@ -129,6 +138,8 @@ pub fn presets(type_id: &str) -> &'static [Preset] {
         "peel.fx.transient" => &transient::PRESETS,
         "peel.fx.gate" => &gate::PRESETS,
         "peel.fx.tape" => &tape::PRESETS,
+        "peel.fx.pitch" => &pitch::PRESETS,
+        "peel.fx.tune" => &tune::PRESETS,
         "peel.fx.delay" => &delay::PRESETS,
         "peel.fx.reverb" => &reverb::PRESETS,
         "peel.fx.drive" => &drive::PRESETS,

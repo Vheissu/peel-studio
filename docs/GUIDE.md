@@ -106,6 +106,23 @@ that only sounds under a signal. **Gate** mutes or ducks a track below a
 threshold, with hold, hysteresis and a sidechain: put it after a reverb on
 a return and key it from the dry snare for a gated reverb.
 
+## Pitch and Tune
+
+**Pitch** shifts by up to two octaves. Classic works on anything, chords
+and drums included, and moves the formants with the pitch; Feedback makes
+each repeat climb again, for a shimmer. Voice keeps the formants of a
+single voice, so a vocal sounds like the same singer in another key, and
+Formant changes the vocal character on its own. Voice covers an octave
+either way.
+
+**Tune** corrects a sung or played line to the nearest note of a key and
+scale, keeping the formants. Speed sets how fast it reaches the note: 0
+snaps at once for the hard, stepped sound, and longer times leave scoops
+and vibrato alone. Amount scales the correction, and Transpose and Formant
+move the whole line. Breaths and consonants pass through untouched.
+
+Both report their latency, and the mixer compensates for it.
+
 ## Clip editing
 
 Right-click an arrangement clip for Duplicate, Copy or Cut. Use the Select
