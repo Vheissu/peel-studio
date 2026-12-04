@@ -1596,6 +1596,50 @@ fn slicing_at_transients_makes_a_region_per_hit() {
     assert!(hears(&mut s, 39), "the Sampler keeps its four slices");
     s.doc.undo();
     s.doc.undo();
+    // Dragging the edge between the third and fourth slices moves both:
+    // past the last hit, the fourth slice is the silent tail.
+    let spans = |s: &Session| -> Vec<(f64, f64)> { crate::asset_regions(s.project(), Some(a)) };
+    let before = spans(&s);
+    let third = s.project().asset(a).unwrap().markers[2].id;
+    let g = 0xD2A6;
+    for to in [1.7, 1.8, 1.9] {
+        s.drag_audio_marker(a, third, crate::MarkerEdge::End, to, g);
+    }
+    s.doc.end_gesture();
+    // Dragging to where it already is makes no undo step.
+    s.drag_audio_marker(a, third, crate::MarkerEdge::End, 1.9, g + 9);
+    s.doc.end_gesture();
+    let after = spans(&s);
+    assert_eq!(after[2], (before[2].0, 1.9));
+    assert_eq!(after[3], (1.9, before[3].1), "the next slice follows");
+    assert!(!hears(&mut s, 39), "the tail is silent");
+    assert!(hears(&mut s, 38));
+    assert_eq!(s.doc.undo_label(), Some("Move region"));
+    s.doc.undo();
+    assert_eq!(spans(&s), before, "one undo step");
+    assert!(hears(&mut s, 39));
+    // An edge stops short of its neighbour's far edge, and a region moved
+    // whole keeps its length inside the file.
+    s.drag_audio_marker(a, third, crate::MarkerEdge::Start, 0.0, g + 1);
+    s.doc.end_gesture();
+    let clamped = spans(&s);
+    assert!(
+        (clamped[2].0 - (before[1].0 + 1e-3)).abs() < 1e-9,
+        "{clamped:?}"
+    );
+    assert!((clamped[1].1 - clamped[2].0).abs() < 1e-12, "still joined");
+    s.doc.undo();
+    let first = s.project().asset(a).unwrap().markers[0].id;
+    s.drag_audio_marker(a, first, crate::MarkerEdge::Whole, 5.0, g + 2);
+    s.doc.end_gesture();
+    assert_eq!(s.doc.undo_label(), Some("Move region"));
+    let m = s.project().asset(a).unwrap().markers.clone();
+    let m = m.iter().find(|m| m.id == first).unwrap();
+    let moved = (m.start, m.end.unwrap());
+    let len = before[0].1 - before[0].0;
+    assert!((moved.1 - 2.0).abs() < 1e-9 && (moved.1 - moved.0 - len).abs() < 1e-9);
+    s.doc.undo();
+    assert_eq!(spans(&s), before);
     // Saved and reopened, the Sampler gets its slices once the file loads.
     let saved = s.save(Some(dir.path("sliced.peelproj"))).expect("save");
     let mut t = session();

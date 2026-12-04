@@ -5606,6 +5606,28 @@ fn the_audio_editor_menu_swaps_channels_and_trims_silence() {
         h.studio.ws.sample.selection,
         Some((region.start, region.end.unwrap()))
     );
+    // A click makes no undo step; dragging the region's end edge moves it.
+    assert_eq!(h.session().doc.undo_label(), Some("Add region"));
+    let edge = h
+        .rect(W::new(("sample-mark-edge", region.id, 1u8)))
+        .center();
+    h.drag(edge, edge + vec2(40.0, 0.0), 4);
+    h.frame();
+    assert_eq!(h.session().doc.undo_label(), Some("Move region"));
+    let moved = marks(&h).into_iter().find(|m| m.id == region.id).unwrap();
+    assert_eq!(moved.start, region.start);
+    assert!(moved.end.unwrap() > region.end.unwrap() + 0.01, "{moved:?}");
+    // Dragged whole, it keeps its length.
+    let body = h.rect(W::new(("sample-mark", region.id))).center();
+    h.drag(body, body - vec2(30.0, 0.0), 4);
+    h.frame();
+    let whole = marks(&h).into_iter().find(|m| m.id == region.id).unwrap();
+    assert!(whole.start < moved.start - 0.01, "{whole:?}");
+    let len = |m: &peel_document::AudioMarker| m.end.unwrap() - m.start;
+    assert!((len(&whole) - len(&moved)).abs() < 1e-9);
+    h.studio.session.doc.undo();
+    h.studio.session.doc.undo();
+    h.frame();
     // Regions to clips.
     let clips = h.session().project().arrangement().clips.len();
     h.click(W::new(("sample-regions", id)));

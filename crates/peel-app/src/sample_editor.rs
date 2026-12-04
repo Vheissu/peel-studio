@@ -4,7 +4,7 @@
 //! a new file and is one undo step; the original file is never changed.
 
 use peel_document::{ClipContent, Id};
-use peel_session::{AudioEdit, AudioStats, Session};
+use peel_session::{AudioEdit, AudioStats, MarkerEdge, Session};
 use peel_time::TempoMap;
 use peel_ui::Id as W;
 use peel_ui::{Align, Color, CursorIcon, LayerId, MenuItem, Rect, Ui, icons, vec2};
@@ -33,6 +33,9 @@ pub struct SampleState {
     mark_menu: Option<(usize, Rect)>,
     /// The marker being renamed.
     renaming: Option<Id>,
+    /// Where a marker being dragged whole was grabbed, in seconds after
+    /// its start.
+    mark_grab: f64,
     /// The stretch of the file in view, in seconds; the whole file when
     /// `None`.
     pub view: Option<(f64, f64)>,
@@ -694,7 +697,51 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
                 Align::Start,
             );
             let resp = ui.interact(W::new(("sample-mark", m.id)), hit);
-            ui.tooltip(&resp, "Click to go there; right-click to rename or remove");
+            ui.tooltip(
+                &resp,
+                "Click to go there, drag to move; right-click to rename or remove",
+            );
+            let gesture = W::new(("sample-mark-drag", m.id)).0;
+            if resp.pressed
+                && let Some(p) = ui.input.pointer
+            {
+                ws.sample.mark_grab = sec_of(p.x) - m.start;
+            }
+            if resp.dragging
+                && let Some(p) = ui.input.pointer
+            {
+                ui.set_cursor(CursorIcon::Grabbing);
+                let to = sec_of(p.x) - ws.sample.mark_grab;
+                s.drag_audio_marker(asset, m.id, MarkerEdge::Whole, to, gesture);
+            }
+            if resp.released {
+                s.doc.end_gesture();
+            }
+            // A region's edges drag on their own; an edge shared with the
+            // next region moves both.
+            if let Some(e) = m.end {
+                for (edge, x, at) in [(MarkerEdge::Start, x0, m.start), (MarkerEdge::End, x1, e)] {
+                    let grip = Rect {
+                        x: x - 4.0,
+                        w: 8.0,
+                        ..hit
+                    };
+                    let r = ui.interact(W::new(("sample-mark-edge", m.id, edge as u8)), grip);
+                    if r.hovered || r.active {
+                        ui.set_cursor(CursorIcon::EwResize);
+                        ui.scene.vline(x, hit.y, plot.bottom(), colour.alpha(0.9));
+                        ui.tooltip(&r, &format!("{at:.3} s"));
+                    }
+                    if r.dragging
+                        && let Some(p) = ui.input.pointer
+                    {
+                        s.drag_audio_marker(asset, m.id, edge, sec_of(p.x), gesture);
+                    }
+                    if r.released {
+                        s.doc.end_gesture();
+                    }
+                }
+            }
             if resp.clicked {
                 match m.end {
                     Some(e) => {

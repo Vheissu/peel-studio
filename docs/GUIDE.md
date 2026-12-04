@@ -171,9 +171,10 @@ after it with room; no new file is written.
 Markers and regions belong to the file, and the **Regions** menu holds
 what works on them. **M** (or Add marker) drops a marker at the cursor,
 or makes a region of the selection. They show in the lane under the
-ruler: click one to go to it (a region selects itself), right-click to
-rename or remove it. **Slice at
-transients** finds the hits in the selection (or the whole file) and adds
+ruler: click one to go to it (a region selects itself), drag it to
+move it, or right-click to rename or remove it. Drag a region's edge to
+change where it starts or ends; an edge shared with the next region
+moves both, so slices stay joined. **Slice at transients** finds the hits in the selection (or the whole file) and adds
 a region from each to the next; slicing again replaces the slices made
 before. **Regions to pattern** then adds one Sampler channel playing the
 file in slice mode, and a pattern that plays each region where it sounds

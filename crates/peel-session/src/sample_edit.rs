@@ -57,6 +57,20 @@ pub enum AudioEdit {
     Paste,
 }
 
+/// The part of a marker or region a drag moves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MarkerEdge {
+    /// A region's start, or a marker.
+    Start,
+    /// A region's end.
+    End,
+    /// The whole region, keeping its length, or a marker.
+    Whole,
+}
+
+/// The shortest region a drag leaves, in seconds.
+const MIN_REGION_S: f64 = 1e-3;
+
 /// Steps per beat for remapped clip times: fine enough to be exact to the
 /// sample at any tempo.
 const FINE: i64 = 1 << 22;
@@ -818,6 +832,96 @@ impl Session {
                 .and_then(|a| a.markers.iter_mut().find(|m| m.id == marker))
             {
                 m.name = name;
+            }
+        });
+    }
+
+    /// Moves `edge` of a marker or region of `asset` to `to` (file
+    /// seconds), within the file. A region keeps at least a millisecond,
+    /// and a region whose end is the moved start (or whose start is the
+    /// moved end) moves with it, so adjacent slices stay joined. Calls with
+    /// the same `gesture` make one undo step.
+    pub fn drag_audio_marker(
+        &mut self,
+        asset: Id,
+        marker: Id,
+        edge: MarkerEdge,
+        to: f64,
+        gesture: u64,
+    ) {
+        let Some(a) = self.project().asset(asset) else {
+            return;
+        };
+        let Some(m) = a.markers.iter().find(|m| m.id == marker).cloned() else {
+            return;
+        };
+        if !to.is_finite() {
+            return;
+        }
+        let dur = a.frames as f64 / f64::from(a.sample_rate.max(1));
+        let mut moves: Vec<(Id, f64, Option<f64>)> = Vec::new();
+        match (edge, m.end) {
+            (_, None) => moves.push((marker, to.clamp(0.0, dur), None)),
+            (MarkerEdge::Whole, Some(e)) => {
+                let len = e - m.start;
+                let s = to.clamp(0.0, (dur - len).max(0.0));
+                moves.push((marker, s, Some(s + len)));
+            }
+            (MarkerEdge::Start, Some(e)) => {
+                let joined: Vec<&AudioMarker> = a
+                    .markers
+                    .iter()
+                    .filter(|o| o.id != marker && o.end == Some(m.start))
+                    .collect();
+                let lo = joined
+                    .iter()
+                    .map(|o| o.start + MIN_REGION_S)
+                    .fold(0.0, f64::max);
+                let s = to.clamp(lo, (e - MIN_REGION_S).max(lo));
+                moves.push((marker, s, Some(e)));
+                moves.extend(joined.iter().map(|o| (o.id, o.start, Some(s))));
+            }
+            (MarkerEdge::End, Some(e)) => {
+                let joined: Vec<&AudioMarker> = a
+                    .markers
+                    .iter()
+                    .filter(|o| o.id != marker && o.end.is_some() && o.start == e)
+                    .collect();
+                let hi = joined
+                    .iter()
+                    .filter_map(|o| o.end)
+                    .map(|oe| oe - MIN_REGION_S)
+                    .fold(dur, f64::min);
+                let hi = hi.max(m.start + MIN_REGION_S);
+                let n = to.clamp(m.start + MIN_REGION_S, hi);
+                moves.push((marker, m.start, Some(n)));
+                moves.extend(joined.iter().map(|o| (o.id, n, o.end)));
+            }
+        }
+        // Holding still (or pushing against a limit) changes nothing and
+        // makes no undo step.
+        let same = moves.iter().all(|(id, start, end)| {
+            a.markers
+                .iter()
+                .any(|m| m.id == *id && m.start == *start && m.end == *end)
+        });
+        if same {
+            return;
+        }
+        let label = if m.end.is_some() {
+            "Move region"
+        } else {
+            "Move marker"
+        };
+        self.doc.edit_gesture(gesture, label, |p| {
+            if let Some(a) = p.assets.iter_mut().find(|a| a.id == asset) {
+                for (id, start, end) in &moves {
+                    if let Some(m) = a.markers.iter_mut().find(|m| m.id == *id) {
+                        m.start = *start;
+                        m.end = *end;
+                    }
+                }
+                a.markers.sort_by(|x, y| x.start.total_cmp(&y.start));
             }
         });
     }
