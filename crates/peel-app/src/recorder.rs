@@ -94,7 +94,8 @@ impl Recorder {
     }
 
     fn active(&mut self, s: &mut Session) -> Option<Id> {
-        if !self.armed || !s.is_playing() {
+        // A count-in is not part of the take: its playhead stands still.
+        if !self.armed || !s.is_playing() || s.counting_in().is_some() {
             return None;
         }
         match s.mode() {

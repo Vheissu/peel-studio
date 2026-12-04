@@ -404,3 +404,39 @@ fn a_neutral_take_keeps_plain_notes_and_legacy_controller_behavior() {
     assert_eq!(pattern.notes_for(ch).count(), 1);
     assert!(pattern.expression.is_empty());
 }
+
+#[test]
+fn a_note_take_starts_when_the_count_in_ends() {
+    let (mut s, _, pid, _) = setup();
+    let mut r = Recorder {
+        armed: true,
+        ..Default::default()
+    };
+    s.doc.edit("Tempo", |p| p.set_bpm(480.0));
+    s.set_mode(PlayMode::Pattern(pid));
+    s.set_count_in(1);
+    s.play();
+    let t0 = std::time::Instant::now();
+    let mut counted = false;
+    while s.counting_in().is_some() || !counted {
+        s.tick();
+        r.frame(&mut s);
+        if s.counting_in().is_some() {
+            counted = true;
+            assert!(r.take.is_none(), "no take while counting in");
+        }
+        assert!(t0.elapsed().as_secs() < 10, "the count never ended");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    while !s
+        .telemetry()
+        .playing
+        .load(std::sync::atomic::Ordering::Relaxed)
+    {
+        s.tick();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    r.frame(&mut s);
+    assert!(r.take.is_some(), "the take starts with the music");
+    s.stop();
+}
