@@ -68,7 +68,8 @@ web view.
   count-in, punch, loop takes and comping, plus an audio editor for
   gain, normalize, fades, silence, reverse, crop, delete, copy and paste,
   with markers and regions, slicing at transients, and regions as clips,
-  Sampler channels, files, or a sliced Sampler with a pattern.
+  Sampler channels, files, a sliced Sampler with a pattern, or one
+  instrument with a zone per note, mapped by detected pitch.
 - **Files.** Open project format with atomic saves, autosave and crash
   recovery. MIDI import and export. WAV, MP3, FLAC and AIFF export of the
   mix or stems.

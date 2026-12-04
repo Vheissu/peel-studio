@@ -756,16 +756,30 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
                 // Within a few pixels of a hit, the edge lands on it;
                 // Alt drags freely.
                 let raw = sec_of(p.x) - grab;
-                let snapped = st
+                // Other regions' edges count too, so a region can be
+                // brought back against its neighbour.
+                let edges = marks
+                    .iter()
+                    .filter(|o| o.id != m.id)
+                    .flat_map(|o| [Some(o.start), o.end])
+                    .flatten()
+                    // A joined neighbour's edge moves along with this one.
+                    .filter(|&x| x != m.start && Some(x) != m.end);
+                let hits = st
                     .hits
                     .as_ref()
-                    .filter(|(a, _)| *a == asset && !ui.input.modifiers.alt)
-                    .and_then(|(_, hits)| {
+                    .filter(|(a, _)| *a == asset)
+                    .map(|(_, h)| h.as_slice())
+                    .unwrap_or_default();
+                let snapped = (!ui.input.modifiers.alt)
+                    .then(|| {
                         hits.iter()
                             .copied()
+                            .chain(edges)
                             .filter(|&h| (x_of(h) - x_of(raw)).abs() <= SNAP_PX)
                             .min_by(|a, b| (a - raw).abs().total_cmp(&(b - raw).abs()))
-                    });
+                    })
+                    .flatten();
                 s.drag_audio_marker(asset, m.id, edge, snapped.unwrap_or(raw), gesture);
                 // A selection of the region follows it.
                 if let (Some(old_end), Some(sel)) = (span.1, st.selection)

@@ -5797,5 +5797,29 @@ fn the_audio_editor_menu_swaps_channels_and_trims_silence() {
     h.frame();
     let free = start(&h);
     assert!(free > hit + 1.0 / f64::from(px_per_s), "{free} vs {hit}");
+    // Another region's edge is a snap target too: a second region's start
+    // dragged near the first's end joins them exactly.
+    let second = h
+        .studio
+        .session
+        .add_audio_marker(asset, hit + 0.15, Some(hit + 0.2))
+        .unwrap();
+    h.frame();
+    let first_end = marks(&h)
+        .into_iter()
+        .find(|m| m.id == region)
+        .unwrap()
+        .end
+        .unwrap();
+    let grip2 = h.rect(W::new(("sample-mark-edge", second, 0u8))).center();
+    let target = vec2(grip2.x - (0.05 * f64::from(px_per_s)) as f32 + 3.0, grip2.y);
+    h.drag(grip2, target, 4);
+    h.frame();
+    let s2 = marks(&h)
+        .into_iter()
+        .find(|m| m.id == second)
+        .unwrap()
+        .start;
+    assert_eq!(s2, first_end, "joined to its neighbour");
     let _ = std::fs::remove_dir_all(&dir);
 }

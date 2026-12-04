@@ -175,8 +175,8 @@ ruler: click one to go to it (a region selects itself), drag it to
 move it, or right-click to rename or remove it. Drag a region's edge to
 change where it starts or ends; an edge shared with the next region
 moves both, so slices stay joined. While you drag, ticks along the top
-show the file's hits, and an edge within a few pixels of one lands on
-it; hold Alt to drag freely. **Slice at transients** finds the hits in the selection (or the whole file) and adds
+show the file's hits, and an edge within a few pixels of a hit or of
+another region's edge lands on it; hold Alt to drag freely. **Slice at transients** finds the hits in the selection (or the whole file) and adds
 a region from each to the next; slicing again replaces the slices made
 before. **Regions to pattern** then adds one Sampler channel playing the
 file in slice mode, and a pattern that plays each region where it sounds
@@ -186,7 +186,7 @@ the Piano Roll. No files are written. The Sampler starts in Gate mode,
 so each slice lasts as long as its note, and its step key is the first
 slice.
 
-In slice mode (the Sampler's **Slice** switch) each key from C2 up
+In slice mode (**Keys: Slices** on the Sampler) each key from C2 up
 plays one of the file's regions, in order, at the sample's own pitch:
 C2 the first, C#2 the second, and so on. The Sampler's waveform shows
 where each slice starts. The slices are the regions, so adding,
@@ -201,6 +201,19 @@ Start begins that far into it, and Key Track has no effect. Loading a
 preset keeps slice mode on. For a reversed clip the Sampler starts
 with Reverse on and the pattern plays the last region first, each where
 the clip plays it backwards.
+
+**Regions to instrument** turns a recording of single notes, one region
+each, into a playable instrument. It finds each region's pitch (skipping
+the attack, and leaving out hits, noise and notes below about E2), then
+adds a Sampler with **Keys: Zones**: every key plays the region whose
+pitch is nearest, retuned to that key, so a note recorded slightly sharp
+plays in tune. The Sampler's waveform names each zone's note. The first
+time, finding the pitches takes a moment, and a notice says when the
+Sampler is added. Pitches belong to the regions and are kept when the
+project is saved. Running it again finds them afresh, while slicing again
+makes new regions without pitches, so run it again after re-slicing.
+There is no way yet to correct a pitch that was detected wrongly (an
+octave off, say) other than removing that region.
 
 **Regions to clips** makes a clip of each region along the lane, **Regions to
 samplers** adds a Sampler channel playing each one, and **Export

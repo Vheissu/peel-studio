@@ -130,8 +130,15 @@ fn write_regions(
 /// on a hit has nothing before it to jump from.
 fn hits_in(buf: &peel_media::SampleBuffer, a: usize, b: usize) -> Vec<usize> {
     let rate = f64::from(buf.sample_rate);
-    let part: Vec<Vec<f32>> = buf.channels.iter().map(|c| c[a..b].to_vec()).collect();
-    let mut hits = peel_dsp::stretch::onsets(&part, b - a, buf.sample_rate);
+    // The whole file needs no copy.
+    let copied: Vec<Vec<f32>>;
+    let part: &[Vec<f32>] = if a == 0 && b == buf.frames() {
+        &buf.channels
+    } else {
+        copied = buf.channels.iter().map(|c| c[a..b].to_vec()).collect();
+        &copied
+    };
+    let mut hits = peel_dsp::stretch::onsets(part, b - a, buf.sample_rate);
     let head = ((rate * 0.004) as usize).max(16).min(b - a);
     let floor = 10f32.powf(crate::SILENCE_DBFS / 20.0);
     let min_gap = (rate * 0.06) as usize;
