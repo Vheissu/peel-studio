@@ -1341,7 +1341,9 @@ impl Session {
         self.forget_lanes();
         self.doc.replace(project);
         // Regions still being written belong to the old project.
-        self.region_job = None;
+        if let Some(job) = self.region_job.take() {
+            job.abandon();
+        }
         self.path = path;
         self.media_base = media_base;
         self.mode = PlayMode::Pattern(

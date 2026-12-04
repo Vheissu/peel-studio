@@ -36,6 +36,27 @@ pub(crate) struct RegionJob {
     source: Id,
 }
 
+impl RegionJob {
+    /// Lets go of a job whose project is gone. An export still finishes
+    /// (the user chose its folder); working files for Samplers are removed
+    /// once written, as nothing will use them.
+    pub(crate) fn abandon(self) {
+        if matches!(self.target, RegionTarget::Folder(_)) {
+            return;
+        }
+        let rx = self.rx;
+        let _ = std::thread::Builder::new()
+            .name("peel-regions-drop".into())
+            .spawn(move || {
+                if let Ok(Ok(written)) = rx.recv() {
+                    for w in written {
+                        let _ = std::fs::remove_file(&w.path);
+                    }
+                }
+            });
+    }
+}
+
 /// A file name safe on every system: no separators or reserved
 /// characters, and not empty.
 fn safe_name(name: &str) -> String {

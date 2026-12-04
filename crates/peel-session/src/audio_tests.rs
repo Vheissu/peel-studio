@@ -1442,6 +1442,12 @@ fn regions_export_as_files_and_become_samplers() {
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
     assert_eq!(s.project().channels.len(), before);
+    // ...and its working files go once written.
+    let t0 = Instant::now();
+    while std::fs::read_dir(dir.path("edits")).map_or(0, |d| d.count()) > 0 {
+        assert!(t0.elapsed().as_secs() < 10, "working files left behind");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
 }
 
 #[test]
