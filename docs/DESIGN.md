@@ -2,76 +2,76 @@
 name: Peel Studio
 description: Pattern-and-playlist DAW. Source of truth is Theme::dark() in crates/peel-ui/src/theme.rs.
 colors:
-  bg: "#0C0B0A"
-  panel: "#1A1917"
-  panel-alt: "#211F1D"
-  raised: "#2B2926"
-  control: "#35322E"
-  control-hover: "#423E39"
-  control-active: "#504B45"
-  line: "#2D2B28"
-  line-strong: "#403C37"
-  well: "#121110"
-  text: "#F3EEE4"
-  text-dim: "#B9B2A6"
-  text-faint: "#999286"
-  text-on-accent: "#1F1305"
+  bg: "#111111"
+  panel: "#1D1D1D"
+  panel-alt: "#232323"
+  raised: "#2D2D2D"
+  control: "#333333"
+  control-hover: "#3D3D3D"
+  control-active: "#484848"
+  line: "#2A2A2A"
+  line-strong: "#3A3A3A"
+  well: "#161616"
+  text: "#E4E4E4"
+  text-dim: "#ABABAB"
+  text-faint: "#8C8C8C"
+  text-on-accent: "#141414"
   accent: "#F7992B"
-  focus: "#7FC8EA"
-  record: "#F2553F"
-  play: "#9FD65B"
-  warn: "#EFC53F"
-  shadow: "rgba(0, 0, 0, 0.55)"
-  grid-bar: "rgba(255, 245, 230, 0.13)"
-  grid-beat: "rgba(255, 245, 230, 0.065)"
-  grid-step: "rgba(255, 245, 230, 0.03)"
-  key-white: "#E6DFD0"
-  step-key-1: "#E8503C"
-  step-key-2: "#F28A2E"
-  step-key-3: "#F0C63E"
-  step-key-4: "#EFE7D6"
-  display: "#FFB454"
-  key-black: "#252320"
+  focus: "#6CC4EB"
+  record: "#F0564A"
+  play: "#8ACF5A"
+  warn: "#E9C143"
+  shadow: "rgba(0, 0, 0, 0.5)"
+  grid-bar: "rgba(255, 255, 255, 0.12)"
+  grid-beat: "rgba(255, 255, 255, 0.06)"
+  grid-step: "rgba(255, 255, 255, 0.028)"
+  key-white: "#D6D6D6"
+  step-key-1: "#DE5A47"
+  step-key-2: "#E88B38"
+  step-key-3: "#E2BE47"
+  step-key-4: "#D8D6D0"
+  display: "#E4E4E4"
+  key-black: "#262626"
 typography:
   caption:
     fontFamily: "Barlow Semi Condensed"
-    fontSize: "11.5px"
+    fontSize: "11px"
     fontWeight: 500
   body:
     fontFamily: "Barlow Semi Condensed"
-    fontSize: "13px"
+    fontSize: "12px"
     fontWeight: 500
   label:
     fontFamily: "Barlow Semi Condensed"
-    fontSize: "13px"
-    fontWeight: 600
+    fontSize: "12px"
+    fontWeight: 500
   heading:
     fontFamily: "Barlow Semi Condensed"
-    fontSize: "14px"
+    fontSize: "13px"
     fontWeight: 600
   readout:
     fontFamily: "Barlow Semi Condensed"
-    fontSize: "19px"
-    fontWeight: 600
+    fontSize: "16px"
+    fontWeight: 500
     fontFeature: "tnum"
   readout-small:
     fontFamily: "Barlow Semi Condensed"
-    fontSize: "12px"
+    fontSize: "11.5px"
     fontWeight: 500
     fontFeature: "tnum"
 rounded:
-  s: "2px"
-  m: "4px"
-  l: "6px"
+  s: "1px"
+  m: "2px"
+  l: "4px"
 spacing:
   unit: "4px"
   seam: "2px"
-  control-h: "24px"
-  control-h-compact: "20px"
-  rail-w: "36px"
-  header-h: "32px"
-  top-bar-h: "40px"
-  status-h: "24px"
+  control-h: "22px"
+  control-h-compact: "18px"
+  rail-w: "32px"
+  header-h: "28px"
+  top-bar-h: "36px"
+  status-h: "22px"
 components:
   button-primary:
     backgroundColor: "{colors.accent}"
@@ -105,50 +105,56 @@ first, then this file.
 
 ## Reference
 
-The front panel of a Roland TR-808 and the drum machines that followed it:
-a warm black panel, cream legends, and step keys in red, orange, yellow
-and cream, four to a beat. Peel Studio takes that palette and its sense of
-hardware, with controls that have weight and displays that sit in the
-panel. It does not copy the artwork. The layout is a pattern-and-playlist
-workspace in the FL Studio mould: compact toolbars and continuous editing
-surfaces. The chrome stays quiet; clips, notes, lit steps, waveforms and
-the playhead are the brightest things on screen, and a channel's color
-identifies it everywhere it appears.
+The dark theme of Ableton Live: neutral charcoal panes a small step
+apart, small type, flat square controls whose on state is a solid fill,
+clips and track headers filled with their color, and nothing lit,
+bevelled or shadowed. Peel Studio keeps its own orange for the on state,
+the playhead and the primary action, and its step keys colored by beat of
+the bar, four to a beat. The layout is a pattern-and-playlist workspace in
+the FL Studio mould: compact toolbars and continuous editing surfaces. The
+chrome stays quiet; clips, notes, lit steps, waveforms and the playhead
+are the brightest things on screen, and a channel's color identifies it
+everywhere it appears.
 
 ## Color
 
 | Token | Value | Use |
 | --- | --- | --- |
-| `bg` | `#0C0B0A` | Seams between panes, rails, status bar, grooves, display windows |
-| `panel` | `#1A1917` | Panes and the top bar |
-| `panel_alt` | `#211F1D` | Editor canvases, mixer strips |
-| `raised` | `#2B2926` | Selected rows, hovered lane headers |
-| `control` | `#35322E` | Buttons, channel buttons, knob caps |
-| `well` | `#121110` | Recessed trays: transport groups, insert slots, scrollbar tracks |
-| `text` | `#F3EEE4` | Primary text, knob pointers, fader index lines |
-| `text_dim` | `#B9B2A6` | Secondary text |
-| `text_faint` | `#999286` | Labels and hints |
-| `accent` | `#F7992B` | Primary action, playhead, the peel |
-| `display` | `#FFB454` | Position and tempo figures in the time display |
-| `play` | `#9FD65B` | Play state, signal present, meters below -6 dB (orange above, red at clip) |
-| `record` | `#F2553F` | Recording and clipping |
-| `focus` | `#7FC8EA` | Keyboard focus and drop targets only, never text |
-| `step_keys` | `#E8503C` `#F28A2E` `#F0C63E` `#EFE7D6` | Step keys by beat of the bar |
+| `bg` | `#111111` | Seams between panes, rails, status bar, grooves, display windows |
+| `panel` | `#1D1D1D` | Panes and the top bar |
+| `panel_alt` | `#232323` | Editor canvases, mixer strips |
+| `raised` | `#2D2D2D` | Selected rows, unlit step keys, lanes without a color |
+| `control` | `#333333` | Buttons, channel buttons, knob caps, transport keys |
+| `well` | `#161616` | Recessed trays: transport groups, insert slots, scrollbar tracks |
+| `text` | `#E4E4E4` | Primary text, knob pointers, fader index lines |
+| `text_dim` | `#ABABAB` | Secondary text |
+| `text_faint` | `#8C8C8C` | Labels and hints |
+| `accent` | `#F7992B` | Primary action, playhead, the peel, switches and devices that are on |
+| `display` | `#E4E4E4` | Position and tempo figures in the time display |
+| `play` | `#8ACF5A` | Play state, signal present, meters below -6 dB (orange above, red at clip) |
+| `record` | `#F0564A` | Recording and clipping |
+| `focus` | `#6CC4EB` | Keyboard focus and drop targets only, never text |
+| `step_keys` | `#DE5A47` `#E88B38` `#E2BE47` `#D8D6D0` | Step keys by beat of the bar |
 
-The neutrals lean warm so they sit with the orange; none of them is a
-pure grey.
+The neutrals are true greys a small step apart, as in Live's dark theme,
+so the channel colors and the orange are the only hues in the chrome.
 
 Channel colors come from a 12-entry palette (`peel_document::PALETTE`).
 It starts on the step keys' red, orange and yellow and continues round the
 wheel at the same weight, and every entry takes dark text. A channel's
-color carries into its rack button, piano roll notes, mixer name plate
-and playlist clips. Chrome never borrows it.
+color carries into its rack button, piano roll notes, mixer name plate,
+playlist lane header and clips. Other chrome never borrows it.
 
-Light and shadow are literal. Things you press or turn (buttons, knob
-caps, fader caps, lit step keys) are lit slightly from above. A lit lamp
-spills a little of its color onto the panel. Shadows appear only under
-things that float above the workspace: menus, tooltips, sheets and drag
-previews. Panes, canvases and text carry no gradients.
+Clips are filled with their color, a shade darker under a full-color name
+strip, and draw their notes and waveforms in dark ink. Lane headers are
+filled with the lane's color and named in dark ink; a muted lane or clip
+drops to a grey trace of its color.
+
+Surfaces are flat. Buttons, knob caps, fader caps, step keys and switches
+are solid fills; hover and press change the fill's value, never light or
+depth. Shadows appear only under things that float above the workspace:
+menus, tooltips, sheets and drag previews. Panes, canvases and text carry
+no gradients.
 
 ## Type
 
@@ -160,20 +166,20 @@ levels) use its tabular figures so numbers do not jitter while they change.
 
 | Role | Size | Weight |
 | --- | --- | --- |
-| Caption | 11.5 | Medium |
-| Body | 13 | Medium |
-| Label | 13 | SemiBold |
-| Heading | 14 | SemiBold |
-| Readout | 19 | SemiBold, tabular |
-| Small readout | 12 | Medium, tabular |
+| Caption | 11 | Medium |
+| Body | 12 | Medium |
+| Label | 12 | Medium |
+| Heading | 13 | SemiBold |
+| Readout | 16 | Medium, tabular |
+| Small readout | 11.5 | Medium, tabular |
 
 Pane titles use Label, not Heading: they name the pane and get out of the
 way.
 
 ## Shape
 
-4 px base unit. Corner radius 2 px for small controls, step keys and
-insert slots, 3 px for clips, 4 px for buttons and menus, 6 px for sheets.
+4 px base unit. Corners are nearly square: 1 px for small controls, step
+keys, insert slots and clips, 2 px for buttons and menus, 4 px for sheets.
 Panes, editor canvases and mixer strips are square.
 
 Panes are not cards. They meet at a 2 px `bg` seam that doubles as the
@@ -184,9 +190,9 @@ header from the body. Editors run edge to edge: the playlist's lane
 headers, ruler and canvas meet at separators, as do the piano roll's keys,
 canvas and velocity lane. Nothing is nested more than one surface deep.
 
-Pane headers are 32 px, rails 36 px wide, the top bar 40 px and the
-status bar 24 px. Rack rows are 26 px with 2 px between them; browser rows
-are 24 px.
+Pane headers are 28 px, rails 32 px wide, the top bar 36 px and the
+status bar 22 px. Rack rows are 22 px with 2 px between them; browser rows
+are 22 px. Controls are 22 px tall, 18 px when compact.
 
 ## Layout
 
@@ -254,9 +260,13 @@ the View menu restores the defaults.
 
 | Tier | Look | Used for |
 | --- | --- | --- |
-| Primary | `accent` fill, `text_on_accent` | Export, Run. One per region. |
-| Secondary | `control` fill | Dialog buttons, dropdown values in property rows |
-| Quiet | no fill until hovered; tinted when on | Toolbars, rails, transport, pane headers |
+| Primary | `accent` fill, `text_on_accent` | Run, New project. One per region. |
+| Secondary | `control` fill | Export, dialog buttons, dropdown values in property rows |
+| Quiet | no fill until hovered; tinted when on | Toolbars, rails, pane headers |
+
+Transport keys (play, stop, record) sit on a flat `control` cap that
+never changes; the icon takes the running color (green play, red record)
+while it runs.
 
 Related quiet controls share a `well` with 1 px `line_strong` dividers
 between groups (transport, time, editing tools, pattern length). A tool
@@ -264,16 +274,17 @@ that is one of a set (Draw, Select, Erase) shows the selection the way
 the segmented control does. Tabs are text with a 2 px accent underline.
 Property rows put a 72 px caption label left of the value.
 
-Knobs are a value arc in a dark groove around a cap lit from above, with
-a cream pointer. The arc carries the value in the control's color, and
-bipolar knobs fill from the top. Sizes: 22 px in the rack, 28 px for mixer
-pan, 34 px in the inspector. Inspector knob cells are at least 76 px and
+Knobs are a thin value arc in a dark groove around a flat cap, with a
+light pointer. The arc carries the value in the control's color, and
+bipolar knobs fill from the top. Sizes: 20 px in the rack, 28 px for mixer
+pan, 30 px in the inspector. Inspector knob cells are at least 76 px and
 stretch to fill the row, so a default inspector shows three columns with
 whole parameter names. A name that still does not fit is cut and shown in
-full in the knob's tooltip. Faders run in a 5 px groove filled in the
-track's color below the cap, with ticks on one side and a cap with a cream
-index line. LEDs are lamps: dark when off, and lit with a small halo of
-their own color.
+full in the knob's tooltip. Faders run in a 4 px groove filled in the
+track's color below the cap, with ticks on one side and a flat cap with a
+light index line. Switches are small squares: an outline when off, a solid
+fill when on. Devices, inserts and options that are on use `accent`; lane
+and channel mute switches use the lane's ink or `text_faint`.
 
 When a toolbar runs short, names go before controls: the pattern picker
 shrinks to its swatch and the piano roll's channel to its color, both
@@ -294,8 +305,8 @@ preset name and let the preset menu reload it.
 Each step is a key. Keys take one of four colors by beat of the bar (red,
 orange, yellow, cream), so a bar reads in beats the way a drum machine's
 keys do, with a wider gap between beats than between steps. An unlit key
-is a dark tint of its color; a hit lights it, dimmer the softer it is
-played. The playing step brightens. The channel's own color stays on its
+is a neutral `raised` cell with a trace of its color; a hit fills it,
+dimmer the softer it is played. The playing step brightens. The channel's own color stays on its
 name button, its knobs and its note preview.
 
 The Add menu lists kits above the instruments, under their own heading. A
