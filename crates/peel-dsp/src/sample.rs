@@ -3,7 +3,7 @@
 /// [`crate::Device::set_slices`] so the audio thread never frees them.
 pub type Slices = std::sync::Arc<[(usize, usize)]>;
 
-/// The key that plays the first slice in a sampler's slice mode (C1).
+/// The key that plays the first slice in a sampler's slice mode (key 36, C2).
 pub const SLICE_BASE_KEY: u8 = 36;
 
 /// Decoded audio held in memory, planar 32-bit float.

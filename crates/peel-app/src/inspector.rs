@@ -913,7 +913,7 @@ fn sample_view(ui: &mut Ui, body: &mut Rect, dev: &DeviceInstance, s: &mut Sessi
         );
     }
     // Slice mode: a line where each slice starts, numbered where there is
-    // room. Slices are the file's regions, in order, from C1 up.
+    // room. Slices are the file's regions, in order, from C2 up.
     let slicing = dev.params.get("sample.slice").is_some_and(|&v| v >= 0.5);
     let mut regions: Vec<(f64, f64)> = if slicing {
         s.project()
@@ -965,8 +965,8 @@ fn sample_view(ui: &mut Ui, body: &mut Rect, dev: &DeviceInstance, s: &mut Sessi
     let label = if slicing {
         match regions.len() {
             0 => format!("{name}  ·  no regions to slice"),
-            1 => format!("{name}  ·  1 slice on C1"),
-            n => format!("{name}  ·  {n} slices from C1"),
+            1 => format!("{name}  ·  1 slice on C2"),
+            n => format!("{name}  ·  {n} slices from C2"),
         }
     } else {
         format!("{name}  ·  {:.2} s", buf.duration_seconds())

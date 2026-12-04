@@ -181,9 +181,9 @@ in the clip (on the clip's beats when it follows the song's tempo), so
 the loop plays back from its slices and can be rearranged hit by hit in
 the Piano Roll. No files are written.
 
-In slice mode (the Sampler's **Slice** switch) each key from C1 up
+In slice mode (the Sampler's **Slice** switch) each key from C2 up
 plays one of the file's regions, in order, at the sample's own pitch:
-C1 the first, C#1 the second, and so on. The Sampler's waveform shows
+C2 the first, C#2 the second, and so on. The Sampler's waveform shows
 where each slice starts. The slices are the regions, so adding,
 removing or moving a region in the audio editor changes what the keys
 play, and the keys after it shift. Tune, Reverse, Loop, the envelope

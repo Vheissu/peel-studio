@@ -4,7 +4,7 @@
 //! key, with cubic Hermite interpolation, a start offset, reverse playback,
 //! forward or ping-pong looping over the buffer's `loop_range`, an ADSR, a
 //! low-pass filter, and gate or one-shot behavior. In slice mode each key
-//! from C1 (36) up plays one of the slices installed with `set_slices`, at
+//! from C2 (key 36) up plays one of the slices installed with `set_slices`, at
 //! the sample's own pitch. Sixteen voices. With no
 //! sample loaded it outputs silence. The previous sample is always handed
 //! back from `set_sample`, never dropped on the audio thread.

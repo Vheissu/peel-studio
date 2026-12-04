@@ -68,7 +68,7 @@ fn sampler_with(sample: Arc<SampleBuffer>) -> Box<dyn Device> {
 // ---------------------------------------------------------------- sampler
 
 #[test]
-fn sampler_slice_mode_plays_one_slice_per_key_from_c1() {
+fn sampler_slice_mode_plays_one_slice_per_key_from_c2() {
     // Three steps of different levels, a tenth of a second each.
     let n = (SR * 0.1) as usize;
     let ch: Vec<f32> = [0.2f32, 0.5, 0.9]
@@ -104,7 +104,7 @@ fn sampler_slice_mode_plays_one_slice_per_key_from_c1() {
     for out in [&a, &b, &c] {
         assert!(rms(&out[n + 64..]) < 1e-4, "plays past its slice");
     }
-    // Keys below C1 and past the last slice are silent.
+    // Keys below C2 and past the last slice are silent.
     assert!(peak(&play(&mut d, 39)) < 1e-6);
     assert!(peak(&play(&mut d, 35)) < 1e-6);
     // Reverse plays the slice backwards, still within it.

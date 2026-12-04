@@ -117,7 +117,7 @@ impl Session {
     }
 
     /// Adds one Sampler channel in slice mode playing the file `clip`
-    /// plays, its regions on keys from C1 up in order, and a pattern that
+    /// plays, its regions on keys from C2 up in order, and a pattern that
     /// plays each region where it sounds in the clip (on the clip's beats
     /// when it follows the song's tempo), so sliced audio plays back. One
     /// undo step; no files are written. Returns the new pattern.
