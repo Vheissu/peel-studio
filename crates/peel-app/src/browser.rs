@@ -264,6 +264,14 @@ fn devices(
     }
     // Third-party plugins after the built-in devices.
     let instrument = kind == DeviceKind::Instrument;
+    // A plugin installed in more than one format names its format, so the
+    // two rows can be told apart.
+    let in_formats = |name: &str| {
+        s.plugins()
+            .iter()
+            .filter(|p| p.name == name && p.is_instrument() == instrument)
+            .count()
+    };
     let plugins: Vec<PluginRow> = s
         .plugins()
         .iter()
@@ -272,11 +280,16 @@ fn devices(
             query.is_empty()
                 || p.name.to_lowercase().contains(query)
                 || p.vendor.to_lowercase().contains(query)
+                || p.format.name().to_lowercase() == query
         })
         .map(|p| PluginRow {
             type_id: peel_session::plugin_type_id(p),
             name: p.name.clone(),
-            vendor: p.vendor.clone(),
+            vendor: if in_formats(&p.name) > 1 {
+                format!("{} · {}", p.vendor, p.format.name())
+            } else {
+                p.vendor.clone()
+            },
         })
         .collect();
     if !plugins.is_empty() {

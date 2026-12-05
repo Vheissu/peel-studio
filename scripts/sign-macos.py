@@ -22,11 +22,17 @@ def sign(app):
         with path.open("rb") as source:
             if source.read(4) in MACH_O:
                 native.append(path)
+    # The app and the plugin scan helper load plugins signed by other
+    # vendors and record audio, which the hardened runtime only allows with
+    # these entitlements.
+    entitlements = ["--entitlements", str(Path(__file__).with_name("macos.entitlements"))] if options else []
+    hosts = {app / "Contents" / "MacOS" / "peel-clap-scan"}
     # Libraries and Python extension modules first; enclosing bundles last.
     for path in sorted(native, key=lambda p: (-len(p.parts), str(p))):
-        subprocess.run(["codesign", "--force", *options, timestamp,
+        extra = entitlements if path in hosts else []
+        subprocess.run(["codesign", "--force", *options, *extra, timestamp,
                         "-s", identity, str(path)], check=True)
-    subprocess.run(["codesign", "--force", *options, timestamp,
+    subprocess.run(["codesign", "--force", *options, *entitlements, timestamp,
                     "-s", identity, str(app)], check=True)
     subprocess.run(["codesign", "--verify", "--deep", "--strict", "--verbose=1", str(app)], check=True)
 

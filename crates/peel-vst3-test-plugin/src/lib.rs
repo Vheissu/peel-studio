@@ -10,8 +10,9 @@
 //! - **Peel Test Sine** (instrument): a sine at the pitch of the last note
 //!   held, silent otherwise.
 //!
-//! A controller state of the single byte 7 makes the controller change the
-//! gain to 0.125 itself, as its window would.
+//! A controller state of the single byte 7, or the host setting the gain to
+//! 0.875, makes the controller change the gain itself (to 0.125 or 0.375),
+//! as its window would.
 //!
 //! Setting `PEEL_VST3_TEST_CRASH` makes the factory abort, for testing
 //! scans in a child process.
@@ -499,6 +500,22 @@ struct Controller {
     params: bool,
 }
 
+impl Controller {
+    /// Changes the gain as the plugin's own window would, telling the host.
+    unsafe fn edit(&self, value: f64) {
+        self.gain.set(value);
+        let handler = self.handler.take();
+        if let Some(h) = &handler {
+            unsafe {
+                h.beginEdit(GAIN);
+                h.performEdit(GAIN, value);
+                h.endEdit(GAIN);
+            }
+        }
+        self.handler.set(handler);
+    }
+}
+
 impl Class for Controller {
     type Interfaces = (IEditController, IConnectionPoint);
 }
@@ -551,16 +568,7 @@ impl IEditControllerTrait for Controller {
         }
         // Marker 7 acts like a knob turned in the plugin's own window.
         if b[0] == 7 {
-            self.gain.set(0.125);
-            let handler = self.handler.take();
-            if let Some(h) = &handler {
-                unsafe {
-                    h.beginEdit(GAIN);
-                    h.performEdit(GAIN, 0.125);
-                    h.endEdit(GAIN);
-                }
-            }
-            self.handler.set(handler);
+            unsafe { self.edit(0.125) };
         }
         kResultOk
     }
@@ -620,6 +628,12 @@ impl IEditControllerTrait for Controller {
         }
     }
     unsafe fn setParamNormalized(&self, id: u32, value: f64) -> tresult {
+        // 0.875 acts like the knob being turned to 0.375 in the plugin's
+        // own window.
+        if id == GAIN && value == 0.875 {
+            unsafe { self.edit(0.375) };
+            return kResultOk;
+        }
         match id {
             GAIN => self.gain.set(value),
             HIDDEN => self.hidden.set(value),

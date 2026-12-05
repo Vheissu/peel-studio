@@ -1,8 +1,10 @@
-//! Third-party CLAP plugins: discovery, instances and saved state.
+//! Third-party CLAP and VST3 plugins: discovery, instances and saved state.
 //!
 //! Scanning runs on a background thread, in a separate process when the
 //! `peel-clap-scan` helper sits next to the executable (so a crashing plugin
-//! cannot take the app down), otherwise in process. Instances are created on
+//! cannot take the app down). Without the helper, CLAP files are scanned in
+//! process and VST3 files not at all: development builds would otherwise
+//! load every VST3 plugin installed into the app. Instances are created on
 //! the control thread, restored from their saved state, and wrapped as
 //! ordinary [`peel_dsp::Device`]s for the engine.
 
@@ -15,11 +17,61 @@ use base64::Engine as _;
 use peel_document::{DeviceInstance, Id};
 use peel_dsp::Device;
 use peel_host_clap::{ClapDevice, ClapHandle, ClapPluginInfo, ClapRole, ScanCache, ScanFailure};
+use peel_host_vst3::{Vst3Device, Vst3Handle, Vst3PluginInfo};
 
 /// What one background scan found.
 struct ScanOutcome {
     plugins: Vec<ClapPluginInfo>,
+    vst3: Vec<Vst3PluginInfo>,
     quarantined: Vec<ScanFailure>,
+}
+
+/// How long one file may take to scan before it is given up on.
+const SCAN_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Lists the VST3 files under `dirs`, each in the helper `scanner`, through
+/// the cache at `cache` when given. Returns the plugins and the files kept
+/// out.
+fn scan_vst3(
+    dirs: &[PathBuf],
+    scanner: &Path,
+    cache: Option<&Path>,
+    retry: bool,
+) -> (Vec<Vst3PluginInfo>, Vec<ScanFailure>) {
+    let scan_one = |file: &Path| {
+        peel_host_clap::scan_file_isolated_as::<Vst3PluginInfo>(
+            scanner,
+            &["--vst3"],
+            file,
+            SCAN_TIMEOUT,
+        )
+    };
+    let files = peel_host_vst3::candidate_files(dirs);
+    let Some(path) = cache else {
+        let mut plugins = Vec::new();
+        for file in files {
+            match scan_one(&file) {
+                Ok(mut found) => plugins.append(&mut found),
+                Err(e) => log::warn!("VST3 scan: {e}"),
+            }
+        }
+        return (plugins, Vec::new());
+    };
+    let mut cache = ScanCache::<Vst3PluginInfo>::load(path);
+    if retry {
+        cache.release_all();
+    }
+    let report = cache.scan_files(files, scan_one);
+    log::info!(
+        "VST3 scan: {} plugins, {} files from the cache, {} quarantined",
+        report.plugins.len(),
+        report.from_cache,
+        report.failures.len()
+    );
+    if let Err(e) = cache.save(path) {
+        log::warn!("could not save the VST3 scan cache: {e}");
+    }
+    (report.plugins, cache.quarantined())
 }
 
 /// Scans `dirs`, each file in a child process when the `peel-clap-scan`
@@ -27,8 +79,33 @@ struct ScanOutcome {
 /// `cache` when given. With `retry`, quarantined files run again.
 fn scan_folders(dirs: &[PathBuf], cache: Option<&Path>, retry: bool) -> ScanOutcome {
     let scanner = peel_host_clap::default_scanner_path();
-    let scan_one = |file: &Path| match &scanner {
-        Some(scanner) => peel_host_clap::scan_file_isolated(scanner, file, Duration::from_secs(15)),
+    let (vst3, mut vst3_failures) = match &scanner {
+        Some(scanner) => scan_vst3(
+            &peel_host_vst3::search_paths(),
+            scanner,
+            cache.map(|p| p.with_file_name("vst3-scan.json")).as_deref(),
+            retry,
+        ),
+        None => {
+            log::info!("VST3 plugins are only scanned with the scan helper; none found");
+            (Vec::new(), Vec::new())
+        }
+    };
+    let mut outcome = scan_clap(dirs, scanner.as_deref(), cache, retry);
+    outcome.vst3 = vst3;
+    outcome.quarantined.append(&mut vst3_failures);
+    outcome
+}
+
+/// The CLAP half of [`scan_folders`].
+fn scan_clap(
+    dirs: &[PathBuf],
+    scanner: Option<&Path>,
+    cache: Option<&Path>,
+    retry: bool,
+) -> ScanOutcome {
+    let scan_one = |file: &Path| match scanner {
+        Some(scanner) => peel_host_clap::scan_file_isolated(scanner, file, SCAN_TIMEOUT),
         None => peel_host_clap::scan_file(file),
     };
     let Some(path) = cache else {
@@ -41,6 +118,7 @@ fn scan_folders(dirs: &[PathBuf], cache: Option<&Path>, retry: bool) -> ScanOutc
         }
         return ScanOutcome {
             plugins: report.plugins,
+            vst3: Vec::new(),
             quarantined: Vec::new(),
         };
     };
@@ -68,6 +146,7 @@ fn scan_folders(dirs: &[PathBuf], cache: Option<&Path>, retry: bool) -> ScanOutc
     }
     ScanOutcome {
         plugins: report.plugins,
+        vst3: Vec::new(),
         quarantined: cache.quarantined(),
     }
 }
@@ -81,6 +160,7 @@ pub fn type_id_for(info: &PluginInfo) -> String {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PluginFormat {
     Clap,
+    Vst3,
 }
 
 impl PluginFormat {
@@ -88,18 +168,20 @@ impl PluginFormat {
     pub fn prefix(self) -> &'static str {
         match self {
             PluginFormat::Clap => "clap:",
+            PluginFormat::Vst3 => "vst3:",
         }
     }
 
     pub fn name(self) -> &'static str {
         match self {
             PluginFormat::Clap => "CLAP",
+            PluginFormat::Vst3 => "VST3",
         }
     }
 
     /// The format of a device type id, when it names a plugin.
     pub fn of(type_id: &str) -> Option<PluginFormat> {
-        [PluginFormat::Clap]
+        [PluginFormat::Clap, PluginFormat::Vst3]
             .into_iter()
             .find(|f| type_id.starts_with(f.prefix()))
     }
@@ -109,7 +191,8 @@ impl PluginFormat {
 #[derive(Clone, Debug)]
 pub struct PluginInfo {
     pub format: PluginFormat,
-    /// The format's own id: a CLAP id such as `com.vendor.synth`.
+    /// The format's own id: a CLAP id such as `com.vendor.synth`, or a VST3
+    /// class id as 32 hex digits.
     pub id: String,
     pub name: String,
     pub vendor: String,
@@ -134,6 +217,20 @@ impl PluginInfo {
         }
     }
 
+    fn from_vst3(p: &Vst3PluginInfo) -> PluginInfo {
+        PluginInfo {
+            format: PluginFormat::Vst3,
+            id: p.id.clone(),
+            name: p.name.clone(),
+            vendor: p.vendor.clone(),
+            description: p.subcategories.replace('|', ", "),
+            instrument: p.instrument,
+            hostable: true,
+            // Windows are not hosted for VST3 yet.
+            has_gui: false,
+        }
+    }
+
     /// The device type id its instances report, e.g. `clap:com.vendor.synth`.
     pub fn type_id(&self) -> String {
         format!("{}{}", self.format.prefix(), self.id)
@@ -153,9 +250,12 @@ impl PluginInfo {
 }
 
 /// The main-thread side of a live plugin instance.
+// A handful live at once, so the CLAP variant's size does not matter.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone)]
 pub enum PluginHandle {
     Clap(ClapHandle),
+    Vst3(Vst3Handle),
 }
 
 impl PluginHandle {
@@ -163,12 +263,14 @@ impl PluginHandle {
     pub fn clap(&self) -> Option<&ClapHandle> {
         match self {
             PluginHandle::Clap(h) => Some(h),
+            PluginHandle::Vst3(_) => None,
         }
     }
 
     pub fn descriptor(&self) -> &'static peel_dsp::DeviceDescriptor {
         match self {
             PluginHandle::Clap(h) => h.descriptor(),
+            PluginHandle::Vst3(h) => h.descriptor(),
         }
     }
 
@@ -176,30 +278,44 @@ impl PluginHandle {
     pub fn name(&self) -> &str {
         match self {
             PluginHandle::Clap(h) => &h.info().name,
+            PluginHandle::Vst3(h) => h.name(),
         }
     }
 
     pub fn param(&self, id: peel_dsp::ParamId) -> Option<f32> {
         match self {
             PluginHandle::Clap(h) => h.param(id),
+            PluginHandle::Vst3(h) => h.param(id),
         }
     }
 
     pub fn param_text(&self, id: peel_dsp::ParamId, value: f32) -> Option<String> {
         match self {
             PluginHandle::Clap(h) => h.param_text(id, value),
+            PluginHandle::Vst3(h) => h.param_text(id, value),
         }
     }
 
     pub fn idle(&self) -> peel_host_clap::IdleReport {
         match self {
             PluginHandle::Clap(h) => h.idle(),
+            PluginHandle::Vst3(h) => {
+                let r = h.idle();
+                peel_host_clap::IdleReport {
+                    restart_requested: r.restart_requested,
+                    params_changed: r.params_changed,
+                    state_dirty: r.state_dirty,
+                    latency_changed: r.latency_changed,
+                    ..Default::default()
+                }
+            }
         }
     }
 
     pub fn save_state(&self) -> Result<Vec<u8>, String> {
         match self {
             PluginHandle::Clap(h) => h.save_state().map_err(|e| e.to_string()),
+            PluginHandle::Vst3(h) => h.save_state().map_err(|e| e.to_string()),
         }
     }
 }
@@ -208,7 +324,8 @@ impl PluginHandle {
 pub struct PluginRegistry {
     rx: Option<Receiver<ScanOutcome>>,
     plugins: Vec<ClapPluginInfo>,
-    /// The same plugins, format aside, for the browser and tools.
+    vst3: Vec<Vst3PluginInfo>,
+    /// Both formats' plugins, for the browser and tools.
     infos: Vec<PluginInfo>,
     scanned: bool,
     /// Scan on the first `poll` rather than straight away, so a cache can
@@ -300,16 +417,37 @@ impl PluginRegistry {
     pub fn set(&mut self, plugins: Vec<ClapPluginInfo>) {
         self.rx = None;
         self.scan_pending = false;
-        self.accept(plugins);
+        let vst3 = std::mem::take(&mut self.vst3);
+        self.accept(plugins, vst3);
     }
 
-    fn accept(&mut self, mut plugins: Vec<ClapPluginInfo>) {
+    /// Uses `plugins` as the installed VST3 set (tests).
+    pub fn set_vst3(&mut self, plugins: Vec<Vst3PluginInfo>) {
+        self.rx = None;
+        self.scan_pending = false;
+        let clap = std::mem::take(&mut self.plugins);
+        self.accept(clap, plugins);
+    }
+
+    fn accept(&mut self, mut plugins: Vec<ClapPluginInfo>, mut vst3: Vec<Vst3PluginInfo>) {
         plugins.retain(|p| matches!(p.role, ClapRole::Instrument | ClapRole::AudioEffect));
         plugins.sort_by_key(|p| p.name.to_lowercase());
         plugins.dedup_by(|a, b| a.id == b.id);
-        log::info!("found {} CLAP plugins", plugins.len());
-        self.infos = plugins.iter().map(PluginInfo::from_clap).collect();
+        vst3.sort_by_key(|p| p.name.to_lowercase());
+        vst3.dedup_by(|a, b| a.id == b.id);
+        log::info!(
+            "found {} CLAP and {} VST3 plugins",
+            plugins.len(),
+            vst3.len()
+        );
+        self.infos = plugins
+            .iter()
+            .map(PluginInfo::from_clap)
+            .chain(vst3.iter().map(PluginInfo::from_vst3))
+            .collect();
+        self.infos.sort_by_key(|p| p.name.to_lowercase());
         self.plugins = plugins;
+        self.vst3 = vst3;
         self.scanned = true;
         self.failed.clear();
     }
@@ -332,7 +470,7 @@ impl PluginRegistry {
             Ok(outcome) => {
                 self.rx = None;
                 self.quarantined = outcome.quarantined;
-                self.accept(outcome.plugins);
+                self.accept(outcome.plugins, outcome.vst3);
                 true
             }
             Err(_) => false,
@@ -352,6 +490,15 @@ impl PluginRegistry {
         self.plugins.iter().find(|p| p.id == id)
     }
 
+    fn vst3_info(&self, type_id: &str) -> Option<&Vst3PluginInfo> {
+        let id = type_id.strip_prefix("vst3:")?;
+        self.vst3.iter().find(|p| p.id.eq_ignore_ascii_case(id))
+    }
+
+    fn installed(&self, type_id: &str) -> bool {
+        self.info(type_id).is_some() || self.vst3_info(type_id).is_some()
+    }
+
     /// Creates a plugin instance for `inst`, restoring its saved state.
     pub fn create(
         &mut self,
@@ -362,18 +509,17 @@ impl PluginRegistry {
         if self.failed.contains(&inst.id) {
             return Err(format!("{} failed to load", inst.type_id));
         }
-        let dev = match self.instantiate(inst, sample_rate, max_block) {
+        let (dev, handle) = match self.instantiate(inst, sample_rate, max_block, false) {
             Ok(d) => d,
             Err(e) => {
-                if self.info(&inst.type_id).is_some() {
+                if self.installed(&inst.type_id) {
                     self.failed.insert(inst.id);
                 }
                 return Err(e);
             }
         };
-        self.handles
-            .insert(inst.id, PluginHandle::Clap(dev.handle()));
-        Ok(Box::new(dev))
+        self.handles.insert(inst.id, handle);
+        Ok(dev)
     }
 
     /// A separate instance for offline rendering. The caller keeps the
@@ -384,13 +530,45 @@ impl PluginRegistry {
         sample_rate: f32,
         max_block: usize,
     ) -> Result<(Box<dyn Device>, PluginHandle), String> {
-        let dev = self.instantiate(inst, sample_rate, max_block)?;
-        dev.set_offline_render(true);
+        self.instantiate(inst, sample_rate, max_block, true)
+    }
+
+    fn instantiate(
+        &self,
+        inst: &DeviceInstance,
+        sample_rate: f32,
+        max_block: usize,
+        offline: bool,
+    ) -> Result<(Box<dyn Device>, PluginHandle), String> {
+        let state = inst.state.as_ref().and_then(|s| {
+            base64::engine::general_purpose::STANDARD
+                .decode(s)
+                .map_err(|e| log::warn!("{}: corrupt saved state: {e}", inst.type_id))
+                .ok()
+        });
+        if let Some(info) = self.vst3_info(&inst.type_id) {
+            let mut dev =
+                Vst3Device::load(info, sample_rate, max_block).map_err(|e| e.to_string())?;
+            if let Some(bytes) = &state
+                && let Err(e) = dev.load_state(bytes)
+            {
+                log::warn!("{}: could not restore state: {e}", info.name);
+            }
+            if offline {
+                dev.set_offline_render(true);
+            }
+            let handle = PluginHandle::Vst3(dev.handle());
+            return Ok((Box::new(dev), handle));
+        }
+        let dev = self.instantiate_clap(inst, sample_rate, max_block)?;
+        if offline {
+            dev.set_offline_render(true);
+        }
         let handle = PluginHandle::Clap(dev.handle());
         Ok((Box::new(dev), handle))
     }
 
-    fn instantiate(
+    fn instantiate_clap(
         &self,
         inst: &DeviceInstance,
         sample_rate: f32,

@@ -1,0 +1,195 @@
+//! VST3 plugins inside a session: playback devices, export, saved state.
+
+#[path = "../../peel-host-vst3/tests/fixture/mod.rs"]
+mod fixture;
+
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use peel_document::{DeviceInstance, Id};
+use peel_session::{ExportSettings, PluginFormat, Session, template};
+
+fn gain_type() -> String {
+    fixture::info("Peel Test Gain").type_id()
+}
+
+fn export(s: &mut Session, out: &Path) -> Vec<f32> {
+    let job = s.export(ExportSettings {
+        path: out.to_path_buf(),
+        sample_rate: 48_000,
+        bits: 32,
+        tail_seconds: 0.0,
+    });
+    let start = Instant::now();
+    loop {
+        job.idle();
+        if let Some(r) = job.take_result() {
+            r.expect("export");
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(120),
+            "export timed out"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    peel_media::decode_file(out)
+        .expect("decode")
+        .left()
+        .to_vec()
+}
+
+fn rms(x: &[f32]) -> f32 {
+    (x.iter().map(|v| v * v).sum::<f32>() / x.len().max(1) as f32).sqrt()
+}
+
+fn session_with(inst: DeviceInstance) -> (Session, Id) {
+    let mut project = template::beat_and_melody();
+    let dev = inst.id;
+    project.mixer.tracks[0].inserts.push(inst);
+    let mut s = Session::new_silent(project);
+    s.set_vst3_plugins(fixture::infos().to_vec());
+    s.tick();
+    assert!(s.missing_devices().is_empty(), "{:?}", s.missing_devices());
+    (s, dev)
+}
+
+fn session_with_gain(gain: f32) -> (Session, Id) {
+    let mut inst = DeviceInstance::new(gain_type(), 1);
+    inst.params.insert("0".into(), gain);
+    session_with(inst)
+}
+
+#[test]
+fn vst3_plugins_are_listed_beside_clap_ones() {
+    let mut s = Session::new_silent(template::beat_and_melody());
+    s.set_vst3_plugins(fixture::infos().to_vec());
+    let listed: Vec<_> = s
+        .plugins()
+        .iter()
+        .map(|p| (p.name.as_str(), p.format, p.is_instrument()))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("Peel Test Gain", PluginFormat::Vst3, false),
+            ("Peel Test Sine", PluginFormat::Vst3, true)
+        ]
+    );
+    assert!(s.plugins().iter().all(|p| !p.has_gui));
+}
+
+#[test]
+fn a_vst3_insert_renders_in_exports() {
+    let dir = fixture::temp_dir("session-export");
+    let mut plain = Session::new_silent(template::beat_and_melody());
+    let reference = export(&mut plain, &dir.join("plain.wav"));
+    // 0.25 normalised is a gain of 0.5.
+    let (mut s, _) = session_with_gain(0.25);
+    let halved = export(&mut s, &dir.join("half.wav"));
+    assert_eq!(reference.len(), halved.len());
+    let ratio = rms(&halved[48_000..48_000 * 8]) / rms(&reference[48_000..48_000 * 8]);
+    assert!((ratio - 0.5).abs() < 0.01, "plugin gain 0.5 gives {ratio}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn vst3_state_is_saved_and_restored() {
+    let dir = fixture::temp_dir("session-state");
+    let (mut s, dev) = session_with_gain(0.5);
+    s.set_param(dev, "0", 0.75, 1);
+    s.doc.end_gesture();
+    s.tick();
+    let path = s.save(Some(dir.join("song.peelproj"))).expect("save");
+    let saved = peel_project::load(&path).expect("load").project;
+    let inst = saved.mixer.tracks[0]
+        .inserts
+        .iter()
+        .find(|d| d.id == dev)
+        .expect("insert saved");
+    assert!(
+        inst.state.as_deref().is_some_and(|b| !b.is_empty()),
+        "plugin state saved"
+    );
+    assert_eq!(inst.params.get("0"), Some(&0.75));
+
+    let mut reopened = Session::new_silent(template::beat_and_melody());
+    reopened.set_vst3_plugins(fixture::infos().to_vec());
+    reopened.open(&path).expect("open");
+    reopened.tick();
+    assert!(
+        reopened.missing_devices().is_empty(),
+        "{:?}",
+        reopened.missing_devices()
+    );
+    assert_eq!(
+        reopened.plugin_handle(dev).and_then(|h| h.param(0)),
+        Some(0.75)
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_missing_vst3_plugin_is_reported_not_fatal() {
+    let id = "vst3:00000000000000000000000000000001";
+    let (s, _) = {
+        let mut project = template::beat_and_melody();
+        project.mixer.tracks[0]
+            .inserts
+            .push(DeviceInstance::new(id, 1));
+        let mut s = Session::new_silent(project);
+        s.set_vst3_plugins(fixture::infos().to_vec());
+        s.tick();
+        (s, ())
+    };
+    assert_eq!(s.missing_devices(), [id]);
+}
+
+#[test]
+fn vst3_parameters_use_the_plugins_own_text() {
+    let (s, dev) = session_with_gain(0.5);
+    let desc = peel_devices::descriptor(&gain_type()).expect("descriptor once loaded");
+    let gain = desc.param_by_key("0").expect("gain param");
+    assert_eq!(s.param_text(dev, gain, 0.5), "1.00x");
+}
+
+#[test]
+fn a_change_made_in_the_controller_reaches_the_project_and_survives_a_reopen() {
+    let dir = fixture::temp_dir("session-plugin-edit");
+    let (mut s, dev) = session_with_gain(0.5);
+    let path = s.save(Some(dir.join("song.peelproj"))).expect("save");
+    // 0.875 makes the test plugin's controller turn its own knob to 0.375.
+    s.set_param(dev, "0", 0.875, 1);
+    s.doc.end_gesture();
+    s.play();
+    let stored = |s: &Session| {
+        s.doc.project().mixer.tracks[0]
+            .inserts
+            .iter()
+            .find(|d| d.id == dev)
+            .and_then(|d| d.params.get("0").copied())
+    };
+    let start = Instant::now();
+    while stored(&s) != Some(0.375) {
+        s.tick();
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the controller's value never reached the project: {:?}",
+            stored(&s)
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    s.stop();
+    assert_eq!(s.doc.undo_label(), Some("Change Peel Test Gain"));
+    assert!(s.doc.is_dirty());
+    s.save(Some(path.clone())).expect("save");
+    let mut reopened = Session::new_silent(template::beat_and_melody());
+    reopened.set_vst3_plugins(fixture::infos().to_vec());
+    reopened.open(&path).expect("open");
+    reopened.tick();
+    assert_eq!(
+        reopened.plugin_handle(dev).and_then(|h| h.param(0)),
+        Some(0.375)
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}

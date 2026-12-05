@@ -657,6 +657,12 @@ impl Session {
         self.synced = None;
     }
 
+    /// Replaces the installed VST3 plugin set (tests and tools).
+    pub fn set_vst3_plugins(&mut self, plugins: Vec<peel_host_vst3::Vst3PluginInfo>) {
+        self.plugins.set_vst3(plugins);
+        self.synced = None;
+    }
+
     /// The project as it would be saved now, with every live plugin's
     /// state, leaving the document, its history and the instances alone.
     pub fn snapshot(&self) -> Project {

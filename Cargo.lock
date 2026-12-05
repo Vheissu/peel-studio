@@ -2946,6 +2946,7 @@ dependencies = [
  "peel-dsp",
  "peel-effects",
  "peel-host-clap",
+ "peel-host-vst3",
  "peel-instruments",
 ]
 
@@ -3108,6 +3109,7 @@ dependencies = [
  "peel-effects",
  "peel-engine",
  "peel-host-clap",
+ "peel-host-vst3",
  "peel-media",
  "peel-midi-io",
  "peel-project",
