@@ -262,6 +262,13 @@ edits move with their notes either way. A selection's edges
 ease in and out over 5 ms so they do not click, and a delete crossfades
 its join.
 
+**History** lists the edits made to the clip's audio, oldest first, with
+the stretch each applied to. Pick an earlier one to go back to the audio
+as it was then (or **Original**) as one undo step; markers and regions
+stay as they are. A crop, delete, paste or reverse changes the audio's
+length or order, so the clip cannot simply go back past one: use undo
+for that.
+
 All the takes of a loop recording switch together; other clips that use
 the same file keep the original. Crop and Delete on a take cut the same
 part from every take of its stack, measured from where each starts, so

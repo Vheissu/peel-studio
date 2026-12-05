@@ -1122,6 +1122,26 @@ pub struct AudioAsset {
     /// Named points and regions in the file.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub markers: Vec<AudioMarker>,
+    /// The edits that made this file from the one it started as, oldest
+    /// first. Empty for a file that was never edited.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<AudioStep>,
+}
+
+/// One edit in an audio file's history.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AudioStep {
+    /// What was done ("Gain +3.0 dB").
+    pub label: String,
+    /// The seconds of the file it applied to; `None` for all of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<(f64, f64)>,
+    /// The file it was made from.
+    pub from: Id,
+    /// It changed the file's length or order (a cut, paste or reverse), so
+    /// clips cannot simply go back past it.
+    #[serde(default)]
+    pub reshapes: bool,
 }
 
 /// A named point, or a region when it has an end, in an audio file.

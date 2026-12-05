@@ -81,6 +81,7 @@ mod tests {
             channels: 1,
             frames: 1,
             markers: Vec::new(),
+            history: Vec::new(),
         };
         let mut imported = Project::empty("Imported");
         inherit_audio_credits(&mut imported, &asset);

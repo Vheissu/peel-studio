@@ -1032,6 +1032,7 @@ mod tests {
             channels: 1,
             frames: 96_000,
             markers: Vec::new(),
+            history: Vec::new(),
         });
         let track = p.mixer.tracks[1].id;
         let lane = p.arrangement().tracks[0].id;

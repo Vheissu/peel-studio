@@ -993,6 +993,7 @@ fn written_asset(project: Option<&Path>, w: &Written) -> Option<AudioAsset> {
         channels: w.channels,
         frames: w.frames,
         markers: Vec::new(),
+        history: Vec::new(),
     })
 }
 

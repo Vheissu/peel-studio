@@ -1283,6 +1283,7 @@ impl Session {
                 channels: wav.channels,
                 frames: wav.frames,
                 markers: Vec::new(),
+                history: Vec::new(),
             },
             warning,
         )

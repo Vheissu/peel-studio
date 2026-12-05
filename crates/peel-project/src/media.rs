@@ -108,6 +108,7 @@ pub fn import_asset_with(
         channels: probed.map_or(0, |p| p.channels),
         frames: probed.map_or(0, |p| p.frames),
         markers: Vec::new(),
+        history: Vec::new(),
     })
 }
 

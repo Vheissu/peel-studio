@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
-use peel_document::{AudioAsset, AudioMarker, Clip, ClipContent, Id, Time};
+use peel_document::{AudioAsset, AudioMarker, AudioStep, Clip, ClipContent, Id, Time};
 use peel_media::{Peaks, SampleBuffer, WavFormat};
 use peel_time::TempoMap;
 
@@ -1550,6 +1550,13 @@ impl Session {
                     }),
                     None => remap_markers(&source.markers, job.edit, done.cut, done.inserted),
                 };
+                a.history = source.history.clone();
+                a.history.push(AudioStep {
+                    label: job.edit.label(),
+                    range: job.range,
+                    from: source.id,
+                    reshapes: job.edit.changes_length() || job.edit == AudioEdit::Reverse,
+                });
                 a
             }
             Err(e) => {
@@ -1603,6 +1610,92 @@ impl Session {
         Ok(())
     }
 
+    /// Why the clip's audio cannot go back to `version` of its history (0
+    /// is the file before any edit, the history's length is the file as it
+    /// is), or `None` when it can.
+    pub fn audio_version_refusal(&self, clip: Id, version: usize) -> Option<String> {
+        let asset = self.clip_audio_asset(clip)?;
+        let history = &self.project().asset(asset)?.history;
+        if version >= history.len() {
+            return Some("This is the version it plays".into());
+        }
+        if let Some(step) = history[version..].iter().find(|s| s.reshapes) {
+            return Some(format!(
+                "{} changed the audio's length or order: undo to go back past it",
+                step.label
+            ));
+        }
+        if self.project().asset(history[version].from).is_none() {
+            return Some("That version is no longer in the project".into());
+        }
+        None
+    }
+
+    fn clip_audio_asset(&self, clip: Id) -> Option<Id> {
+        self.project()
+            .arrangement()
+            .clips
+            .iter()
+            .find(|c| c.id == clip)
+            .and_then(|c| match c.content {
+                ClipContent::Audio { asset, .. } => Some(asset),
+                _ => None,
+            })
+    }
+
+    /// Points the clip's audio, with every take of its recording, back at
+    /// `version` of its history (see
+    /// [`audio_version_refusal`](Self::audio_version_refusal)), as one undo
+    /// step. Markers and regions stay as they are now.
+    pub fn restore_audio_version(&mut self, clip: Id, version: usize) -> Result<(), String> {
+        if let Some(why) = self.audio_version_refusal(clip, version) {
+            return Err(why);
+        }
+        let current = self
+            .clip_audio_asset(clip)
+            .ok_or("That clip has no audio")?;
+        let source = self
+            .project()
+            .asset(current)
+            .cloned()
+            .ok_or("That audio is missing")?;
+        let target = source.history[version].from;
+        let targets = self.audio_edit_targets(clip);
+        let label = if version == 0 {
+            "Restore original audio".to_string()
+        } else {
+            format!("Restore audio after {}", source.history[version - 1].label)
+        };
+        self.doc.edit(label, |p| {
+            if let Some(a) = p.assets.iter_mut().find(|a| a.id == target) {
+                a.markers = source.markers.clone();
+            }
+            for c in &mut p.arrangement_mut().clips {
+                if !targets.contains(&c.id) {
+                    continue;
+                }
+                if let ClipContent::Audio { asset, .. } = &mut c.content {
+                    *asset = target;
+                }
+            }
+            // A sliced Sampler on the file follows, as it does an edit.
+            let still_played =
+                p.arrangements.iter().flat_map(|a| &a.clips).any(
+                    |c| matches!(c.content, ClipContent::Audio { asset, .. } if asset == current),
+                );
+            for ch in p.channels.iter_mut().filter(|_| !still_played) {
+                let d = &mut ch.device;
+                if d.sample == Some(current)
+                    && d.params.get("sample.slice").is_some_and(|v| *v >= 0.5)
+                {
+                    d.sample = Some(target);
+                }
+            }
+        });
+        self.sync();
+        Ok(())
+    }
+
     /// The asset for an edit's file: a managed copy when the project is
     /// saved (the working file is then removed), otherwise the file where
     /// it was written.
@@ -1640,6 +1733,7 @@ impl Session {
             channels: done.channels,
             frames: done.frames,
             markers: Vec::new(),
+            history: Vec::new(),
         })
     }
 }

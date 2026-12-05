@@ -93,6 +93,7 @@ pub fn rich_project(managed_asset: Option<peel_document::AudioAsset>) -> Project
         channels: 2,
         frames: 1_234_567_890,
         markers: Vec::new(),
+        history: Vec::new(),
     });
 
     p.channels = vec![kick.clone(), lead.clone(), sampler.clone()];

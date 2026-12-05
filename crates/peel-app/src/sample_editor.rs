@@ -311,6 +311,68 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
         if regions_btn.clicked {
             ui.open_popup(regions_menu, regions_r);
         }
+        // What was done to the file, and going back to an earlier version.
+        bar.cut_left(4.0);
+        let history: Vec<peel_document::AudioStep> =
+            info.as_ref().map(|a| a.history.clone()).unwrap_or_default();
+        let history_r = bar.cut_left(ui.measure("History", t.label).x + 22.0);
+        let history_btn = ui.button(W::new(("sample-history", clip_id)), history_r, "History");
+        if history.is_empty() {
+            ui.scene.rect(history_r, t.radius_m, t.panel.alpha(0.55));
+        }
+        ui.tooltip(
+            &history_btn,
+            if history.is_empty() {
+                "The edits made to this audio will be listed here"
+            } else {
+                "The edits made to this audio; pick one to go back to it"
+            },
+        );
+        let history_menu = W::new(("sample-history-menu", clip_id));
+        if history_btn.clicked && !history.is_empty() {
+            ui.open_popup(history_menu, history_r);
+        }
+        if ui.is_popup_open(history_menu) {
+            let mut items = vec![
+                MenuItem::new("Original")
+                    .checked(history.is_empty())
+                    .enabled(s.audio_version_refusal(clip_id, 0).is_none()),
+            ];
+            for (k, step) in history.iter().enumerate() {
+                let label = match step.range {
+                    Some((a, b)) => format!(
+                        "{} · {}–{} s",
+                        step.label,
+                        seconds_label(a, 0.01),
+                        seconds_label(b, 0.01)
+                    ),
+                    None => step.label.clone(),
+                };
+                let version = k + 1;
+                items.push(
+                    MenuItem::new(label)
+                        .checked(version == history.len())
+                        .enabled(
+                            version == history.len()
+                                || s.audio_version_refusal(clip_id, version).is_none(),
+                        ),
+                );
+            }
+            if history.iter().any(|h| h.reshapes) {
+                items.push(MenuItem::Separator);
+                items.push(
+                    MenuItem::new("Undo to go back past a cut, paste or reverse").enabled(false),
+                );
+            }
+            if let Some(version) =
+                ui.menu(history_menu, vec2(history_r.x, history_r.bottom() + 4.0), &items)
+                && version < history.len()
+                && !busy
+                && let Err(e) = s.restore_audio_version(clip_id, version)
+            {
+                s.notify(e, true);
+            }
+        }
         let stereo = channels_of(&info) >= 2;
         let has_regions = info
             .as_ref()

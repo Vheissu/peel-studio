@@ -1696,6 +1696,7 @@ impl Session {
             channels: 0,
             frames: 0,
             markers: Vec::new(),
+            history: Vec::new(),
         })
     }
 

@@ -328,6 +328,7 @@ fn a_file_that_cannot_be_decoded_is_reported_once_and_not_retried() {
             channels: 1,
             frames: 48_000,
             markers: Vec::new(),
+            history: Vec::new(),
         });
         p.arrangement_mut().clips.push(Clip {
             id: Id::new(),
@@ -475,6 +476,7 @@ fn the_cli_style_render_includes_clips_too() {
         channels: 1,
         frames: 48_000,
         markers: Vec::new(),
+        history: Vec::new(),
     });
     p.arrangement_mut().clips.push(Clip {
         id: Id::new(),
@@ -744,6 +746,55 @@ fn an_audio_edit_makes_a_new_file_and_undo_goes_back() {
         .unwrap();
     wait(&mut s, "no-op edit", |s| !s.audio_edit_busy());
     assert_eq!(s.doc.revision(), rev);
+}
+
+#[test]
+fn edits_are_recorded_and_the_audio_can_go_back_to_an_earlier_version() {
+    let dir = Scratch::new();
+    let wav = dir.path("steady.wav");
+    write_wav(&wav, &[&vec![0.25f32; 48_000]], 48_000, WavFormat::FLOAT32).unwrap();
+    let mut s = session();
+    s.set_recordings_dir(Some(dir.path("edits")));
+    let l0 = lane(&s, 0);
+    let id = s.add_audio_clip(l0, Time::ZERO, &wav).unwrap();
+    let original = clip_parts(&first_clip(&s)).0;
+    let run = |s: &mut Session, range, edit| {
+        s.edit_audio(id, range, edit).unwrap();
+        wait(s, "edit", |s| !s.audio_edit_busy());
+        clip_parts(&first_clip(s)).0
+    };
+    let gained = run(&mut s, None, crate::AudioEdit::Gain(-6.0));
+    let silenced = run(&mut s, Some((0.25, 0.5)), crate::AudioEdit::Silence);
+    let history = s.project().asset(silenced).unwrap().history.clone();
+    let labels: Vec<_> = history.iter().map(|h| h.label.as_str()).collect();
+    assert_eq!(labels, ["Gain -6.0 dB", "Silence"]);
+    assert_eq!(history[0].from, original);
+    assert_eq!(history[1].from, gained);
+    assert_eq!(history[1].range, Some((0.25, 0.5)));
+    assert!(history.iter().all(|h| !h.reshapes));
+    assert!(s.audio_version_refusal(id, 2).is_some(), "already there");
+
+    // A marker added since the edits stays.
+    let marker = s.add_audio_marker(silenced, 0.75, None).unwrap();
+    s.restore_audio_version(id, 1).unwrap();
+    assert_eq!(clip_parts(&first_clip(&s)).0, gained);
+    assert_eq!(s.doc.undo_label(), Some("Restore audio after Gain -6.0 dB"));
+    let back = s.project().asset(gained).unwrap();
+    assert!(back.markers.iter().any(|m| m.id == marker));
+    assert_eq!(back.history.len(), 1, "its own history");
+    s.restore_audio_version(id, 0).unwrap();
+    assert_eq!(clip_parts(&first_clip(&s)).0, original);
+    s.doc.undo();
+    s.doc.undo();
+    assert_eq!(clip_parts(&first_clip(&s)).0, silenced);
+
+    // A cut changes the length: clips cannot simply go back past it.
+    let cut = run(&mut s, Some((0.1, 0.2)), crate::AudioEdit::Delete);
+    let history = &s.project().asset(cut).unwrap().history;
+    assert!(history[2].reshapes);
+    let why = s.audio_version_refusal(id, 1).expect("refused");
+    assert!(why.contains("Delete audio"), "{why}");
+    assert!(s.restore_audio_version(id, 0).is_err());
 }
 
 #[test]

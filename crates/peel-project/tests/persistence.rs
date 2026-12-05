@@ -524,6 +524,7 @@ fn resolve_asset_path_never_leaves_the_data_directory() {
         channels: 0,
         frames: 0,
         markers: Vec::new(),
+        history: Vec::new(),
     };
     assert_eq!(
         resolve_asset_path(root, &asset),

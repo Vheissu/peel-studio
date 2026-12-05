@@ -51,7 +51,13 @@ fn scan_folders(dirs: &[PathBuf], cache: Option<&Path>, retry: bool) -> ScanOutc
     if retry {
         cache.release_all();
     }
-    let report = cache.scan_guarded(dirs, &marker, scan_one);
+    // Only a scan in this process can take it down; with the helper, a
+    // quit during a scan must not blame the plugin being scanned.
+    let report = if scanner.is_some() {
+        cache.scan(dirs, scan_one)
+    } else {
+        cache.scan_guarded(dirs, &marker, scan_one)
+    };
     log::info!(
         "CLAP scan: {} files from the cache, {} quarantined",
         report.from_cache,
