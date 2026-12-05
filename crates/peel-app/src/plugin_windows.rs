@@ -112,7 +112,7 @@ impl PluginWindows {
             .open
             .iter()
             .filter(|e| {
-                s.plugin_handle(e.device).map(ClapHandle::instance_key)
+                s.clap_handle(e.device).map(ClapHandle::instance_key)
                     != Some(e.handle.instance_key())
             })
             .map(|e| e.device)
@@ -222,7 +222,7 @@ impl PluginWindows {
             win.show_child(key(device));
             return;
         }
-        let Some(handle) = s.plugin_handle(device).cloned() else {
+        let Some(handle) = s.clap_handle(device).cloned() else {
             s.notify("The plugin is not loaded, so it has no window", true);
             return;
         };
@@ -323,7 +323,7 @@ pub fn header_button(
     windows: &mut PluginWindows,
 ) {
     let t = ui.theme.clone();
-    let Some(handle) = s.plugin_handle(device) else {
+    let Some(handle) = s.clap_handle(device) else {
         return;
     };
     if !windows.support_of(handle).any() {
@@ -361,7 +361,7 @@ pub fn header_icon(
     windows: &mut PluginWindows,
 ) {
     if !s
-        .plugin_handle(device)
+        .clap_handle(device)
         .is_some_and(|h| windows.support_of(h).any())
     {
         return;

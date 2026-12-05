@@ -544,7 +544,7 @@ fn track(ui: &mut Ui, r: Rect, id: Id, s: &mut Session, ws: &mut Workspace) {
             None,
         );
         ui.tooltip(&x, "Remove");
-        if dev.type_id.starts_with("clap:") {
+        if peel_session::PluginFormat::of(&dev.type_id).is_some() {
             crate::plugin_windows::header_icon(ui, &mut hr, did, s, &mut ws.plugin_windows);
         }
         if peel_devices::shows_reduction(&dev.type_id) {

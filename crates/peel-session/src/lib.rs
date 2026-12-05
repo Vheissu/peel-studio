@@ -54,7 +54,10 @@ pub use peel_engine::{
     InputChannels, InputDeviceInfo, InputInfo, InputInjector, LatencyReport, list_input_devices,
 };
 pub use perform::{Slot as PerformSlot, SlotState};
-pub use plugins::{PluginRegistry, PluginWindowEvent, type_id_for as plugin_type_id};
+pub use plugins::{
+    PluginFormat, PluginHandle, PluginInfo, PluginRegistry, PluginWindowEvent,
+    type_id_for as plugin_type_id,
+};
 pub use record::{MonitorStatus, RecordingStatus};
 pub use samples::SampleLoader;
 
@@ -571,7 +574,7 @@ impl Session {
         if let Some(d) = peel_devices::create(&inst.type_id) {
             return Some(d);
         }
-        if inst.type_id.starts_with("clap:") {
+        if PluginFormat::of(&inst.type_id).is_some() {
             let (rate, block) = (self.engine.sample_rate(), self.engine.max_block());
             match self.plugins.create(inst, rate, block) {
                 Ok(d) => return Some(d),
@@ -593,14 +596,19 @@ impl Session {
             .map_or(0.0, |d| self.engine.telemetry().take_reduction(d.slot))
     }
 
-    /// Installed CLAP plugins (empty until the background scan finishes).
-    pub fn plugins(&self) -> &[peel_host_clap::ClapPluginInfo] {
+    /// Installed plugins (empty until the background scan finishes).
+    pub fn plugins(&self) -> &[PluginInfo] {
         self.plugins.plugins()
     }
 
-    /// The live plugin instance for device `id`, for its window.
-    pub fn plugin_handle(&self, device: Id) -> Option<&peel_host_clap::ClapHandle> {
+    /// The live plugin instance for device `id`.
+    pub fn plugin_handle(&self, device: Id) -> Option<&PluginHandle> {
         self.plugins.handle(device)
+    }
+
+    /// The live CLAP instance for device `id`, for its window.
+    pub fn clap_handle(&self, device: Id) -> Option<&peel_host_clap::ClapHandle> {
+        self.plugins.handle(device)?.clap()
     }
 
     /// What plugins asked of their windows since the last call.
@@ -694,7 +702,7 @@ impl Session {
             if edits.is_empty() {
                 continue;
             }
-            let label = format!("Change {}", h.info().name);
+            let label = format!("Change {}", h.name());
             self.doc
                 .edit_gesture(GESTURE ^ (id.as_u128() as u64), label, |p| {
                     if let Some(d) = find_device_mut(p, id) {
@@ -1619,11 +1627,7 @@ impl Session {
 
     /// Plugin instances for an offline render of `p`, made here on the main
     /// thread from their current state.
-    fn offline_plugins(
-        &mut self,
-        p: &Project,
-        rate: u32,
-    ) -> (export::Prebuilt, Vec<peel_host_clap::ClapHandle>) {
+    fn offline_plugins(&mut self, p: &Project, rate: u32) -> (export::Prebuilt, Vec<PluginHandle>) {
         let mut prebuilt = export::Prebuilt::new();
         let mut handles = Vec::new();
         let instances = p
@@ -1631,7 +1635,7 @@ impl Session {
             .iter()
             .map(|c| &c.device)
             .chain(p.mixer.tracks.iter().flat_map(|t| t.inserts.iter()))
-            .filter(|d| d.type_id.starts_with("clap:"));
+            .filter(|d| PluginFormat::of(&d.type_id).is_some());
         for inst in instances {
             match self.plugins.create_offline(inst, rate as f32, 512) {
                 Ok((dev, handle)) => {

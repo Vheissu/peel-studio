@@ -419,7 +419,7 @@ fn params(
     };
     let mut c = body;
     let mut top = c.cut_top(26.0);
-    let is_plugin = ch.device.type_id.starts_with("clap:");
+    let is_plugin = peel_session::PluginFormat::of(&ch.device.type_id).is_some();
     if is_plugin {
         crate::plugin_windows::header_button(ui, &mut top, ch.device.id, s, &mut ws.plugin_windows);
     }
