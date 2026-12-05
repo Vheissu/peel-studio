@@ -6,7 +6,9 @@
 //! closed before the instance goes, and before the window holding it does.
 
 use peel_document::Id;
-use peel_host_clap::{ClapHandle, ClapWindow};
+use std::collections::HashMap;
+
+use peel_host_clap::{ClapGuiSupport, ClapHandle, ClapWindow};
 use peel_session::{PluginWindowEvent, Session};
 use peel_ui::{ChildEvent, ChildSize, NativeView, WindowControl};
 
@@ -18,7 +20,14 @@ pub struct PluginWindows {
     open: Vec<Entry>,
     /// Devices whose window to open (true) or close (false) next frame.
     requests: Vec<(Id, bool)>,
+    /// What each plugin instance can show, asked once.
+    /// Keyed by instance and plugin type, so a new instance at a freed
+    /// address is never taken for another plugin.
+    support: HashMap<(usize, usize), ClapGuiSupport>,
 }
+
+/// Frames a window may take to appear before giving up on it.
+const WAIT_FRAMES: u32 = 60;
 
 struct Entry {
     device: Id,
@@ -29,8 +38,9 @@ struct Entry {
 
 #[derive(Clone, Copy, PartialEq)]
 enum State {
-    /// The window was asked for and does not exist yet.
-    Waiting,
+    /// The window was asked for and does not exist yet, for this many
+    /// frames.
+    Waiting(u32),
     Embedded {
         resizable: bool,
         scale: f64,
@@ -68,6 +78,25 @@ impl PluginWindows {
             Some((_, open)) => *open,
             None => self.open.iter().any(|e| e.device == device),
         }
+    }
+
+    /// How `handle`'s plugin can show its window, asked of it once.
+    pub fn support_of(&mut self, handle: &ClapHandle) -> ClapGuiSupport {
+        if self.support.len() > 256 {
+            self.support.clear();
+        }
+        *self
+            .support
+            .entry((
+                handle.instance_key(),
+                std::ptr::from_ref(handle.descriptor()) as usize,
+            ))
+            .or_insert_with(|| handle.gui_support())
+    }
+
+    /// Some window is open or on its way.
+    pub fn any_open(&self) -> bool {
+        !self.open.is_empty() || self.requests.iter().any(|(_, open)| *open)
     }
 
     /// Opens or closes `device`'s window on the next frame.
@@ -141,11 +170,21 @@ impl PluginWindows {
         }
         // Windows created since the last frame get their editor.
         for i in (0..self.open.len()).rev() {
-            if self.open[i].state != State::Waiting {
+            let State::Waiting(frames) = self.open[i].state else {
                 continue;
-            }
+            };
             let device = self.open[i].device;
             let Some((view, scale)) = win.child_view(key(device)) else {
+                if frames >= WAIT_FRAMES {
+                    // The window never came, or is of a kind no plugin
+                    // can use.
+                    let title = self.open[i].title.clone();
+                    s.notify(format!("Could not open a window for {title} here"), true);
+                    self.open.remove(i);
+                    win.close_child(key(device));
+                } else {
+                    self.open[i].state = State::Waiting(frames + 1);
+                }
                 continue;
             };
             let e = &mut self.open[i];
@@ -188,7 +227,7 @@ impl PluginWindows {
             return;
         };
         let title = handle.info().name.clone();
-        let support = handle.gui_support();
+        let support = self.support_of(&handle);
         if support.embedded {
             win.open_child(
                 key(device),
@@ -204,7 +243,7 @@ impl PluginWindows {
                 device,
                 handle,
                 title,
-                state: State::Waiting,
+                state: State::Waiting(0),
             });
         } else if support.floating {
             match handle.open_gui(None, 1.0, &title) {
@@ -287,7 +326,7 @@ pub fn header_button(
     let Some(handle) = s.plugin_handle(device) else {
         return;
     };
-    if !handle.gui_support().any() {
+    if !windows.support_of(handle).any() {
         ui.text(
             top.cut_right(200.0),
             "This plugin has no window",
@@ -306,6 +345,7 @@ pub fn header_button(
     ui.tooltip(&resp, "The plugin's own editor, in a window of its own");
     if resp.clicked {
         windows.toggle(device);
+        ui.request_repaint();
     }
     top.cut_right(8.0);
 }
@@ -322,7 +362,7 @@ pub fn header_icon(
 ) {
     if !s
         .plugin_handle(device)
-        .is_some_and(|h| h.gui_support().any())
+        .is_some_and(|h| windows.support_of(h).any())
     {
         return;
     }
@@ -344,6 +384,7 @@ pub fn header_icon(
     );
     if resp.clicked {
         windows.toggle(device);
+        ui.request_repaint();
     }
     row.cut_right(4.0);
 }

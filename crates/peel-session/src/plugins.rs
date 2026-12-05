@@ -32,6 +32,17 @@ pub struct PluginRegistry {
     gui_events: Vec<(Id, PluginWindowEvent)>,
 }
 
+/// What live plugins reported in one `idle`, by device.
+#[derive(Default)]
+pub struct PluginIdle {
+    /// Want to be prepared again.
+    pub restart: Vec<Id>,
+    /// Changed parameter values themselves (in their own window, say).
+    pub params_changed: Vec<Id>,
+    /// Have unsaved changes of their own.
+    pub state_dirty: Vec<Id>,
+}
+
 /// A plugin's request about its window, collected by `idle`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PluginWindowEvent {
@@ -194,13 +205,18 @@ impl PluginRegistry {
     }
 
     /// Main-thread housekeeping every plugin asks for; call once a frame.
-    /// Returns the instances that want a restart.
-    pub fn idle(&mut self) -> Vec<Id> {
-        let mut restart = Vec::new();
+    pub fn idle(&mut self) -> PluginIdle {
+        let mut out = PluginIdle::default();
         for (&id, handle) in &self.handles {
             let report = handle.idle();
             if report.restart_requested {
-                restart.push(id);
+                out.restart.push(id);
+            }
+            if report.params_changed {
+                out.params_changed.push(id);
+            }
+            if report.state_dirty {
+                out.state_dirty.push(id);
             }
             if let Some((w, h)) = report.gui_resize {
                 self.gui_events.push((id, PluginWindowEvent::Resize(w, h)));
@@ -209,7 +225,7 @@ impl PluginRegistry {
                 self.gui_events.push((id, PluginWindowEvent::Closed));
             }
         }
-        restart
+        out
     }
 
     /// The live instance for device `id`.

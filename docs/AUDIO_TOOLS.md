@@ -118,7 +118,9 @@ window** in the instrument or effect editor shows the plugin's own editor
 in a window of its own, at the size the plugin asks for; if the plugin
 allows, dragging the window's edge resizes the editor, within the
 plugin's limits. A plugin that cannot embed opens a window of its own
-instead. Closing the window, removing the plugin or opening another
+instead. A knob turned in the plugin's window moves its control here too,
+as one undo step per run of changes, and marks the project unsaved;
+saving keeps it. Closing the window, removing the plugin or opening another
 project closes its editor; a plugin without an editor says so in place of
 the button.
 

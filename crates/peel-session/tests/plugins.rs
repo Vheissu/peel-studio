@@ -231,3 +231,53 @@ fn a_template_keeps_live_plugin_state_without_touching_the_project() {
     );
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn a_change_made_in_the_plugin_reaches_the_project_and_survives_a_reopen() {
+    let dir = fixture::temp_dir("session-plugin-edit");
+    let (mut s, dev) = session_with_gain(1.0);
+    let path = s.save(Some(dir.join("song.peelproj"))).expect("save");
+    assert!(!s.doc.is_dirty());
+    // Gain 3.5 makes the fixture act like its own window moved the knob:
+    // it sets its gain to 0.75 and reports the new value and a dirty state.
+    s.set_param(dev, "7", 3.5, 1);
+    s.doc.end_gesture();
+    s.play();
+    let stored = |s: &Session| {
+        s.doc.project().mixer.tracks[0]
+            .inserts
+            .iter()
+            .find(|d| d.id == dev)
+            .and_then(|d| d.params.get("7").copied())
+    };
+    let start = Instant::now();
+    while stored(&s) != Some(0.75) {
+        s.tick();
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the plugin's value never reached the project: {:?}",
+            stored(&s)
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    s.stop();
+    assert_eq!(s.doc.undo_label(), Some("Change Test Gain"));
+    assert!(s.doc.is_dirty(), "unsaved, so quitting asks");
+    s.save(Some(path.clone())).expect("save");
+
+    let mut reopened = Session::new_silent(template::beat_and_melody());
+    reopened.set_plugins(fixture::infos().to_vec());
+    reopened.open(&path).expect("open");
+    reopened.tick();
+    let handle = reopened.plugin_handle(dev).expect("loaded");
+    assert_eq!(
+        handle.param(7),
+        Some(0.75),
+        "the plugin's own value comes back"
+    );
+    // Undo puts the knob back in the plugin too.
+    s.doc.undo();
+    s.tick();
+    assert_eq!(stored(&s), Some(3.5));
+    std::fs::remove_dir_all(&dir).ok();
+}

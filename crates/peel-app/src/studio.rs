@@ -1312,6 +1312,12 @@ impl Studio {
         }
         self.session.tick();
         self.ws.plugin_windows.update(&mut self.session, win);
+        // A plugin's editor asks the host for things (callbacks, resizes)
+        // while the user works in it, where this window hears no input:
+        // keep servicing it.
+        if self.ws.plugin_windows.any_open() {
+            ui.request_repaint_at(ui.time() + 1.0 / 30.0);
+        }
         // Input meter: peak hold with a fall of about 20 dB a second.
         let (l, r) = self.session.input_level();
         let fall = 0.1f32.powf(ui.dt().clamp(0.0, 0.1));

@@ -88,6 +88,15 @@ impl Document {
         f(&mut self.project);
     }
 
+    /// Marks the project as having unsaved changes without an undo step:
+    /// something outside the document changed that saving will capture,
+    /// such as a plugin's private state.
+    pub fn mark_unsaved(&mut self) {
+        if !self.is_dirty() {
+            self.project.revision += 1;
+        }
+    }
+
     /// Renames the most recent undo step (a previewed tool whose choice
     /// changed while it was shaped).
     pub fn relabel_last(&mut self, label: impl Into<String>) {

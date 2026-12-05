@@ -413,13 +413,15 @@ impl Session {
             // Plugins referenced by the project can now be created.
             self.synced = None;
         }
-        for id in self.plugins.idle() {
+        let idle = self.plugins.idle();
+        for &id in &idle.restart {
             if let Some(slot) = self.devices.get(&id).map(|d| d.slot)
                 && let Err(error) = self.engine.request_device_restart(slot)
             {
                 self.notify(error, true);
             }
         }
+        self.follow_plugin_edits(&idle.params_changed, &idle.state_dirty);
         let error = self.engine.compensation_error().map(str::to_owned);
         if error != self.compensation_notice {
             if let Some(error) = &error {
@@ -636,6 +638,61 @@ impl Session {
             }
         }
         project
+    }
+
+    /// Takes in what plugins changed themselves, in their own windows:
+    /// parameter values go into the document, one undo step per run of
+    /// edits to a plugin, so its controls here follow and a reopened
+    /// project replays them; a change only to a plugin's private state
+    /// marks the project unsaved, since saving captures it.
+    fn follow_plugin_edits(&mut self, changed: &[Id], dirty: &[Id]) {
+        /// Mixed with the device id: the gesture that groups one plugin's
+        /// edits.
+        const GESTURE: u64 = 0x706c_7567_696e_0000;
+        let mut followed = Vec::new();
+        for &id in changed {
+            let Some(h) = self.plugins.handle(id) else {
+                continue;
+            };
+            let Some(dev) = Self::all_devices(self.doc.project())
+                .into_iter()
+                .find(|d| d.id == id)
+            else {
+                continue;
+            };
+            let edits: Vec<(String, f32)> = h
+                .descriptor()
+                .params
+                .iter()
+                .filter_map(|p| {
+                    let now = h.param(p.id)?;
+                    let stored = dev.params.get(p.key).copied().unwrap_or(p.default);
+                    ((now - stored).abs() > 1e-6).then(|| (p.key.to_string(), now))
+                })
+                .collect();
+            if edits.is_empty() {
+                continue;
+            }
+            let label = format!("Change {}", h.info().name);
+            self.doc
+                .edit_gesture(GESTURE ^ (id.as_u128() as u64), label, |p| {
+                    if let Some(d) = find_device_mut(p, id) {
+                        for (k, v) in &edits {
+                            d.params.insert(k.clone(), *v);
+                        }
+                    }
+                });
+            // The plugin already has these values: nothing to send back.
+            if let Some(slot) = self.devices.get_mut(&id) {
+                for (k, v) in edits {
+                    slot.params.insert(k, v);
+                }
+            }
+            followed.push(id);
+        }
+        if dirty.iter().any(|id| !followed.contains(id)) {
+            self.doc.mark_unsaved();
+        }
     }
 
     /// Stores every live plugin's state in the document (not an undo step).
