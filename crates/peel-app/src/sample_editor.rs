@@ -125,7 +125,11 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
         .find(|c| c.id == clip_id)
         .cloned()
     else {
-        close(ws);
+        // A cut that removed this piece of a comp: show what is left.
+        match s.take_cut_replacement(clip_id) {
+            Some(next) => ws.sample.clip = Some(next),
+            None => close(ws),
+        }
         return;
     };
     let ClipContent::Audio {

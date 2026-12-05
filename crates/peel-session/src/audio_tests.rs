@@ -2745,6 +2745,15 @@ fn cuts_refuse_comps_mixed_stacks_and_paste_on_takes() {
 /// and take 3 the rest (2.0 to 4.0 s), under `tempo`. Each take is two
 /// seconds of song time whatever the tempo.
 fn comped_takes(dir: &Scratch, tempo: Vec<TempoSegment>) -> (Session, Vec<Id>) {
+    comped_takes_at(dir, tempo, (3.0, 3.5))
+}
+
+/// [`comped_takes`] with take 1 playing over song seconds `comp`.
+fn comped_takes_at(
+    dir: &Scratch,
+    tempo: Vec<TempoSegment>,
+    comp: (f64, f64),
+) -> (Session, Vec<Id>) {
     let (mut s, takes) = three_takes(dir, 120.0);
     s.doc.edit("Tempo", |p| {
         p.tempo = tempo;
@@ -2764,7 +2773,7 @@ fn comped_takes(dir: &Scratch, tempo: Vec<TempoSegment>) -> (Session, Vec<Id>) {
     s.doc.edit("Comp", |p| {
         assert!(
             p.arrangement_mut()
-                .comp_take(takes[2], at(3.0), at(3.5), 1, &map)
+                .comp_take(takes[2], at(comp.0), at(comp.1), 1, &map)
         );
     });
     (s, takes)
@@ -2904,6 +2913,21 @@ fn a_crop_on_a_comp_keeps_its_place_and_drops_what_is_outside() {
         let segs = playing_segments(&s);
         let start = map.beat_to_seconds(segs[0].start.as_f64());
         assert!((start - 3.1).abs() < 1e-3, "{name}: starts at {start}");
+        // The editor showed a segment the crop removed: it moves to what
+        // is left of the same take.
+        let next = s.take_cut_replacement(takes[2]).expect("a piece is left");
+        let piece = s
+            .project()
+            .arrangement()
+            .clips
+            .iter()
+            .find(|c| c.id == next)
+            .cloned();
+        assert_eq!(
+            piece.and_then(|c| c.content.take().map(|t| t.number)),
+            Some(3),
+            "{name}"
+        );
         let out = dir.path("mix.wav");
         export_to(&mut s, &out, 48_000).unwrap();
         let mix = read_wav(&out);
@@ -2916,6 +2940,66 @@ fn a_crop_on_a_comp_keeps_its_place_and_drops_what_is_outside() {
                 "{name}: {a}-{b} s is {got}, not {want}"
             );
         }
+    }
+}
+
+#[test]
+fn a_cut_that_brings_one_take_together_joins_it_into_one_level_segment() {
+    for (name, tempo) in comp_tempos() {
+        let dir = Scratch::new();
+        // Take 1 plays 3.2 to 3.5 s; take 3 the rest, 0.3 on both sides.
+        let (mut s, takes) = comped_takes_at(&dir, tempo.clone(), (3.2, 3.5));
+        s.edit_audio(takes[2], Some((5.2, 5.5)), crate::AudioEdit::Delete)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        wait(&mut s, "edit", |s| !s.audio_edit_busy());
+        let segs = playing_segments(&s);
+        assert_eq!(segs.len(), 1, "{name}: one segment of take 3 again");
+        let out = dir.path("mix.wav");
+        export_to(&mut s, &out, 48_000).unwrap();
+        let mix = read_wav(&out);
+        let k = level(&mix, 2.1, 2.4) / 0.3;
+        let around = &mix[(3.1 * 48_000.0) as usize..(3.3 * 48_000.0) as usize];
+        let (lo, hi) = around
+            .iter()
+            .fold((f32::MAX, f32::MIN), |(a, b), &x| (a.min(x), b.max(x)));
+        assert!(
+            (lo / k - 0.3).abs() < 0.01 && (hi / k - 0.3).abs() < 0.01,
+            "{name}: level across the join {lo}..{hi}, not {}",
+            0.3 * k
+        );
+    }
+}
+
+#[test]
+fn a_cut_on_a_comp_with_a_short_last_pass() {
+    let dir = Scratch::new();
+    let (mut s, takes) = comped_takes(&dir, comp_tempos()[0].1.clone());
+    // The last pass stopped at 1.6 s: take 3 ends at 3.6 s of the song.
+    s.doc.edit("Short", |p| {
+        let map = TempoMap::from_segments(&p.tempo);
+        let end = Time::from_f64(map.seconds_to_beat(3.6), 1 << 22);
+        let arr = p.arrangement_mut();
+        let last = arr
+            .clips
+            .iter()
+            .filter(|c| c.content.take().is_some_and(|t| t.number == 3))
+            .max_by_key(|c| c.start)
+            .unwrap()
+            .id;
+        let c = arr.clips.iter_mut().find(|c| c.id == last).unwrap();
+        c.length = end - c.start;
+    });
+    // Cut 3.4 to 3.7 s: all that was left of take 3 after the comp.
+    s.edit_audio(takes[2], Some((5.4, 5.7)), crate::AudioEdit::Delete)
+        .unwrap();
+    wait(&mut s, "edit", |s| !s.audio_edit_busy());
+    let out = dir.path("mix.wav");
+    export_to(&mut s, &out, 48_000).unwrap();
+    let mix = read_wav(&out);
+    let k = level(&mix, 2.1, 2.4) / 0.3;
+    for (a, b, want) in [(3.05, 3.35, 0.1), (3.45, 3.65, 0.0)] {
+        let got = level(&mix, a, b) / k;
+        assert!((got - want).abs() < 0.01, "{a}-{b} s is {got}, not {want}");
     }
 }
 

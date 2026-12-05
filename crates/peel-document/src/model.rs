@@ -703,7 +703,7 @@ impl Arrangement {
         for (_, c) in inside {
             self.select_take(c, number);
         }
-        self.merge_comp_joins(clip);
+        self.merge_comp_joins(clip, tempo);
         // Naming the comp alone is not a change.
         let bare = |clips: &[Clip]| {
             let mut v = clips.to_vec();
@@ -724,7 +724,9 @@ impl Arrangement {
     /// Joins neighbouring segments of `clip`'s recording where the same
     /// take plays on both sides, so continuous audio has no fades at a cut
     /// that no longer chooses anything.
-    fn merge_comp_joins(&mut self, clip: Id) {
+    /// `tempo` is the song's: the take must play on from the same place in
+    /// its file.
+    pub fn merge_comp_joins(&mut self, clip: Id, tempo: &TempoMap) {
         let family = self.comp_family(clip);
         let playing = |a: &Self, g: Id| {
             let hidden = a.hidden_takes();
@@ -756,7 +758,8 @@ impl Arrangement {
                                 .take()
                                 .is_some_and(|t| t.group == left && t.number == n)
                                 && l.start + l.length == r.start
-                                && l.offset + l.length == r.offset
+                                && (l.offset_at(tempo, r.start).as_f64() - r.offset.as_f64()).abs()
+                                    < 1e-6
                         })
                         .map(|l| (l.id, r.id))
                 })

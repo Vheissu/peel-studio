@@ -247,6 +247,9 @@ pub struct Session {
     sample_edit: Option<sample_edit::SampleEditJob>,
     /// Audio copied in the audio editor, for pasting.
     audio_clipboard: Option<Arc<SampleBuffer>>,
+    /// The clip an audio edit removed (a comp segment it cut away) and the
+    /// piece of the same take that is left, for an editor showing it.
+    cut_replacement: Option<(Id, Id)>,
     region_job: Option<regions::RegionJob>,
     /// Files being joined into one instrument, for the project that asked.
     join_job: Option<(std::sync::mpsc::Receiver<Result<AudioAsset, String>>, Id)>,
@@ -372,6 +375,7 @@ impl Session {
             bounce: None,
             sample_edit: None,
             audio_clipboard: None,
+            cut_replacement: None,
             region_job: None,
             join_job: None,
             join_step: None,

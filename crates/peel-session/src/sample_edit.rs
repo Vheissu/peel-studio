@@ -1817,6 +1817,14 @@ impl Session {
         asset.id = asset_id;
         self.samples
             .insert(asset_id, done.engine.clone(), done.peaks.clone());
+        // Where the clip being edited was, in case the cut removes it.
+        let opened = self
+            .project()
+            .arrangement()
+            .clips
+            .iter()
+            .find(|c| c.id == job.clip)
+            .map(|c| (c.start, c.track, c.content.take().copied()));
         let source_hash = source.hash.clone();
         self.doc.edit(job.edit.label(), |p| {
             crate::credits::inherit_credit(p, &source_hash, &asset.hash);
@@ -1852,9 +1860,59 @@ impl Session {
                     d.sample = Some(asset_id);
                 }
             }
+            // Where a cut brings the same take together across a join, its
+            // segments become one again.
+            if let Some(&kept) = targets.first()
+                && done.cuts.is_some()
+            {
+                let tempo = TempoMap::from_segments(&p.tempo);
+                p.arrangement_mut().merge_comp_joins(kept, &tempo);
+            }
         });
+        // An editor showing a segment the cut removed (or joined to its
+        // neighbour) moves to the nearest piece of the same take that is
+        // left, or of any take of the comp.
+        let arr = self.project().arrangement();
+        if let Some((start, track, Some(take))) = opened
+            && !arr.clips.iter().any(|c| c.id == job.clip)
+        {
+            let comp = arr.clips.iter().filter(|c| {
+                c.track == track
+                    && c.content
+                        .take()
+                        .is_some_and(|t| take.comp.is_some() && t.comp == take.comp)
+            });
+            let distance = |c: &&Clip| {
+                if c.start <= start && start < c.end() {
+                    0.0
+                } else {
+                    (c.start - start).as_f64().abs()
+                }
+            };
+            let nearest = |same: bool| {
+                comp.clone()
+                    .filter(|c| !same || c.content.take().map(|t| t.number) == Some(take.number))
+                    .min_by(|a, b| distance(a).total_cmp(&distance(b)))
+                    .map(|c| c.id)
+            };
+            self.cut_replacement = nearest(true)
+                .or_else(|| nearest(false))
+                .map(|n| (job.clip, n));
+        }
         self.sync();
         Ok(())
+    }
+
+    /// The piece an audio edit left in place of `clip` when it cut that
+    /// clip away (a segment of a comp), once.
+    pub fn take_cut_replacement(&mut self, clip: Id) -> Option<Id> {
+        match self.cut_replacement {
+            Some((old, new)) if old == clip => {
+                self.cut_replacement = None;
+                Some(new)
+            }
+            _ => None,
+        }
     }
 
     /// Why the clip's audio cannot go back to `version` of its history (0
