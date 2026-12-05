@@ -168,6 +168,7 @@ fn all_notes_off_lets_go_of_every_held_key() {
 }
 
 /// A stand-in for a native view: the test plugin never draws into it.
+#[cfg(any(target_os = "macos", windows))]
 fn fake_window() -> peel_host_vst3::Vst3Window {
     let p = std::ptr::NonNull::<u8>::dangling().as_ptr().cast();
     if cfg!(windows) {
@@ -180,7 +181,11 @@ fn fake_window() -> peel_host_vst3::Vst3Window {
 #[test]
 #[cfg(any(target_os = "macos", windows))]
 fn an_editor_opens_resizes_and_closes_before_its_plugin() {
+    // Whether there is an editor is only known once one is asked for.
     let sine = Vst3Device::load(info("Peel Test Sine"), SR, BLOCK).expect("load");
+    assert!(sine.handle().has_editor());
+    let err = sine.handle().open_editor(fake_window(), 1.0).unwrap_err();
+    assert!(err.to_string().contains("has no window"), "{err}");
     assert!(!sine.handle().has_editor(), "the sine has no editor");
 
     let mut dev = Vst3Device::load(info("Peel Test Gain"), SR, BLOCK).expect("load");

@@ -116,7 +116,7 @@ struct Instance {
     active: AtomicBool,
     /// The open editor. Taken before `main` when both are held.
     editor: Mutex<Option<Editor>>,
-    /// Whether the controller has an editor for this platform, asked once.
+    /// Set to false once an editor was asked for and there was none.
     has_editor: OnceLock<bool>,
     // Dropped last: the objects above live in it.
     _module: Arc<Module>,
@@ -1054,20 +1054,12 @@ impl Vst3Handle {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Whether the plugin has an editor that can embed here. Asked of it
-    /// once, by creating a view and letting it go.
+    /// Whether the plugin may have an editor that embeds here: true on
+    /// macOS and Windows until an attempt to open one finds none. Creating
+    /// a view to find out costs some plugins their whole editor, so it is
+    /// not asked ahead of time.
     pub fn has_editor(&self) -> bool {
-        *self.inst.has_editor.get_or_init(|| {
-            let Some(kind) = platform_type() else {
-                return false;
-            };
-            let _main = self.inst.lock();
-            let view = unsafe { self.inst.controller.createView(ViewType::kEditor) };
-            match unsafe { ComPtr::from_raw(view) } {
-                Some(view) => unsafe { view.isPlatformTypeSupported(kind.as_ptr()) == kResultTrue },
-                None => false,
-            }
-        })
+        platform_type().is_some() && self.inst.has_editor.get() != Some(&false)
     }
 
     /// Opens the plugin's editor in `parent`. `scale` is the display's
@@ -1084,11 +1076,15 @@ impl Vst3Handle {
         let (kind, native) = window_type(parent);
         let _main = self.inst.lock();
         let view = unsafe { self.inst.controller.createView(ViewType::kEditor) };
+        let none = |what: &str| {
+            let _ = self.inst.has_editor.set(false);
+            fail(what)
+        };
         let view = unsafe { ComPtr::<IPlugView>::from_raw(view) }
-            .ok_or_else(|| fail("it has no window"))?;
+            .ok_or_else(|| none("it has no window"))?;
         unsafe {
             if view.isPlatformTypeSupported(kind.as_ptr()) != kResultTrue {
-                return Err(fail("its window cannot embed here"));
+                return Err(none("its window cannot embed here"));
             }
             let frame = ComWrapper::new(PlugFrame {
                 shared: self.shared.clone(),

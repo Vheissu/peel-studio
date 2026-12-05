@@ -318,7 +318,8 @@ impl PluginHandle {
     }
 
     /// How the plugin can show its own window here. VST3 editors only
-    /// embed, and only on macOS and Windows.
+    /// embed, and only on macOS and Windows; whether one has an editor at
+    /// all is known after the first attempt to open it.
     pub fn window_support(&self) -> ClapGuiSupport {
         match self {
             PluginHandle::Clap(h) => h.gui_support(),

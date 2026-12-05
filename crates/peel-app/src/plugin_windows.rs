@@ -49,6 +49,13 @@ enum State {
     Floating,
 }
 
+fn support_key(handle: &PluginHandle) -> (usize, usize) {
+    (
+        handle.instance_key(),
+        std::ptr::from_ref(handle.descriptor()) as usize,
+    )
+}
+
 fn key(device: Id) -> u64 {
     device.as_u128() as u64
 }
@@ -87,10 +94,7 @@ impl PluginWindows {
         }
         *self
             .support
-            .entry((
-                handle.instance_key(),
-                std::ptr::from_ref(handle.descriptor()) as usize,
-            ))
+            .entry(support_key(handle))
             .or_insert_with(|| handle.window_support())
     }
 
@@ -213,6 +217,10 @@ impl PluginWindows {
                         format!("Could not open the window of {}: {err}", e.title),
                         true,
                     );
+                    // What it can show may be known now (a VST3 plugin
+                    // without an editor).
+                    let k = support_key(&e.handle);
+                    self.support.remove(&k);
                     self.open.remove(i);
                     win.close_child(key(device));
                 }
@@ -330,9 +338,14 @@ pub fn header_button(
         return;
     };
     if !windows.support_of(handle).any() {
+        let vst3_here = cfg!(any(target_os = "macos", windows));
         ui.text(
-            top.cut_right(200.0),
-            "This plugin has no window",
+            top.cut_right(260.0),
+            if matches!(handle, PluginHandle::Vst3(_)) && !vst3_here {
+                "VST3 windows are not supported on Linux yet"
+            } else {
+                "This plugin has no window"
+            },
             t.caption,
             t.text_faint,
             peel_ui::Align::End,
