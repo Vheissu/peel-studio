@@ -51,7 +51,7 @@ web view.
 - **23 effects.** EQ, compressor, multiband, limiter, delay, reverb,
   distortion, filter, modulation, pitch shifting, pitch correction, Tape,
   Gate, Glitch, Crush and a mastering chain. Over 380 factory presets across instruments and
-  effects, and CLAP plugins load alongside them.
+  effects, and CLAP and VST3 plugins load alongside them.
 - **Arrangement.** Pattern, audio and automation clips, fades, slicing,
   markers, tempo changes and ramps, alternate arrangements, and audio
   loops that follow the tempo.

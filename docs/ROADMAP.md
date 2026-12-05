@@ -61,8 +61,18 @@ CLAP plugin windows are done: a plugin's editor embeds in a window of its
 own (or floats when it cannot embed), resizes within its limits and closes
 before its plugin does. Scans are cached by each plugin binary's size and
 date, and a plugin that fails (or crashed an in-process scan) is
-quarantined until it changes or is retried. Still to come: VST3 hosting,
-isolated plugin workers and Audio Units on macOS.
+quarantined until it changes or is retried.
+
+VST3 effects and instruments load as devices, without their windows yet.
+Each file is scanned in the scan helper's own process and cached and
+quarantined like CLAP files, and development builds without the helper
+skip VST3 entirely. The processor and edit controller are connected (also
+when the controller is a separate class), parameters stay in step both
+ways, state keeps both halves, and exports render them offline. This has
+been tested against a test plugin written for the purpose, and a real
+plugin's classes have been listed; no commercial VST3 has been played
+through it yet. Still to come: VST3 windows, MIDI controllers and note
+expression for VST3, isolated plugin workers and Audio Units on macOS.
 
 ## Phase 4: the rest of the specification
 

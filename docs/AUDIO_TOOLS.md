@@ -111,8 +111,9 @@ minus and equals change octave. Open **Instrument** from a channel menu or the p
 inspector. The editor provides parameter controls, presets and a mouse
 keyboard for auditioning sounds.
 
-Installed CLAP plugins are listed under **Plugins** at the end of the
-browser. Each plugin file is scanned in a separate process, so a plugin that
+Installed CLAP and VST3 plugins are listed under **Plugins** at the end of
+the browser. A plugin installed in both formats shows the format beside its
+vendor, and typing `vst3` or `clap` in the search lists one format. Each plugin file is scanned in a separate process, so a plugin that
 crashes or hangs while loading cannot take Peel Studio down. Scans are
 remembered, so a later start only scans plugins that are new or have
 changed. A plugin that fails to load is kept out of later scans until it is
@@ -132,6 +133,11 @@ as one undo step per run of changes, and marks the project unsaved;
 saving keeps it. Closing the window, removing the plugin or opening another
 project closes its editor; a plugin without an editor says so in place of
 the button.
+
+VST3 instruments and effects expose their parameters (hidden and read-only
+ones are left out, and stepped ones become choices) and save their full
+state. Their own windows do not open yet. A change the plugin makes itself
+reaches its control and the project as for CLAP.
 
 ## Drums
 
