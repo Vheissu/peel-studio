@@ -1057,11 +1057,23 @@ fn a_loop_recording_stacks_its_passes_on_the_lane() {
 
 #[test]
 fn a_delete_on_a_recorded_take_cuts_every_pass_alike() {
+    recorded_take_delete(120.0);
+}
+
+#[test]
+fn a_delete_on_recorded_takes_at_an_uneven_tempo() {
+    recorded_take_delete(130.0);
+}
+
+fn recorded_take_delete(bpm: f64) {
     let dir = Scratch::new();
     let (mut s, mut input, lane) = rig(&dir);
     s.arm_lane(lane, true);
     s.doc.edit("Loop", |p| {
-        p.arrangement_mut().loop_range = Some((beats(8), beats(9)))
+        p.arrangement_mut().loop_range = Some((beats(8), beats(9)));
+        for seg in &mut p.tempo {
+            seg.bpm = bpm;
+        }
     });
     s.seek(8.0);
     s.start_recording().expect("start");
@@ -1076,6 +1088,19 @@ fn a_delete_on_a_recorded_take_cuts_every_pass_alike() {
         .map(|c| (c.id, s.clip_file_window(c.id).unwrap()))
         .collect();
     let (first, (w0, _)) = before[0];
+    // Selections that start or end exactly at a pass's edges, where the
+    // rounded pass windows may touch their neighbours.
+    for (id, (x0, x1)) in &before {
+        for sel in [(*x0, x0 + 0.05), (x1 - 0.05, *x1)] {
+            if x1 - x0 > 0.1 {
+                assert_eq!(
+                    s.cut_refusal(*id, sel, crate::AudioEdit::Delete),
+                    None,
+                    "{sel:?}"
+                );
+            }
+        }
+    }
     let cut = (w0 + 0.1, w0 + 0.2);
     assert_eq!(s.cut_refusal(first, cut, crate::AudioEdit::Delete), None);
     s.edit_audio(first, Some(cut), crate::AudioEdit::Delete)

@@ -774,6 +774,11 @@ fn a_band_reduction_makes_a_new_file_without_that_band() {
             .is_err(),
         "needs a selection"
     );
+    assert!(
+        s.edit_audio(id, Some((0.0, 1.0)), crate::AudioEdit::Repair(None))
+            .is_err(),
+        "needs sound beside the selection"
+    );
     let edit = crate::AudioEdit::ReduceBand((3_000.0, 5_000.0), 60.0);
     s.edit_audio(id, Some((0.25, 0.75)), edit).unwrap();
     wait(&mut s, "edit", |s| !s.audio_edit_busy());

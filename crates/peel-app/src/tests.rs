@@ -5893,3 +5893,86 @@ fn dropping_several_files_on_the_rack_offers_one_instrument() {
     assert_eq!(h.session().project().channels.len(), n + 3);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn a_box_dragged_in_the_spectrum_reduces_that_band() {
+    let mut h = Harness::new();
+    let dir = std::env::temp_dir().join(format!("peel-spectrum-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    h.studio.session.set_recordings_dir(Some(dir.join("edits")));
+    let wav = dir.join("tones.wav");
+    let x: Vec<f32> = (0..48_000)
+        .map(|i| {
+            let t = i as f32 / 48_000.0;
+            0.3 * (std::f32::consts::TAU * 200.0 * t).sin()
+                + 0.3 * (std::f32::consts::TAU * 4_000.0 * t).sin()
+        })
+        .collect();
+    peel_media::write_wav(&wav, &[&x], 48_000, peel_media::WavFormat::FLOAT32).unwrap();
+    let lane = h.session().project().arrangement().tracks[0].id;
+    let id = h
+        .studio
+        .session
+        .add_audio_clip(lane, Time::beats(40), &wav)
+        .unwrap();
+    let t0 = std::time::Instant::now();
+    let asset = match h
+        .session()
+        .project()
+        .arrangement()
+        .clips
+        .iter()
+        .find(|c| c.id == id)
+        .unwrap()
+        .content
+    {
+        ClipContent::Audio { asset, .. } => asset,
+        _ => unreachable!(),
+    };
+    while h.session().sample(asset).is_none() {
+        assert!(t0.elapsed().as_secs() < 10, "audio never loaded");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.frame();
+    }
+    crate::sample_editor::open(&mut h.studio.ws, id);
+    h.frames(2);
+    h.click(W::new(("sample-view", 1usize)));
+    assert!(h.studio.ws.sample.spectrum);
+    // A box from a quarter to three quarters of the file, around 4 kHz.
+    let plot = h.rect(W::new(("sample-plot", id)));
+    let octaves = (24_000.0f32 / 30.0).ln();
+    let y_of = |hz: f32| plot.bottom() - (hz / 30.0).ln() / octaves * plot.h;
+    h.drag(
+        vec2(plot.x + plot.w * 0.25, y_of(3_000.0)),
+        vec2(plot.x + plot.w * 0.75, y_of(5_500.0)),
+        6,
+    );
+    let (lo, hi) = h.studio.ws.sample.band.expect("a band");
+    assert!(
+        (2_800.0..3_200.0).contains(&lo) && (5_200.0..5_800.0).contains(&hi),
+        "{lo}-{hi}"
+    );
+    let (a, b) = h.studio.ws.sample.selection.expect("a stretch");
+    assert!(
+        (a - 0.25).abs() < 0.02 && (b - 0.75).abs() < 0.02,
+        "{a}-{b}"
+    );
+    let menu = W::new(("sample-more-menu", id));
+    h.click(W::new(("sample-more", id)));
+    h.click(menu.with(("item", 11usize)));
+    let t0 = std::time::Instant::now();
+    while h.session().audio_edit_busy() {
+        assert!(t0.elapsed().as_secs() < 10, "edit never finished");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.frame();
+    }
+    let label = h.session().doc.undo_label().unwrap_or_default().to_string();
+    assert!(
+        label.starts_with("Reduce") && label.ends_with("by 60 dB"),
+        "{label}"
+    );
+    // Back to the waveform: the band goes.
+    h.click(W::new(("sample-view", 0usize)));
+    assert!(!h.studio.ws.sample.spectrum && h.studio.ws.sample.band.is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}

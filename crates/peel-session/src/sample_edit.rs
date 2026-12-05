@@ -823,7 +823,9 @@ const OVERLAPPING_TAKES: &str =
 /// that take does not lose the same audio itself: a take stretched past
 /// the end of its pass would lose audio it plays.
 fn cuts_reach_other_takes(owned: &[(usize, (f64, f64))], windows: &[(f64, f64)]) -> bool {
-    const EPS: f64 = 1e-6;
+    // Pass windows are rounded to the recording grid, so neighbours may
+    // touch by a tick; real overlaps are far longer.
+    const EPS: f64 = 5e-4;
     owned.iter().any(|&(i, (a, b))| {
         windows.iter().enumerate().any(|(j, &(x0, x1))| {
             if j == i {
@@ -1005,6 +1007,17 @@ impl Session {
         }
         if matches!(edit, AudioEdit::Repair(_) | AudioEdit::ReduceBand(..)) && range.is_none() {
             return Err("Select the sound to work on first".into());
+        }
+        // A repair works from the sound either side of the selection.
+        if let (AudioEdit::Repair(_), Some((a, b))) = (edit, range)
+            && let Some(asset) = self.clip_audio_asset(clip)
+            && let Some(info) = self.project().asset(asset)
+        {
+            let duration = info.frames as f64 / f64::from(info.sample_rate.max(1));
+            const NEED: f64 = 0.05;
+            if a.min(b) < NEED && a.max(b) > duration - NEED {
+                return Err("Leave some sound either side of the selection to repair from".into());
+            }
         }
         let cuts = match (edit, range) {
             (AudioEdit::Crop | AudioEdit::Delete, Some(range)) => {

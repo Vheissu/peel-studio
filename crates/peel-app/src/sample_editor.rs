@@ -59,64 +59,79 @@ pub struct SampleState {
     spectrogram: Option<Spectrogram>,
 }
 
-/// Levels of the spectrum in view: `columns` across, `rows` up from the
-/// lowest frequency shown, each 0 (quiet) to 1 (full scale).
+/// Spectrum columns on a fixed grid of times, so scrolling only works out
+/// the new ones: each holds `rows` levels in dB, low frequencies first.
 struct Spectrogram {
-    key: (Id, u64, u64, usize, usize),
-    rows: usize,
-    levels: Vec<f32>,
+    /// The asset, the grid step (seconds, as bits) and the rows.
+    key: (Id, u64, usize),
+    columns: std::collections::HashMap<i64, Vec<f32>>,
 }
 
 /// The lowest frequency the spectrum shows, in Hz.
 const LOW_HZ: f32 = 30.0;
 /// The quietest level the spectrum shows, in dB below the loudest in view.
 const FLOOR_DB: f32 = -84.0;
+/// Samples per spectrum column.
+const COLUMN_SIZE: usize = 2048;
 
-/// The spectrogram of `buf` (its channels mixed) from `v0` to `v1`
-/// seconds, on a log frequency scale.
-fn spectrogram(
+/// Works out the columns `indices` (times `index · step` seconds) of
+/// `buf`, its channels mixed, as `rows` levels in dB on a log frequency
+/// scale.
+fn spectrum_columns(
     buf: &peel_media::SampleBuffer,
-    (v0, v1): (f64, f64),
-    columns: usize,
+    step: f64,
+    indices: &[i64],
     rows: usize,
-) -> Vec<f32> {
-    const SIZE: usize = 2048;
+) -> Vec<(i64, Vec<f32>)> {
     let rate = buf.sample_rate;
     let n = buf.frames();
     let k = buf.channels.len().max(1) as f32;
-    let nyquist = rate / 2.0;
-    let span = (nyquist / LOW_HZ).ln();
-    let mut out = vec![0.0f32; columns * rows];
-    let mut mono = vec![0.0f32; SIZE];
-    for c in 0..columns {
-        let sec = v0 + (c as f64 + 0.5) / columns as f64 * (v1 - v0);
-        let center = (sec * f64::from(rate)) as isize;
-        let start = center - (SIZE / 2) as isize;
-        for (i, m) in mono.iter_mut().enumerate() {
+    let span = (rate / 2.0 / LOW_HZ).ln();
+    let mut analyser = peel_dsp::spectral::Columns::new(COLUMN_SIZE);
+    // Each row's bins, worked out once.
+    let bins: Vec<(usize, usize)> = (0..rows)
+        .map(|r| {
+            let lo = LOW_HZ * (span * r as f32 / rows as f32).exp();
+            let hi = LOW_HZ * (span * (r + 1) as f32 / rows as f32).exp();
+            let b1 = ((hi / rate * COLUMN_SIZE as f32).ceil() as usize).min(COLUMN_SIZE / 2);
+            (((lo / rate * COLUMN_SIZE as f32) as usize).min(b1), b1)
+        })
+        .collect();
+    let frame = |index: i64, out: &mut Vec<f32>| {
+        let center = (index as f64 * step * f64::from(rate)) as isize;
+        let start = center - (COLUMN_SIZE / 2) as isize;
+        out.clear();
+        out.extend((0..COLUMN_SIZE).map(|i| {
             let at = start + i as isize;
-            *m = if at >= 0 && (at as usize) < n {
+            if at >= 0 && (at as usize) < n {
                 buf.channels.iter().map(|ch| ch[at as usize]).sum::<f32>() / k
             } else {
                 0.0
-            };
+            }
+        }));
+    };
+    let levels = |mags: &[f32]| -> Vec<f32> {
+        bins.iter()
+            .map(|&(b0, b1)| {
+                let m = mags[b0..=b1].iter().fold(0.0f32, |a, &b| a.max(b));
+                20.0 * m.max(1e-9).log10()
+            })
+            .collect()
+    };
+    let (mut fa, mut fb) = (Vec::new(), Vec::new());
+    let (mut ma, mut mb) = (
+        vec![0.0; COLUMN_SIZE / 2 + 1],
+        vec![0.0; COLUMN_SIZE / 2 + 1],
+    );
+    let mut out = Vec::with_capacity(indices.len());
+    for pair in indices.chunks(2) {
+        frame(pair[0], &mut fa);
+        frame(*pair.last().unwrap_or(&pair[0]), &mut fb);
+        analyser.pair(&fa, &fb, &mut ma, &mut mb);
+        out.push((pair[0], levels(&ma)));
+        if pair.len() == 2 {
+            out.push((pair[1], levels(&mb)));
         }
-        let mags = peel_dsp::spectral::column(&mono, SIZE / 2, SIZE);
-        for r in 0..rows {
-            let lo = LOW_HZ * (span * r as f32 / rows as f32).exp();
-            let hi = LOW_HZ * (span * (r + 1) as f32 / rows as f32).exp();
-            let (b0, b1) = (
-                (lo / rate * SIZE as f32) as usize,
-                ((hi / rate * SIZE as f32).ceil() as usize).min(mags.len() - 1),
-            );
-            let m = mags[b0.min(b1)..=b1].iter().fold(0.0f32, |a, &b| a.max(b));
-            out[c * rows + r] = 20.0 * m.max(1e-9).log10();
-        }
-    }
-    // The loudest in view is the top of the scale, so quiet files show
-    // as clearly as loud ones.
-    let top = out.iter().fold(FLOOR_DB, |a, &b| a.max(b)).min(0.0);
-    for v in &mut out {
-        *v = ((*v - top - FLOOR_DB) / -FLOOR_DB).clamp(0.0, 1.0);
     }
     out
 }
@@ -1014,6 +1029,7 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
                     && let Some(e) = now.end
                 {
                     st.selection = Some((now.start, e));
+                    st.band = None;
                 }
             };
             drag(ui, s, &mut ws.sample, &resp, MarkerEdge::Whole, m.start);
@@ -1039,6 +1055,7 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
                 match m.end {
                     Some(e) => {
                         ws.sample.selection = Some((m.start, e));
+                        ws.sample.band = None;
                         ws.sample.cursor = None;
                     }
                     None => {
@@ -1315,6 +1332,7 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
 
         if trim_chosen && let Some(span) = trim {
             ws.sample.selection = Some(span);
+            ws.sample.band = None;
             chosen = Some(AudioEdit::Crop);
         }
         if let Some(edit) = chosen {
@@ -1339,14 +1357,15 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
     });
 }
 
-/// Draws the spectrogram of what is in view, worked out again when the
-/// view changes.
+/// Draws the spectrogram of what is in view. Columns sit on a grid of
+/// times whose step moves in quarter octaves as the view zooms, so a
+/// scroll or a small zoom reuses the columns already worked out.
 fn draw_spectrum(
     ui: &mut Ui,
     plot: Rect,
     t: &peel_ui::Theme,
     buffer: Option<&peel_media::SampleBuffer>,
-    view: (f64, f64),
+    (v0, v1): (f64, f64),
     asset: Id,
     st: &mut SampleState,
 ) {
@@ -1355,37 +1374,67 @@ fn draw_spectrum(
         ui.text(plot, "Loading audio…", t.label, t.text_faint, Align::Center);
         return;
     };
-    let columns = (plot.w / 3.0).max(1.0) as usize;
     let rows = (plot.h / 3.0).max(1.0) as usize;
-    let key = (asset, view.0.to_bits(), view.1.to_bits(), columns, rows);
+    let span = (v1 - v0).max(1e-6);
+    let wanted = span / f64::from((plot.w / 3.0).max(1.0));
+    let step = 2f64.powf((wanted.log2() * 4.0).round() / 4.0);
+    let key = (asset, step.to_bits(), rows);
     if st.spectrogram.as_ref().is_none_or(|g| g.key != key) {
         st.spectrogram = Some(Spectrogram {
             key,
-            rows,
-            levels: spectrogram(buf, view, columns, rows),
+            columns: std::collections::HashMap::new(),
         });
     }
-    let Some(g) = &st.spectrogram else { return };
+    let Some(g) = st.spectrogram.as_mut() else {
+        return;
+    };
+    let first = (v0 / step).floor() as i64;
+    let last = (v1 / step).ceil() as i64;
+    let missing: Vec<i64> = (first..=last)
+        .filter(|i| !g.columns.contains_key(i))
+        .collect();
+    if !missing.is_empty() {
+        g.columns
+            .extend(spectrum_columns(buf, step, &missing, rows));
+    }
+    // Keep what is near the view.
+    let width = last - first;
+    if g.columns.len() as i64 > width * 4 {
+        g.columns
+            .retain(|i, _| (first - width..=last + width).contains(i));
+    }
+    // The loudest in view is the top of the scale, so quiet files show
+    // as clearly as loud ones.
+    let top = (first..=last)
+        .filter_map(|i| g.columns.get(&i))
+        .flat_map(|c| c.iter())
+        .fold(FLOOR_DB, |a, &b| a.max(b))
+        .min(0.0);
     // Quiet is the panel; loud runs through the accent to near white.
     const STEPS: usize = 24;
+    let deep = t.accent.mix(t.well, 0.35);
     let colour = |v: f32| {
-        let v = v.clamp(0.0, 1.0);
         if v < 0.6 {
-            t.well.mix(t.accent.mix(t.well, 0.35), v / 0.6)
+            t.well.mix(deep, v / 0.6)
         } else {
-            t.accent.mix(t.well, 0.35).mix(t.text, (v - 0.6) / 0.4)
+            deep.mix(t.text, (v - 0.6) / 0.4)
         }
     };
-    let (cw, rh) = (plot.w / columns as f32, plot.h / g.rows as f32);
-    for c in 0..columns {
-        let col = &g.levels[c * g.rows..(c + 1) * g.rows];
-        let x = plot.x + c as f32 * cw;
+    let rh = plot.h / rows as f32;
+    let cw = (step / span) as f32 * plot.w;
+    let level =
+        |db: f32| (((db - top - FLOOR_DB) / -FLOOR_DB).clamp(0.0, 1.0) * STEPS as f32) as usize;
+    for i in first..=last {
+        let Some(col) = g.columns.get(&i) else {
+            continue;
+        };
+        let x = plot.x + ((i as f64 * step - step / 2.0 - v0) / span) as f32 * plot.w;
         // Rows of the same shade are drawn as one rectangle.
         let mut r = 0;
-        while r < g.rows {
-            let q = (col[r] * STEPS as f32) as usize;
+        while r < rows {
+            let q = level(col[r]);
             let mut end = r + 1;
-            while end < g.rows && (col[end] * STEPS as f32) as usize == q {
+            while end < rows && level(col[end]) == q {
                 end += 1;
             }
             if q > 2 {
