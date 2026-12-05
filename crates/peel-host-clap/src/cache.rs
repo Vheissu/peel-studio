@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::error::ClapError;
@@ -34,7 +35,9 @@ struct Fingerprint {
 }
 
 fn fingerprint(path: &Path) -> Option<Fingerprint> {
-    let binary = resolve_binary(path).ok()?;
+    // The binary inside a bundle, or the path itself for a layout this
+    // does not know (another format's bundle).
+    let binary = resolve_binary(path).unwrap_or_else(|_| path.to_path_buf());
     let meta = std::fs::metadata(binary).ok()?;
     let modified = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
     Some(Fingerprint {
@@ -44,29 +47,36 @@ fn fingerprint(path: &Path) -> Option<Fingerprint> {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-enum Outcome {
-    Plugins(Vec<ClapPluginInfo>),
+enum Outcome<T> {
+    Plugins(Vec<T>),
     Failed(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-struct Entry {
+struct Entry<T> {
     fingerprint: Fingerprint,
-    outcome: Outcome,
+    outcome: Outcome<T>,
 }
 
-/// What earlier scans found, file by file.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct ScanCache {
+/// What earlier scans found, file by file. `T` describes one plugin: CLAP
+/// plugins by default, or another format's.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ScanCache<T = ClapPluginInfo> {
     format: u32,
     /// The host version that wrote it: another version may record plugins
     /// differently, so it scans afresh.
     host: String,
-    files: BTreeMap<PathBuf, Entry>,
+    files: BTreeMap<PathBuf, Entry<T>>,
 }
 
-impl ScanCache {
-    fn empty() -> ScanCache {
+impl<T: Clone + Serialize + DeserializeOwned> Default for ScanCache<T> {
+    fn default() -> ScanCache<T> {
+        ScanCache::empty()
+    }
+}
+
+impl<T: Clone + Serialize + DeserializeOwned> ScanCache<T> {
+    fn empty() -> ScanCache<T> {
         ScanCache {
             format: FORMAT,
             host: env!("CARGO_PKG_VERSION").to_string(),
@@ -76,10 +86,10 @@ impl ScanCache {
 
     /// Reads a cache written by [`save`](Self::save). A missing, damaged or
     /// outdated file gives an empty cache, so everything is scanned.
-    pub fn load(path: &Path) -> ScanCache {
+    pub fn load(path: &Path) -> ScanCache<T> {
         std::fs::read(path)
             .ok()
-            .and_then(|bytes| serde_json::from_slice::<ScanCache>(&bytes).ok())
+            .and_then(|bytes| serde_json::from_slice::<ScanCache<T>>(&bytes).ok())
             .filter(|c| c.format == FORMAT && c.host == env!("CARGO_PKG_VERSION"))
             .unwrap_or_else(ScanCache::empty)
     }
@@ -166,9 +176,9 @@ impl ScanCache {
         &mut self,
         dirs: &[PathBuf],
         marker: &Path,
-        mut scan_one: impl FnMut(&Path) -> Result<Vec<ClapPluginInfo>, ClapError>,
-    ) -> ScanReport {
-        self.scan(dirs, |file| {
+        mut scan_one: impl FnMut(&Path) -> Result<Vec<T>, ClapError>,
+    ) -> ScanReport<T> {
+        self.scan_files(candidate_files(dirs), |file| {
             let noted = std::fs::write(marker, file.as_os_str().as_encoded_bytes()).is_ok();
             let result = scan_one(file);
             if noted {
@@ -185,10 +195,19 @@ impl ScanCache {
     pub fn scan(
         &mut self,
         dirs: &[PathBuf],
-        mut scan_one: impl FnMut(&Path) -> Result<Vec<ClapPluginInfo>, ClapError>,
-    ) -> ScanReport {
+        scan_one: impl FnMut(&Path) -> Result<Vec<T>, ClapError>,
+    ) -> ScanReport<T> {
+        self.scan_files(candidate_files(dirs), scan_one)
+    }
+
+    /// [`scan`](Self::scan) over a list of files found some other way (for
+    /// another plugin format).
+    pub fn scan_files(
+        &mut self,
+        files: Vec<PathBuf>,
+        mut scan_one: impl FnMut(&Path) -> Result<Vec<T>, ClapError>,
+    ) -> ScanReport<T> {
         let mut report = ScanReport::default();
-        let files = candidate_files(dirs);
         self.files.retain(|path, _| files.contains(path));
         for file in files {
             let print = fingerprint(&file);

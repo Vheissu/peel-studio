@@ -43,14 +43,26 @@ pub struct ScanFailure {
     pub quarantined: bool,
 }
 
-/// Everything a scan found and everything it could not read.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct ScanReport {
-    pub plugins: Vec<ClapPluginInfo>,
+/// Everything a scan found and everything it could not read. `T` is what
+/// a plugin is described by: CLAP plugins by default, or another format's
+/// when the same machinery scans it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ScanReport<T = ClapPluginInfo> {
+    pub plugins: Vec<T>,
     pub failures: Vec<ScanFailure>,
     /// Files answered from a [`crate::ScanCache`] without being run.
     #[serde(default)]
     pub from_cache: usize,
+}
+
+impl<T> Default for ScanReport<T> {
+    fn default() -> ScanReport<T> {
+        ScanReport {
+            plugins: Vec::new(),
+            failures: Vec::new(),
+            from_cache: 0,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

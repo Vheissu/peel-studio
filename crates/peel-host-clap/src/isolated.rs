@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::error::ClapError;
@@ -26,8 +27,8 @@ use crate::scan::{ScanFailure, ScanReport, candidate_files, scan_file};
 const RESULT_PREFIX: &str = "PEEL-CLAP-SCAN ";
 
 #[derive(Serialize, Deserialize)]
-enum WorkerMessage {
-    Plugins(Vec<ClapPluginInfo>),
+enum WorkerMessage<T> {
+    Plugins(Vec<T>),
     Error(String),
 }
 
@@ -39,9 +40,15 @@ pub fn run_scan_worker(mut args: impl Iterator<Item = OsString>) -> ExitCode {
         eprintln!("usage: peel-clap-scan <file.clap>");
         return ExitCode::from(64);
     };
-    let message = match scan_file(Path::new(&path)) {
+    serve_scan(scan_file(Path::new(&path)).map_err(|e| e.to_string()))
+}
+
+/// Prints the result line for a scan done in this worker process, for any
+/// plugin format, and returns the worker's exit status.
+pub fn serve_scan<T: Serialize>(result: Result<Vec<T>, String>) -> ExitCode {
+    let message = match result {
         Ok(plugins) => WorkerMessage::Plugins(plugins),
-        Err(e) => WorkerMessage::Error(e.to_string()),
+        Err(e) => WorkerMessage::Error(e),
     };
     match serde_json::to_string(&message) {
         Ok(json) => {
@@ -88,7 +95,19 @@ pub fn scan_file_isolated(
     file: &Path,
     timeout: Duration,
 ) -> Result<Vec<ClapPluginInfo>, ClapError> {
+    scan_file_isolated_as(scanner, &[], file, timeout)
+}
+
+/// [`scan_file_isolated`] for any plugin format: `flags` go before the
+/// file (`--vst3`, say) and the worker's result is read as `T`.
+pub fn scan_file_isolated_as<T: DeserializeOwned>(
+    scanner: &Path,
+    flags: &[&str],
+    file: &Path,
+    timeout: Duration,
+) -> Result<Vec<T>, ClapError> {
     let mut child = Command::new(scanner)
+        .args(flags)
         .arg(file)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -142,7 +161,7 @@ pub fn scan_file_isolated(
         .rev()
         .find_map(|line| line.strip_prefix(RESULT_PREFIX))
         .ok_or_else(|| ClapError::Scanner("the scanner printed no result".into()))?;
-    match serde_json::from_str::<WorkerMessage>(json)
+    match serde_json::from_str::<WorkerMessage<T>>(json)
         .map_err(|e| ClapError::Scanner(format!("unreadable scanner result: {e}")))?
     {
         WorkerMessage::Plugins(plugins) => Ok(plugins),

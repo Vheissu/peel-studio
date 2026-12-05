@@ -116,7 +116,10 @@ pub use gui::{ClapGuiSize, ClapGuiSupport, ClapWindow};
 pub use handle::{ClapHandle, ClapStats};
 pub use info::{ClapPluginInfo, ClapRole};
 pub use instance::IdleReport;
-pub use isolated::{default_scanner_path, run_scan_worker, scan_file_isolated, scan_isolated};
+pub use isolated::{
+    default_scanner_path, run_scan_worker, scan_file_isolated, scan_file_isolated_as,
+    scan_isolated, serve_scan,
+};
 pub use scan::{
     ScanFailure, ScanReport, candidate_files, scan, scan_file, scan_paths, search_paths,
 };

@@ -18,3 +18,4 @@ serde.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
+peel-host-clap = { path = "../peel-host-clap" }
