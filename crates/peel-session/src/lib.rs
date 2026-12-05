@@ -250,7 +250,10 @@ pub struct Session {
     region_job: Option<regions::RegionJob>,
     /// A clip whose regions become an instrument once its pitch analysis
     /// is ready.
-    instrument_wait: Option<(Id, std::time::Instant)>,
+    /// Regions waiting for their pitches to become an instrument: the
+    /// file, since when, and whether unpitched regions become a sliced
+    /// Sampler instead (files joined from a drop, such as drum hits).
+    instrument_wait: Option<(Id, std::time::Instant, bool)>,
     /// A Sampler added once its regions' pitches were found, for the
     /// editor to select.
     new_instrument: Option<Id>,

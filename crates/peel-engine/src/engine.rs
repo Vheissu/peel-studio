@@ -682,6 +682,7 @@ impl Engine {
                 self.transport.count_in = None;
                 if !self.transport.playing {
                     self.transport.playing = true;
+                    self.transport_started();
                     let pos = self.start_beat(self.transport.position, true);
                     self.transport.position = pos;
                     self.anchor(pos);
@@ -1524,6 +1525,12 @@ impl Engine {
 
     /// Clicks the count-in beats inside `[block_start, block_end)`, or starts
     /// playback when the count has reached `block_start`.
+    fn transport_started(&mut self) {
+        for dev in self.slots.iter_mut().flatten() {
+            dev.transport_started();
+        }
+    }
+
     fn run_count_in(&mut self, block_start: i64, block_end: i64) {
         let Some(mut c) = self.transport.count_in else {
             return;
@@ -1531,6 +1538,7 @@ impl Engine {
         if block_start >= c.start {
             self.transport.count_in = None;
             self.transport.playing = true;
+            self.transport_started();
             self.transport.position = c.beat;
             self.anchor(c.beat);
             self.transport.next_click = ceil_beat(c.beat);

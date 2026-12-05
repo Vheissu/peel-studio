@@ -507,8 +507,6 @@ pub(crate) struct Sampler {
     round_robin: usize,
     /// Each key's next turn among its round-robin recordings.
     turns: [u32; 128],
-    /// The transport was playing at the last block.
-    was_playing: bool,
     start: f32,
     reverse: bool,
     gate_mode: bool,
@@ -547,7 +545,6 @@ impl Sampler {
             key_map: KeyMap::Pitch,
             round_robin: 1,
             turns: [0; 128],
-            was_playing: false,
             start: 0.0,
             reverse: false,
             gate_mode: false,
@@ -892,13 +889,10 @@ impl Synth for Sampler {
         std::mem::replace(&mut self.sample, sample)
     }
 
-    fn transport(&mut self, playing: bool) {
-        // Round-robin turns start over with playback, so a song plays the
-        // same takes each time.
-        if playing && !self.was_playing {
-            self.turns = [0; 128];
-        }
-        self.was_playing = playing;
+    fn transport_started(&mut self) {
+        // Round-robin turns start over with playback, so a song played from
+        // the same place plays the same takes.
+        self.turns = [0; 128];
     }
 
     fn set_slices(&mut self, slices: Option<Slices>) -> Option<Slices> {

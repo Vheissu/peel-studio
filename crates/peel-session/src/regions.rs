@@ -163,6 +163,15 @@ pub(crate) fn region_pitch(
     start: f64,
     end: f64,
 ) -> Option<f32> {
+    yin_pitch(buf, start, end).or_else(|| detector_pitch(track, buf, start, end))
+}
+
+fn detector_pitch(
+    track: &peel_effects::melody::PitchTrack,
+    buf: &peel_media::SampleBuffer,
+    start: f64,
+    end: f64,
+) -> Option<f32> {
     let sr = f64::from(track.sample_rate);
     let a = ((start + ATTACK_SKIP_S) * sr) as i64;
     let b = (end * sr) as i64;
@@ -312,17 +321,17 @@ impl Session {
     /// instrument arrives later with a notice. One undo step.
     pub fn regions_to_instrument(&mut self, clip: Id) -> Result<Option<Id>, String> {
         let asset = self.clip_asset(clip)?;
-        self.asset_to_instrument(asset)
+        self.asset_to_instrument(asset, false)
     }
 
-    fn asset_to_instrument(&mut self, asset: Id) -> Result<Option<Id>, String> {
+    fn asset_to_instrument(&mut self, asset: Id, slices: bool) -> Result<Option<Id>, String> {
         if crate::asset_regions(self.project(), Some(asset)).is_empty() {
             return Err("Add regions first, or slice at transients".into());
         }
         match self.pitch_analysis(asset) {
-            Some(a) => self.finish_instrument(asset, &a.track).map(Some),
+            Some(a) => self.finish_instrument(asset, &a.track, slices).map(Some),
             None => {
-                self.instrument_wait = Some((asset, std::time::Instant::now()));
+                self.instrument_wait = Some((asset, std::time::Instant::now(), slices));
                 Ok(None)
             }
         }
@@ -407,7 +416,7 @@ impl Session {
         let file = self.asset_path(&asset);
         self.doc.edit("Join files", |p| p.assets.push(asset));
         self.samples.request(id, file, self.engine.sample_rate());
-        self.asset_to_instrument(id)
+        self.asset_to_instrument(id, true)
     }
 
     /// True while regions wait for their pitches to become an instrument.
@@ -421,7 +430,7 @@ impl Session {
     }
 
     pub(crate) fn poll_instrument_wait(&mut self) {
-        let Some((asset, since)) = self.instrument_wait else {
+        let Some((asset, since, slices)) = self.instrument_wait else {
             return;
         };
         if self.project().asset(asset).is_none() {
@@ -438,10 +447,22 @@ impl Session {
             return;
         };
         self.instrument_wait = None;
-        match self.finish_instrument(asset, &a.track) {
+        match self.finish_instrument(asset, &a.track, slices) {
             Ok(ch) => {
                 self.new_instrument = Some(ch);
-                self.notify("Added a Sampler that plays the regions by pitch", false);
+                let zones = self
+                    .project()
+                    .channel(ch)
+                    .and_then(|c| c.device.params.get("sample.slice").copied())
+                    == Some(2.0);
+                self.notify(
+                    if zones {
+                        "Added a Sampler that plays the regions by pitch"
+                    } else {
+                        "No pitches found: added a Sampler with a file on each key from C2"
+                    },
+                    false,
+                );
             }
             Err(e) => self.notify(e, true),
         }
@@ -465,6 +486,7 @@ impl Session {
         &mut self,
         asset: Id,
         track: &peel_effects::melody::PitchTrack,
+        slices: bool,
     ) -> Result<Id, String> {
         let buf = self
             .samples
@@ -477,7 +499,7 @@ impl Session {
             .filter_map(|m| Some((m.id, region_pitch(track, &buf, m.start, m.end?))))
             .collect();
         let pitched: Vec<f32> = pitches.iter().filter_map(|p| p.1).collect();
-        if pitched.is_empty() {
+        if pitched.is_empty() && !slices {
             return Err("No pitched notes found in the regions".into());
         }
         if self.project().mixer.tracks.len() >= peel_engine::MAX_TRACKS {
@@ -488,6 +510,22 @@ impl Session {
             .rsplit_once('.')
             .map_or(a.name.as_str(), |(s, _)| s)
             .to_string();
+        if pitched.is_empty() {
+            // Hits, not notes: one file on each key from C2, ringing out.
+            let name = stem
+                .strip_suffix(" instrument")
+                .unwrap_or(&stem)
+                .to_string();
+            let ch = self.doc.edit("Files to instrument", |p| {
+                let mut dev = crate::template::device("peel.sampler", None);
+                dev.sample = Some(asset);
+                dev.params.insert("sample.slice".into(), 1.0);
+                let k = p.channels.len();
+                crate::template::add_channel(p, &format!("{name} kit"), k * 5 + 2, dev, 36)
+            });
+            self.sync();
+            return Ok(ch);
+        }
         // The step key plays the zone nearest middle C.
         let step = pitched
             .iter()

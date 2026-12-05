@@ -591,8 +591,8 @@ pub fn draw(ui: &mut Ui, r: Rect, tools: Rect, s: &mut Session, ws: &mut Workspa
     if !ws.rack_drop.is_empty() {
         let n = ws.rack_drop.len();
         let items = [
-            MenuItem::new(format!("A channel for each of the {n} files")),
-            MenuItem::new("One instrument, mapped by pitch"),
+            MenuItem::new(format!("{n} channels")),
+            MenuItem::new("One instrument"),
         ];
         let at = ws.rack_drop_at;
         match ui.menu(drop_menu, at, &items) {

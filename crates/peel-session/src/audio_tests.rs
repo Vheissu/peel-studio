@@ -2033,23 +2033,28 @@ fn region_pitch_finds_real_guitar_and_bass_notes() {
     // Recorded notes shipped with the app, named by their sounding MIDI
     // note: from a five-string bass's low B (31 Hz) to the guitar's C#6.
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/strings/recorded");
-    for (kind, root) in [
-        ("bass-pick", 23u8),
-        ("bass-pick", 32),
-        ("bass-pick", 41),
-        ("bass-pick", 62),
-        ("guitar-sustain", 40),
-        ("guitar-sustain", 64),
-        ("guitar-sustain", 76),
-        ("guitar-sustain", 85),
+    for (kind, root, take) in [
+        ("bass-pick", 23u8, "1-1"),
+        ("bass-pick", 32, "1-1"),
+        // The voice detector heard these low takes wrong over their whole
+        // length (it starts at 80 Hz).
+        ("bass-pick", 32, "1-2"),
+        ("bass-pick", 32, "2-1"),
+        ("bass-pick", 38, "1-3"),
+        ("bass-pick", 41, "1-1"),
+        ("bass-pick", 62, "1-1"),
+        ("guitar-sustain", 40, "1-1"),
+        ("guitar-sustain", 64, "1-1"),
+        ("guitar-sustain", 76, "1-1"),
+        ("guitar-sustain", 85, "1-1"),
     ] {
-        let buf = peel_media::decode_file(dir.join(format!("{kind}-{root}-1-1.wav"))).unwrap();
-        let secs = (buf.frames() as f64 / f64::from(buf.sample_rate)).min(2.0);
+        let buf = peel_media::decode_file(dir.join(format!("{kind}-{root}-{take}.wav"))).unwrap();
+        let secs = buf.frames() as f64 / f64::from(buf.sample_rate);
         let track = crate::export::pitch_track(&buf);
         let got = crate::regions::region_pitch(&track, &buf, 0.0, secs);
         assert!(
             got.is_some_and(|p| (p - f32::from(root)).abs() < 0.1),
-            "{kind} {root}: {got:?}"
+            "{kind} {root} {take}: {got:?}"
         );
     }
 }
@@ -2151,4 +2156,26 @@ fn files_join_into_an_instrument_with_layers_and_round_robins() {
         peak(seg(4)),
         peak(seg(0))
     );
+}
+
+#[test]
+fn joined_drum_hits_become_a_kit_on_keys_from_c2() {
+    let dir = Scratch::new();
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/drums/big-rusty");
+    let paths: Vec<_> = ["kick-1-1", "snare-1-1", "closed-hat-2-1"]
+        .iter()
+        .map(|n| src.join(format!("{n}.wav")))
+        .collect();
+    let mut s = session();
+    s.set_recordings_dir(Some(dir.path("rec")));
+    let _ = s.files_to_instrument(&paths).unwrap();
+    wait(&mut s, "pitches", |s| !s.instrument_busy());
+    let ch = s.take_new_instrument().expect("a Sampler");
+    let c = s.project().channel(ch).unwrap();
+    assert_eq!(c.name, "kick-1-1 kit");
+    assert_eq!(c.device.params.get("sample.slice"), Some(&1.0));
+    let marks = &s.project().asset(c.device.sample.unwrap()).unwrap().markers;
+    assert_eq!(marks.len(), 3);
+    assert!(marks.iter().all(|m| m.pitch.is_none()));
+    assert_eq!(s.doc.undo_label(), Some("Files to instrument"));
 }

@@ -123,6 +123,11 @@ pub trait Device: Send {
     /// Clears voices, delay lines and envelopes without allocating.
     fn reset(&mut self);
 
+    /// The transport started playing. Called on the audio thread for every
+    /// installed device, processed or idle, so state that should repeat
+    /// with each play (round-robin turns, say) can start over.
+    fn transport_started(&mut self) {}
+
     /// Sets a parameter's plain value. Unknown ids are ignored. Values are
     /// clamped to the descriptor range by the device.
     fn set_param(&mut self, id: ParamId, value: f32);

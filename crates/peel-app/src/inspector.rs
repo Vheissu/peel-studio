@@ -677,9 +677,14 @@ pub(crate) fn device_panel(
                 .choices
                 .iter()
                 .all(|c| ui.measure(c, t.label).x + 10.0 <= cell_w);
+            // Round Robin only works on zones: shown dimmed otherwise, and
+            // still settable ahead of switching.
+            let inert = p.key == "sample.rr"
+                && dev.params.get("sample.slice").map_or(0.0, |v| v.round()) != 2.0;
             if p.choices.len() <= 5 && fits {
                 let mut rr = row;
                 prop_label(ui, &mut rr, p.name);
+                let seg = rr;
                 if ui.segmented(W::new(("choice", dev.id, p.id)), rr, &short, &mut sel) {
                     s.set_param(
                         dev.id,
@@ -689,11 +694,21 @@ pub(crate) fn device_panel(
                     );
                     s.doc.end_gesture();
                 }
+                if inert {
+                    ui.scene.rect(seg, 3.0, t.bg.with_alpha(0.72));
+                }
             } else {
                 let id = W::new(("choice-menu", dev.id, p.id));
                 let mut rr = row;
                 prop_label(ui, &mut rr, p.name);
-                let resp = ui.dropdown(id, rr, &s.param_text(dev.id, p, value), p.name);
+                let mut text = s.param_text(dev.id, p, value);
+                if inert {
+                    text = format!("{text} · Zones only");
+                }
+                let resp = ui.dropdown(id, rr, &text, p.name);
+                if inert {
+                    ui.tooltip(&resp, "Works when Keys is Zones");
+                }
                 if resp.clicked {
                     ui.open_popup(id.with("m"), rr);
                 }

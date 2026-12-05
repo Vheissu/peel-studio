@@ -64,6 +64,8 @@ pub struct Gate {
     rendered: u64,
     log: Option<Log>,
     pub resets: Arc<AtomicUsize>,
+    /// Times the transport started.
+    pub starts: Arc<AtomicUsize>,
 }
 
 impl Gate {
@@ -75,6 +77,7 @@ impl Gate {
             rendered: 0,
             log: None,
             resets: Arc::new(AtomicUsize::new(0)),
+            starts: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -100,6 +103,10 @@ impl Device for Gate {
         self.voices = [None; 64];
         self.poison = false;
         self.resets.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn transport_started(&mut self) {
+        self.starts.fetch_add(1, Ordering::Relaxed);
     }
 
     fn set_param(&mut self, id: ParamId, value: f32) {

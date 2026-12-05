@@ -230,11 +230,11 @@ and type a name such as G2 or a MIDI number, or **Clear note** to leave
 the region out of the zones.
 
 Sample sets often come as one file per note. Drop several audio files on
-the Channel Rack together and choose **One instrument, mapped by
-pitch**: Peel joins them into one recording (saved where recordings go),
+the Channel Rack together and choose **One instrument**: Peel joins them into one recording (saved where recordings go),
 with a region per file named after it, and makes an instrument of them
-as above. **A channel for each of the files** adds a Sampler per file
-instead.
+as above, mapped by pitch. Files without a pitch, such as drum hits,
+become a kit instead: a Sampler with one file on each key from C2.
+Choosing the channels instead adds a Sampler per file.
 
 **Regions to clips** makes a clip of each region along the lane, **Regions to
 samplers** adds a Sampler channel playing each one, and **Export
