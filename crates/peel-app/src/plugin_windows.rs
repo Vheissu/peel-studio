@@ -324,6 +324,15 @@ pub fn header_button(
 ) {
     let t = ui.theme.clone();
     let Some(handle) = s.clap_handle(device) else {
+        if s.plugin_handle(device).is_some() {
+            ui.text(
+                top.cut_right(220.0),
+                "VST3 windows are not supported yet",
+                t.caption,
+                t.text_faint,
+                peel_ui::Align::End,
+            );
+        }
         return;
     };
     if !windows.support_of(handle).any() {

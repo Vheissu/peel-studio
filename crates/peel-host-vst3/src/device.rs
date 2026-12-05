@@ -287,6 +287,8 @@ pub struct Vst3Device {
     max_block: usize,
     offline: bool,
     samples: i64,
+    /// Keys held down, so all of them can be let go at once.
+    held: [bool; 128],
     latency: u32,
     tail: Option<f32>,
 }
@@ -457,6 +459,7 @@ impl Vst3Device {
             max_block,
             offline: false,
             samples: 0,
+            held: [false; 128],
             latency: 0,
             tail: Some(0.0),
         };
@@ -520,11 +523,34 @@ impl Vst3Device {
         Ok(())
     }
 
-    fn event(&self, offset: u32, kind: &EventKind) {
+    fn note_off(&self, offset: u32, key: u8, velocity: f32) {
+        let mut e: Event = unsafe { std::mem::zeroed() };
+        e.sampleOffset = offset as i32;
+        e.r#type = Event_::EventTypes_::kNoteOffEvent as u16;
+        e.__field0.noteOff = NoteOffEvent {
+            channel: 0,
+            pitch: i16::from(key),
+            velocity,
+            noteId: -1,
+            tuning: 0.0,
+        };
+        self.events.push(e);
+    }
+
+    fn event(&mut self, offset: u32, kind: &EventKind) {
         let mut e: Event = unsafe { std::mem::zeroed() };
         e.sampleOffset = offset as i32;
         match *kind {
+            EventKind::AllNotesOff | EventKind::AllSoundOff => {
+                for key in 0..128u8 {
+                    if std::mem::take(&mut self.held[usize::from(key)]) {
+                        self.note_off(offset, key, 0.0);
+                    }
+                }
+                return;
+            }
             EventKind::NoteOn { key, velocity, .. } => {
+                self.held[usize::from(key & 127)] = true;
                 e.r#type = Event_::EventTypes_::kNoteOnEvent as u16;
                 e.__field0.noteOn = NoteOnEvent {
                     channel: 0,
@@ -536,14 +562,9 @@ impl Vst3Device {
                 };
             }
             EventKind::NoteOff { key, velocity, .. } => {
-                e.r#type = Event_::EventTypes_::kNoteOffEvent as u16;
-                e.__field0.noteOff = NoteOffEvent {
-                    channel: 0,
-                    pitch: i16::from(key),
-                    velocity,
-                    noteId: -1,
-                    tuning: 0.0,
-                };
+                self.held[usize::from(key & 127)] = false;
+                self.note_off(offset, key, velocity);
+                return;
             }
             EventKind::Param { id, value } => {
                 if let Some(slot) = self.shared.slot(id) {
@@ -559,170 +580,14 @@ impl Vst3Device {
     }
 }
 
-/// Asks for stereo main buses and returns each bus's channel count, with
-/// buses beyond the main ones switched off.
-fn arrange(inst: &Instance) -> (Vec<usize>, Vec<usize>) {
-    let audio = MediaTypes_::kAudio as MediaType;
-    let count = |dir| unsafe { inst.component.getBusCount(audio, dir as BusDirection) }.max(0);
-    let (ins, outs) = (
-        count(BusDirections_::kInput),
-        count(BusDirections_::kOutput),
-    );
-    unsafe {
-        for (dir, n) in [
-            (BusDirections_::kInput, ins),
-            (BusDirections_::kOutput, outs),
-        ] {
-            for i in 0..n {
-                inst.component
-                    .activateBus(audio, dir as BusDirection, i, u8::from(i == 0));
-            }
-        }
-        let events = MediaTypes_::kEvent as MediaType;
-        for i in 0..inst
-            .component
-            .getBusCount(events, BusDirections_::kInput as BusDirection)
-            .max(0)
-        {
-            inst.component.activateBus(
-                events,
-                BusDirections_::kInput as BusDirection,
-                i,
-                u8::from(i == 0),
-            );
-        }
-    }
-    let current = |dir, n: i32| -> Vec<SpeakerArrangement> {
-        (0..n)
-            .map(|i| {
-                let mut a: SpeakerArrangement = 0;
-                unsafe {
-                    inst.processor
-                        .getBusArrangement(dir as BusDirection, i, &mut a)
-                };
-                a
-            })
-            .collect()
-    };
-    let mut want_in = current(BusDirections_::kInput, ins);
-    let mut want_out = current(BusDirections_::kOutput, outs);
-    if let Some(a) = want_in.first_mut() {
-        *a = SpeakerArr::kStereo;
-    }
-    if let Some(a) = want_out.first_mut() {
-        *a = SpeakerArr::kStereo;
-    }
-    // A plugin that will not take stereo keeps its own layout (mono, say),
-    // which processing adapts to.
-    unsafe {
-        inst.processor
-            .setBusArrangements(want_in.as_mut_ptr(), ins, want_out.as_mut_ptr(), outs);
-    }
-    let channels = |dir, n| {
-        current(dir, n)
-            .into_iter()
-            .map(channels_of)
-            .collect::<Vec<_>>()
-    };
-    (
-        channels(BusDirections_::kInput, ins),
-        channels(BusDirections_::kOutput, outs),
-    )
-}
-
-/// The controller's parameters worth offering: not hidden, not read-only.
-fn read_params(controller: &ComPtr<IEditController>, count: i32) -> Vec<ParamSpec> {
-    use ParameterInfo_::ParameterFlags_::*;
-    let mut out = Vec::new();
-    for i in 0..count.min(MAX_PARAMS) {
-        let mut p: ParameterInfo = unsafe { std::mem::zeroed() };
-        if unsafe { controller.getParameterInfo(i, &mut p) } != kResultOk {
-            continue;
-        }
-        if p.flags & (kIsHidden | kIsReadOnly) as i32 != 0 {
-            continue;
-        }
-        let steps = p.stepCount.max(0);
-        let choices = if steps > 0 && steps < MAX_CHOICES {
-            (0..=steps)
-                .map(|s| {
-                    let mut text: String128 = [0; 128];
-                    let norm = f64::from(s) / f64::from(steps);
-                    if unsafe { controller.getParamStringByValue(p.id, norm, &mut text) }
-                        == kResultOk
-                    {
-                        wide(&text)
-                    } else {
-                        s.to_string()
-                    }
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let default = if steps > 0 {
-            (p.defaultNormalizedValue * f64::from(steps)).round() as f32
-        } else {
-            p.defaultNormalizedValue.clamp(0.0, 1.0) as f32
-        };
-        let title = wide(&p.title);
-        out.push(ParamSpec {
-            id: p.id,
-            name: if title.is_empty() {
-                p.id.to_string()
-            } else {
-                title
-            },
-            group: String::new(),
-            steps,
-            default,
-            automatable: p.flags & kCanAutomate as i32 != 0,
-            choices,
-        });
-    }
-    out
-}
-
-impl Device for Vst3Device {
-    fn descriptor(&self) -> &'static DeviceDescriptor {
-        self.descriptor
-    }
-
-    fn prepare(&mut self, sample_rate: f32, max_block: usize) {
-        self.sample_rate = sample_rate;
-        self.max_block = max_block;
-        if let Err(e) = self.start() {
-            log::warn!("{e}");
-        }
-    }
-
-    fn reset(&mut self) {
-        if self.inst.active.load(Ordering::Acquire) {
-            unsafe {
-                self.inst.processor.setProcessing(0);
-                self.inst.processor.setProcessing(1);
-            }
-        }
-    }
-
-    fn set_param(&mut self, id: ParamId, value: f32) {
-        if let Some(slot) = self.shared.slot(id) {
-            slot.set(slot.norm(value), TO_CONTROLLER | TO_PROCESSOR);
-            self.shared.to_processor.store(true, Ordering::Release);
-        }
-    }
-
-    fn param(&self, id: ParamId) -> f32 {
-        match self.shared.slot(id) {
-            Some(slot) => slot.plain(slot.get()),
-            None => self.descriptor.param(id).map_or(0.0, |p| p.default),
-        }
-    }
-
-    fn process(
+impl Vst3Device {
+    /// Processes one block of at most `max_block` frames; `events` are
+    /// those inside it, with offsets counted from `base`.
+    fn render(
         &mut self,
         ctx: &ProcessContext,
         events: &[DeviceEvent],
+        base: u32,
         left: &mut [f32],
         right: &mut [f32],
     ) {
@@ -743,7 +608,15 @@ impl Device for Vst3Device {
             }
         }
         for e in events {
-            self.event(e.offset.min(frames.saturating_sub(1) as u32), &e.kind);
+            if matches!(e.kind, EventKind::AllSoundOff) {
+                // A panic also clears tails.
+                self.reset();
+            }
+            let at = e
+                .offset
+                .saturating_sub(base)
+                .min(frames.saturating_sub(1) as u32);
+            self.event(at, &e.kind);
         }
         // Main input from the track; other inputs silent.
         for (b, bus) in self.inputs.data.iter_mut().enumerate() {
@@ -838,6 +711,202 @@ impl Device for Vst3Device {
             }
         });
         self.samples += frames as i64;
+    }
+}
+
+/// Asks for stereo main buses and returns each bus's channel count, with
+/// buses beyond the main ones switched off.
+fn arrange(inst: &Instance) -> (Vec<usize>, Vec<usize>) {
+    let audio = MediaTypes_::kAudio as MediaType;
+    let count = |dir| unsafe { inst.component.getBusCount(audio, dir as BusDirection) }.max(0);
+    let (ins, outs) = (
+        count(BusDirections_::kInput),
+        count(BusDirections_::kOutput),
+    );
+    unsafe {
+        for (dir, n) in [
+            (BusDirections_::kInput, ins),
+            (BusDirections_::kOutput, outs),
+        ] {
+            for i in 0..n {
+                inst.component
+                    .activateBus(audio, dir as BusDirection, i, u8::from(i == 0));
+            }
+        }
+        let events = MediaTypes_::kEvent as MediaType;
+        for i in 0..inst
+            .component
+            .getBusCount(events, BusDirections_::kInput as BusDirection)
+            .max(0)
+        {
+            inst.component.activateBus(
+                events,
+                BusDirections_::kInput as BusDirection,
+                i,
+                u8::from(i == 0),
+            );
+        }
+    }
+    let current = |dir, n: i32| -> Vec<SpeakerArrangement> {
+        (0..n)
+            .map(|i| {
+                let mut a: SpeakerArrangement = 0;
+                unsafe {
+                    inst.processor
+                        .getBusArrangement(dir as BusDirection, i, &mut a)
+                };
+                a
+            })
+            .collect()
+    };
+    let mut want_in = current(BusDirections_::kInput, ins);
+    let mut want_out = current(BusDirections_::kOutput, outs);
+    if let Some(a) = want_in.first_mut() {
+        *a = SpeakerArr::kStereo;
+    }
+    if let Some(a) = want_out.first_mut() {
+        *a = SpeakerArr::kStereo;
+    }
+    // A plugin that will not take stereo keeps its own layout (mono, say),
+    // which processing adapts to.
+    unsafe {
+        inst.processor
+            .setBusArrangements(want_in.as_mut_ptr(), ins, want_out.as_mut_ptr(), outs);
+    }
+    let channels = |dir, n| {
+        current(dir, n)
+            .into_iter()
+            .map(channels_of)
+            .collect::<Vec<_>>()
+    };
+    (
+        channels(BusDirections_::kInput, ins),
+        channels(BusDirections_::kOutput, outs),
+    )
+}
+
+/// The controller's parameters worth offering: not hidden, not read-only,
+/// and not program changes, which would load a program over the state a
+/// project restores when the saved values are sent again.
+fn read_params(controller: &ComPtr<IEditController>, count: i32) -> Vec<ParamSpec> {
+    use ParameterInfo_::ParameterFlags_::*;
+    let mut out = Vec::new();
+    for i in 0..count.min(MAX_PARAMS) {
+        let mut p: ParameterInfo = unsafe { std::mem::zeroed() };
+        if unsafe { controller.getParameterInfo(i, &mut p) } != kResultOk {
+            continue;
+        }
+        if p.flags & (kIsHidden | kIsReadOnly | kIsProgramChange) as i32 != 0 {
+            continue;
+        }
+        let steps = p.stepCount.max(0);
+        let choices = if steps > 0 && steps < MAX_CHOICES {
+            (0..=steps)
+                .map(|s| {
+                    let mut text: String128 = [0; 128];
+                    let norm = f64::from(s) / f64::from(steps);
+                    if unsafe { controller.getParamStringByValue(p.id, norm, &mut text) }
+                        == kResultOk
+                    {
+                        wide(&text)
+                    } else {
+                        s.to_string()
+                    }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let default = if steps > 0 {
+            (p.defaultNormalizedValue * f64::from(steps)).round() as f32
+        } else {
+            p.defaultNormalizedValue.clamp(0.0, 1.0) as f32
+        };
+        let title = wide(&p.title);
+        out.push(ParamSpec {
+            id: p.id,
+            name: if title.is_empty() {
+                p.id.to_string()
+            } else {
+                title
+            },
+            group: String::new(),
+            steps,
+            default,
+            automatable: p.flags & kCanAutomate as i32 != 0,
+            choices,
+        });
+    }
+    out
+}
+
+impl Device for Vst3Device {
+    fn descriptor(&self) -> &'static DeviceDescriptor {
+        self.descriptor
+    }
+
+    fn prepare(&mut self, sample_rate: f32, max_block: usize) {
+        self.sample_rate = sample_rate;
+        self.max_block = max_block;
+        if let Err(e) = self.start() {
+            log::warn!("{e}");
+        }
+    }
+
+    fn reset(&mut self) {
+        if self.inst.active.load(Ordering::Acquire) {
+            unsafe {
+                self.inst.processor.setProcessing(0);
+                self.inst.processor.setProcessing(1);
+            }
+        }
+    }
+
+    fn set_param(&mut self, id: ParamId, value: f32) {
+        if let Some(slot) = self.shared.slot(id) {
+            slot.set(slot.norm(value), TO_CONTROLLER | TO_PROCESSOR);
+            self.shared.to_processor.store(true, Ordering::Release);
+        }
+    }
+
+    fn param(&self, id: ParamId) -> f32 {
+        match self.shared.slot(id) {
+            Some(slot) => slot.plain(slot.get()),
+            None => self.descriptor.param(id).map_or(0.0, |p| p.default),
+        }
+    }
+
+    fn process(
+        &mut self,
+        ctx: &ProcessContext,
+        events: &[DeviceEvent],
+        left: &mut [f32],
+        right: &mut [f32],
+    ) {
+        // Blocks longer than the plugin was prepared for go in pieces.
+        let frames = left.len().min(right.len());
+        let step = self.max_block.max(1);
+        let mut start = 0;
+        while start < frames {
+            let n = step.min(frames - start);
+            let (lo, hi) = (start as u32, (start + n) as u32);
+            let a = events.partition_point(|e| e.offset < lo);
+            let b = if start + n >= frames {
+                events.len()
+            } else {
+                events.partition_point(|e| e.offset < hi)
+            };
+            let mut piece = *ctx;
+            piece.beat_position += start as f64 / f64::from(ctx.samples_per_beat().max(1.0));
+            self.render(
+                &piece,
+                &events[a..b],
+                lo,
+                &mut left[start..start + n],
+                &mut right[start..start + n],
+            );
+            start += n;
+        }
     }
 
     fn latency(&self) -> u32 {

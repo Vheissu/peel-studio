@@ -193,3 +193,37 @@ fn a_change_made_in_the_controller_reaches_the_project_and_survives_a_reopen() {
     );
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn a_vst3_instrument_plays_its_channel_in_exports() {
+    let dir = fixture::temp_dir("session-instrument");
+    let mut project = template::beat_and_melody();
+    // Only the piano plays, on the test sine.
+    for ch in &mut project.channels {
+        if ch.name == "Piano" {
+            ch.device = DeviceInstance::new(fixture::info("Peel Test Sine").type_id(), 1);
+        } else {
+            ch.muted = true;
+        }
+    }
+    let mut silent = project.clone();
+    for ch in &mut silent.channels {
+        ch.muted = true;
+    }
+    let mut s = Session::new_silent(project);
+    s.set_vst3_plugins(fixture::infos().to_vec());
+    s.tick();
+    assert!(s.missing_devices().is_empty(), "{:?}", s.missing_devices());
+    let played = export(&mut s, &dir.join("sine.wav"));
+    let mut quiet = Session::new_silent(silent);
+    quiet.set_vst3_plugins(fixture::infos().to_vec());
+    quiet.tick();
+    let none = export(&mut quiet, &dir.join("none.wav"));
+    assert!(
+        rms(&played) > 0.01,
+        "the instrument was silent: {}",
+        rms(&played)
+    );
+    assert!(rms(&none) < 1e-4, "{}", rms(&none));
+    std::fs::remove_dir_all(&dir).ok();
+}

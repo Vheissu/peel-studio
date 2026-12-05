@@ -145,3 +145,24 @@ fn an_edit_in_the_controller_reaches_the_processor() {
     let (l, _) = run(&mut dev, &[], 1.0);
     assert!((l[0] - 0.25).abs() < 1e-6, "{}", l[0]);
 }
+
+#[test]
+fn all_notes_off_lets_go_of_every_held_key() {
+    let mut dev = Vst3Device::load(info("Peel Test Sine"), SR, BLOCK).expect("load");
+    let on = |key| DeviceEvent {
+        offset: 0,
+        kind: EventKind::NoteOn {
+            key,
+            velocity: 1.0,
+            voice: u32::from(key),
+        },
+    };
+    let (l, _) = run(&mut dev, &[on(60), on(64)], 0.0);
+    assert!(l.iter().any(|v| v.abs() > 0.3));
+    let all_off = DeviceEvent {
+        offset: 0,
+        kind: EventKind::AllNotesOff,
+    };
+    let (l, _) = run(&mut dev, &[all_off], 0.0);
+    assert!(l.iter().all(|v| *v == 0.0), "a note kept playing");
+}

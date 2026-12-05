@@ -350,7 +350,7 @@ impl IBStreamTrait for MemoryStream {
     unsafe fn seek(&self, offset: int64, mode: int32, result: *mut int64) -> tresult {
         let mut d = lock(&self.data);
         let (bytes, pos) = &mut *d;
-        let base = match mode as u32 {
+        let base = match mode as IBStream_::IStreamSeekMode {
             IBStream_::IStreamSeekMode_::kIBSeekSet => 0,
             IBStream_::IStreamSeekMode_::kIBSeekCur => *pos as i64,
             IBStream_::IStreamSeekMode_::kIBSeekEnd => bytes.len() as i64,
@@ -448,6 +448,9 @@ pub(crate) struct ParamChanges {
     raw: Vec<*mut IParamValueQueue>,
     /// The queues in use this block, in the order first used.
     used: UnsafeCell<Vec<usize>>,
+    /// Whether each queue is in `used`, so adding a point stays constant
+    /// time however many parameters change.
+    in_use: UnsafeCell<Vec<bool>>,
     /// Queue of each parameter, by its index among the parameters.
     index_of: HashMap<ParamID, usize>,
 }
@@ -478,6 +481,7 @@ impl ParamChanges {
             queues,
             raw,
             used: UnsafeCell::new(Vec::with_capacity(ids.len())),
+            in_use: UnsafeCell::new(vec![false; ids.len()]),
             index_of: ids.iter().enumerate().map(|(i, &id)| (id, i)).collect(),
         })
     }
@@ -487,19 +491,27 @@ impl ParamChanges {
         let Some(&q) = self.index_of.get(&id) else {
             return;
         };
-        let used = unsafe { &mut *self.used.get() };
-        if !used.contains(&q) {
-            used.push(q);
-        }
+        self.mark(q);
         let points = unsafe { &mut (*self.queues[q].inner.get()).1 };
         push_point(points, offset, value);
+    }
+
+    /// Puts queue `q` in use this block.
+    fn mark(&self, q: usize) {
+        let in_use = unsafe { &mut *self.in_use.get() };
+        if !in_use[q] {
+            in_use[q] = true;
+            unsafe { (*self.used.get()).push(q) };
+        }
     }
 
     /// Empties every queue for the next block.
     pub(crate) fn clear(&self) {
         let used = unsafe { &mut *self.used.get() };
+        let in_use = unsafe { &mut *self.in_use.get() };
         for &q in used.iter() {
             unsafe { (*self.queues[q].inner.get()).1.clear() };
+            in_use[q] = false;
         }
         used.clear();
     }
@@ -537,11 +549,9 @@ impl IParameterChangesTrait for ParamChanges {
         let Some(&q) = self.index_of.get(unsafe { &*id }) else {
             return std::ptr::null_mut();
         };
-        let used = unsafe { &mut *self.used.get() };
-        let at = used.iter().position(|&u| u == q).unwrap_or_else(|| {
-            used.push(q);
-            used.len() - 1
-        });
+        self.mark(q);
+        let used = unsafe { &*self.used.get() };
+        let at = used.iter().position(|&u| u == q).unwrap_or(0);
         if !index.is_null() {
             unsafe { *index = at as int32 };
         }
