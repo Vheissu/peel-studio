@@ -331,7 +331,9 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
             None
         };
         let trim = span.filter(|&(a, b)| {
-            (a > 1e-4 || b < duration - 1e-4)
+            // The file's sound spans every take, so this is for single clips.
+            moving == 1
+                && (a > 1e-4 || b < duration - 1e-4)
                 && s.cut_refusal(clip_id, (a, b), AudioEdit::Crop).is_none()
         });
         let items = [

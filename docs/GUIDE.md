@@ -268,7 +268,7 @@ part from every take of its stack, measured from where each starts, so
 they stay in line: a short last pass loses only what it has of that
 part. They are refused on a comped recording, on a stack holding takes
 from another recording, and once the takes no longer start together.
-Paste applies to single clips only. On a reversed clip, or one that follows
+Paste and Trim silence apply to single clips only. On a reversed clip, or one that follows
 the song tempo, they cut the file and keep the reverse or the stretch,
 so what is left still plays where it did.
 

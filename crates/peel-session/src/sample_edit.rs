@@ -206,6 +206,53 @@ pub fn cut_frames(
     }
 }
 
+/// Removes frame ranges `cuts` (in order and apart) from `channels`,
+/// easing what is kept in and out at each removed stretch as a crop does,
+/// so each kept part starts and ends at silence.
+pub fn keep_between(
+    channels: &[Vec<f32>],
+    sample_rate: u32,
+    cuts: &[(usize, usize)],
+) -> Vec<Vec<f32>> {
+    let n = channels.first().map_or(0, Vec::len);
+    let ramp = (f64::from(sample_rate) * EDGE_RAMP_S) as usize;
+    // The kept parts, and whether a removed stretch sits on each side.
+    let mut kept = Vec::new();
+    let mut at = 0;
+    for &(a, b) in cuts {
+        let (a, b) = (a.min(n), b.min(n));
+        if a > at {
+            kept.push((at, a));
+        }
+        at = at.max(b);
+    }
+    if at < n {
+        kept.push((at, n));
+    }
+    channels
+        .iter()
+        .map(|c| {
+            let mut out = Vec::with_capacity(kept.iter().map(|(a, b)| b - a).sum());
+            for &(a, b) in &kept {
+                let piece = out.len();
+                out.extend_from_slice(&c[a..b]);
+                let len = b - a;
+                let r = ramp.min(len / 2).max(1);
+                for i in 0..r.min(len) {
+                    let w = i as f32 / r as f32;
+                    if a > 0 {
+                        out[piece + i] *= w;
+                    }
+                    if b < n {
+                        out[piece + len - 1 - i] *= w;
+                    }
+                }
+            }
+            out
+        })
+        .collect()
+}
+
 /// Where `clip` lands once its file is cut at `range` (file seconds):
 /// what it still plays keeps its place in the song after a crop, and
 /// closes up after a delete. `None` when nothing of the clip would be left.
@@ -663,9 +710,13 @@ fn process(
         if cuts.is_empty() {
             return Ok(None);
         }
-        // From the end, so each cut leaves the frames before it in place.
-        for &range in cuts.iter().rev() {
-            buf.channels = cut_frames(&buf.channels, rate, range, AudioEdit::Delete);
+        if edit == AudioEdit::Crop {
+            buf.channels = keep_between(&buf.channels, rate, cuts);
+        } else {
+            // From the end, so each cut leaves the frames before it in place.
+            for &range in cuts.iter().rev() {
+                buf.channels = cut_frames(&buf.channels, rate, range, AudioEdit::Delete);
+            }
         }
     } else if edit == AudioEdit::Paste {
         let copy = paste.ok_or("Nothing has been copied")?;
@@ -1448,6 +1499,16 @@ impl Session {
                     .collect(),
                 _ => None,
             };
+            // Rounding to samples moves each take's start by a hair: they
+            // all take the opened one's, so they still start together.
+            let moved = moved.map(|mut moved| {
+                if let Some(start) = moved.iter().find(|c| c.id == job.clip).map(|c| c.start) {
+                    for c in &mut moved {
+                        c.start = start;
+                    }
+                }
+                moved
+            });
             match moved {
                 Some(moved) => (moved.iter().map(|c| c.id).collect(), moved),
                 None => {

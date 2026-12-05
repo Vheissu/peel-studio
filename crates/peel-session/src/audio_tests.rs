@@ -2365,7 +2365,7 @@ fn joining_in_a_saved_project_imports_the_file() {
 /// A stack of three takes on one file, a pass of two seconds each: every
 /// pass holds 0.1 × its number, except a burst of 0.9 from 0.5 to 1 s
 /// into it. Returns the session, the takes in order and the file.
-fn three_takes(dir: &Scratch) -> (Session, Vec<Id>) {
+fn three_takes(dir: &Scratch, bpm: f64) -> (Session, Vec<Id>) {
     let rate = 48_000usize;
     let mut x = Vec::with_capacity(rate * 6);
     for n in 1..=3 {
@@ -2382,10 +2382,15 @@ fn three_takes(dir: &Scratch) -> (Session, Vec<Id>) {
     write_wav(&wav, &[&x], rate as u32, WavFormat::FLOAT32).unwrap();
     let mut s = session();
     s.set_recordings_dir(Some(dir.path("edits")));
+    s.doc.edit("Tempo", |p| {
+        p.tempo = vec![TempoSegment {
+            start: Time::ZERO,
+            bpm,
+            ramp_to: None,
+        }]
+    });
     let l0 = lane(&s, 0);
     let id = s.add_audio_clip(l0, Time::beats(4), &wav).unwrap();
-    let tempo = TempoMap::from_segments(&s.project().tempo);
-    let bpm = tempo.bpm_at(4.0);
     let group = Id::new();
     let mut ids = Vec::new();
     s.doc.edit("Takes", |p| {
@@ -2442,7 +2447,7 @@ fn take_audio(s: &Session, takes: &[Id]) -> Vec<Vec<f32>> {
 #[test]
 fn a_delete_on_a_take_cuts_the_same_part_from_every_pass() {
     let dir = Scratch::new();
-    let (mut s, takes) = three_takes(&dir);
+    let (mut s, takes) = three_takes(&dir, 120.0);
     let before: Vec<Clip> = s.project().arrangement().clips.clone();
     // Selected in the second take's pass: file 2.5 to 3 s.
     assert_eq!(
@@ -2488,7 +2493,7 @@ fn a_delete_on_a_take_cuts_the_same_part_from_every_pass() {
 #[test]
 fn a_crop_on_a_take_keeps_the_same_part_of_every_pass_in_place() {
     let dir = Scratch::new();
-    let (mut s, takes) = three_takes(&dir);
+    let (mut s, takes) = three_takes(&dir, 120.0);
     s.edit_audio(takes[0], Some((0.5, 1.0)), crate::AudioEdit::Crop)
         .unwrap();
     wait(&mut s, "crop", |s| !s.audio_edit_busy());
@@ -2510,7 +2515,11 @@ fn a_crop_on_a_take_keeps_the_same_part_of_every_pass_in_place() {
     }
     for audio in take_audio(&s, &takes) {
         assert!((audio.len() as i64 - 24_000).abs() <= 2);
-        let inner = &audio[480..audio.len() - 480];
+        // Each take eases in from and out to silence, as a crop does.
+        let (first, last) = (audio[0], audio[audio.len() - 1]);
+        assert!(first.abs() < 0.01 && last.abs() < 0.01, "{first} … {last}");
+        assert!(audio.iter().all(|v| *v <= 0.9 + 1e-6));
+        let inner = &audio[240..audio.len() - 240];
         assert!(
             inner.iter().all(|v| (*v - 0.9).abs() < 1e-6),
             "only the burst is left"
@@ -2519,9 +2528,49 @@ fn a_crop_on_a_take_keeps_the_same_part_of_every_pass_in_place() {
 }
 
 #[test]
+fn takes_stay_in_line_through_a_crop_and_a_second_cut_at_an_odd_tempo() {
+    let dir = Scratch::new();
+    // A pass is no whole number of samples of song time here.
+    let (mut s, takes) = three_takes(&dir, 130.0);
+    let (w0, _) = s.clip_file_window(takes[1]).unwrap();
+    s.edit_audio(
+        takes[1],
+        Some((w0 + 0.123_456_7, w0 + 0.987_654_3)),
+        crate::AudioEdit::Crop,
+    )
+    .unwrap();
+    wait(&mut s, "crop", |s| !s.audio_edit_busy());
+    let starts = |s: &Session| -> Vec<Time> {
+        takes
+            .iter()
+            .map(|t| {
+                s.project()
+                    .arrangement()
+                    .clips
+                    .iter()
+                    .find(|c| c.id == *t)
+                    .unwrap()
+                    .start
+            })
+            .collect()
+    };
+    let st = starts(&s);
+    assert!(st.iter().all(|x| *x == st[0]), "{st:?}");
+    let (w0, _) = s.clip_file_window(takes[2]).unwrap();
+    let cut = (w0 + 0.1, w0 + 0.2);
+    assert_eq!(s.cut_refusal(takes[2], cut, crate::AudioEdit::Delete), None);
+    s.edit_audio(takes[2], Some(cut), crate::AudioEdit::Delete)
+        .unwrap();
+    wait(&mut s, "delete", |s| !s.audio_edit_busy());
+    let st = starts(&s);
+    assert!(st.iter().all(|x| *x == st[0]), "{st:?}");
+    assert_eq!(s.doc.undo_label(), Some("Delete audio"));
+}
+
+#[test]
 fn cuts_refuse_comps_mixed_stacks_and_paste_on_takes() {
     let dir = Scratch::new();
-    let (mut s, takes) = three_takes(&dir);
+    let (mut s, takes) = three_takes(&dir, 120.0);
     let refusal = |s: &Session, edit| s.cut_refusal(takes[0], (0.5, 1.0), edit);
     assert!(refusal(&s, crate::AudioEdit::Paste).is_some());
     assert!(
