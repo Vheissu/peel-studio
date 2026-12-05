@@ -1,0 +1,16 @@
+[package]
+name = "peel-vst3-test-plugin"
+description = "VST3 plugins used as test fixtures for peel-host-vst3"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+vst3 = "0.3"
