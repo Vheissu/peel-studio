@@ -55,6 +55,22 @@ pub enum AudioEdit {
     /// Puts the copied audio in place of the selection, or in at a point
     /// when the selection is empty.
     Paste,
+    /// Fills the selection, in a band of frequencies (Hz; all of them when
+    /// `None`), from the sound either side of it: for clicks, thumps and
+    /// short noises.
+    Repair(Option<(f32, f32)>),
+    /// Lowers a band of frequencies (Hz) by this many dB over the
+    /// selection.
+    ReduceBand((f32, f32), f32),
+}
+
+/// "2.0–4.5 kHz" or "80–300 Hz".
+fn band_label((lo, hi): (f32, f32)) -> String {
+    if hi >= 1000.0 {
+        format!("{:.1}–{:.1} kHz", lo / 1000.0, hi / 1000.0)
+    } else {
+        format!("{lo:.0}–{hi:.0} Hz")
+    }
 }
 
 /// The part of a marker or region a drag moves.
@@ -92,6 +108,9 @@ impl AudioEdit {
             AudioEdit::Crop => "Crop audio".into(),
             AudioEdit::Delete => "Delete audio".into(),
             AudioEdit::Paste => "Paste audio".into(),
+            AudioEdit::Repair(None) => "Repair audio".into(),
+            AudioEdit::Repair(Some(band)) => format!("Repair {}", band_label(band)),
+            AudioEdit::ReduceBand(band, db) => format!("Reduce {} by {db:.0} dB", band_label(band)),
         }
     }
 
@@ -493,6 +512,23 @@ pub fn apply_edit(
     if b <= a {
         return false;
     }
+    // Spectral edits work in overlapping frames, which ease them in and
+    // out by themselves.
+    let spectral = match edit {
+        AudioEdit::Repair(band) => Some((band, peel_dsp::spectral::BandEdit::Repair)),
+        AudioEdit::ReduceBand(band, db) => Some((
+            Some(band),
+            peel_dsp::spectral::BandEdit::Gain(10f32.powf(-db.abs() / 20.0)),
+        )),
+        _ => None,
+    };
+    if let Some((band, how)) = spectral {
+        let mut changed = false;
+        for ch in channels.iter_mut() {
+            changed |= peel_dsp::spectral::edit_band(ch, sample_rate as f32, (a, b), band, how);
+        }
+        return changed;
+    }
     let len = b - a;
     let ramp = ((f64::from(sample_rate) * EDGE_RAMP_S) as usize)
         .min(len / 2)
@@ -563,6 +599,7 @@ pub fn apply_edit(
         AudioEdit::Invert => gain_by(channels, -1.0),
         // Length changes go through `cut_frames`.
         AudioEdit::Crop | AudioEdit::Delete | AudioEdit::Paste => return false,
+        AudioEdit::Repair(_) | AudioEdit::ReduceBand(..) => unreachable!("handled above"),
         AudioEdit::Normalize => {
             let peak = channels
                 .iter()
@@ -965,6 +1002,9 @@ impl Session {
             };
             let range = range.ok_or_else(|| format!("Select the audio to {what} first"))?;
             self.cut_refusal(clip, range, edit).map_or(Ok(()), Err)?;
+        }
+        if matches!(edit, AudioEdit::Repair(_) | AudioEdit::ReduceBand(..)) && range.is_none() {
+            return Err("Select the sound to work on first".into());
         }
         let cuts = match (edit, range) {
             (AudioEdit::Crop | AudioEdit::Delete, Some(range)) => {

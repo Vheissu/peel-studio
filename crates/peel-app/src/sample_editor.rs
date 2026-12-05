@@ -48,6 +48,77 @@ pub struct SampleState {
     /// A stretch being auditioned: its seconds and when it started (UI
     /// time).
     pub audition: Option<(f64, f64, f64)>,
+    /// Showing the spectrum instead of the waveform.
+    pub spectrum: bool,
+    /// The frequencies a box selected in the spectrum spans, in Hz; all of
+    /// them when `None`.
+    pub band: Option<(f32, f32)>,
+    /// Where a box drag started, in Hz.
+    drag_hz: Option<f32>,
+    /// The spectrogram in view, kept until the view changes.
+    spectrogram: Option<Spectrogram>,
+}
+
+/// Levels of the spectrum in view: `columns` across, `rows` up from the
+/// lowest frequency shown, each 0 (quiet) to 1 (full scale).
+struct Spectrogram {
+    key: (Id, u64, u64, usize, usize),
+    rows: usize,
+    levels: Vec<f32>,
+}
+
+/// The lowest frequency the spectrum shows, in Hz.
+const LOW_HZ: f32 = 30.0;
+/// The quietest level the spectrum shows, in dB below the loudest in view.
+const FLOOR_DB: f32 = -84.0;
+
+/// The spectrogram of `buf` (its channels mixed) from `v0` to `v1`
+/// seconds, on a log frequency scale.
+fn spectrogram(
+    buf: &peel_media::SampleBuffer,
+    (v0, v1): (f64, f64),
+    columns: usize,
+    rows: usize,
+) -> Vec<f32> {
+    const SIZE: usize = 2048;
+    let rate = buf.sample_rate;
+    let n = buf.frames();
+    let k = buf.channels.len().max(1) as f32;
+    let nyquist = rate / 2.0;
+    let span = (nyquist / LOW_HZ).ln();
+    let mut out = vec![0.0f32; columns * rows];
+    let mut mono = vec![0.0f32; SIZE];
+    for c in 0..columns {
+        let sec = v0 + (c as f64 + 0.5) / columns as f64 * (v1 - v0);
+        let center = (sec * f64::from(rate)) as isize;
+        let start = center - (SIZE / 2) as isize;
+        for (i, m) in mono.iter_mut().enumerate() {
+            let at = start + i as isize;
+            *m = if at >= 0 && (at as usize) < n {
+                buf.channels.iter().map(|ch| ch[at as usize]).sum::<f32>() / k
+            } else {
+                0.0
+            };
+        }
+        let mags = peel_dsp::spectral::column(&mono, SIZE / 2, SIZE);
+        for r in 0..rows {
+            let lo = LOW_HZ * (span * r as f32 / rows as f32).exp();
+            let hi = LOW_HZ * (span * (r + 1) as f32 / rows as f32).exp();
+            let (b0, b1) = (
+                (lo / rate * SIZE as f32) as usize,
+                ((hi / rate * SIZE as f32).ceil() as usize).min(mags.len() - 1),
+            );
+            let m = mags[b0.min(b1)..=b1].iter().fold(0.0f32, |a, &b| a.max(b));
+            out[c * rows + r] = 20.0 * m.max(1e-9).log10();
+        }
+    }
+    // The loudest in view is the top of the scale, so quiet files show
+    // as clearly as loud ones.
+    let top = out.iter().fold(FLOOR_DB, |a, &b| a.max(b)).min(0.0);
+    for v in &mut out {
+        *v = ((*v - top - FLOOR_DB) / -FLOOR_DB).clamp(0.0, 1.0);
+    }
+    out
 }
 
 /// How close a dragged edge comes to a hit before landing on it, in pixels.
@@ -80,6 +151,7 @@ pub fn open(ws: &mut Workspace, clip: Id) {
 }
 
 pub fn close(ws: &mut Workspace) {
+    ws.sample.band = None;
     // An audition still playing is stopped on the next frame.
     ws.sample.clip = None;
     ws.sample.drag_from = None;
@@ -301,7 +373,10 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
         bar.cut_left(10.0);
         let more_r = bar.cut_left(ui.measure("More", t.label).x + 22.0);
         let more = ui.button(W::new(("sample-more", clip_id)), more_r, "More");
-        ui.tooltip(&more, "Reverse, channels, trimming silence and new clips");
+        ui.tooltip(
+            &more,
+            "Reverse, channels, trimming silence, new clips, and repairs in the spectrum",
+        );
         let menu_id = W::new(("sample-more-menu", clip_id));
         if more.clicked {
             ui.open_popup(menu_id, more_r);
@@ -402,6 +477,8 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
                 && (a > 1e-4 || b < duration - 1e-4)
                 && s.cut_refusal(clip_id, (a, b), AudioEdit::Crop).is_none()
         });
+        // A box drawn in the spectrum: a stretch and a band of frequencies.
+        let boxed = ws.sample.selection.is_some() && ws.sample.band.is_some();
         let items = [
             MenuItem::new("Reverse"),
             MenuItem::new("Swap channels").enabled(stereo),
@@ -410,6 +487,16 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
             MenuItem::new("Trim silence").enabled(trim.is_some()),
             MenuItem::Separator,
             MenuItem::new("New clip from selection").enabled(ws.sample.selection.is_some()),
+            MenuItem::Separator,
+            MenuItem::new(if ws.sample.band.is_some() {
+                "Repair box"
+            } else {
+                "Repair selection"
+            })
+            .enabled(ws.sample.selection.is_some()),
+            MenuItem::new("Reduce box by 6 dB").enabled(boxed),
+            MenuItem::new("Reduce box by 12 dB").enabled(boxed),
+            MenuItem::new("Remove box").enabled(boxed),
         ];
         let mut add_mark = false;
         let mut trim_chosen = false;
@@ -417,6 +504,12 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
             Some(0) => chosen = Some(AudioEdit::Reverse),
             Some(1) => chosen = Some(AudioEdit::SwapChannels),
             Some(2) => chosen = Some(AudioEdit::MixToMono),
+            Some(8) => chosen = Some(AudioEdit::Repair(ws.sample.band)),
+            Some(n @ 9..=11) => {
+                if let Some(band) = ws.sample.band {
+                    chosen = Some(AudioEdit::ReduceBand(band, [6.0, 12.0, 60.0][n - 9]));
+                }
+            }
             Some(4) if trim.is_some() => trim_chosen = true,
             Some(6) => {
                 if let Some(range) = ws.sample.selection {
@@ -566,7 +659,16 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
             "Processing…".to_string()
         } else {
             match ws.sample.selection {
-                Some((a, b)) => format!("Selection  {a:.3}–{b:.3} s  ({:.3} s)", b - a),
+                Some((a, b)) => {
+                    let band = match ws.sample.band.filter(|_| ws.sample.spectrum) {
+                        Some((lo, hi)) if hi >= 1_000.0 => {
+                            format!("  ·  {:.1}–{:.1} kHz", lo / 1_000.0, hi / 1_000.0)
+                        }
+                        Some((lo, hi)) => format!("  ·  {lo:.0}–{hi:.0} Hz"),
+                        None => String::new(),
+                    };
+                    format!("Selection  {a:.3}–{b:.3} s  ({:.3} s){band}", b - a)
+                }
                 None => match ws.sample.cursor {
                     Some(c) => format!("Cursor  {c:.3} s"),
                     None => "Whole file".to_string(),
@@ -665,7 +767,36 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
         let engine_rate = buffer.as_ref().map_or(48_000.0, |b| f64::from(b.sample_rate));
         let lane_h = plot.h / channels as f32;
         let wave = t.accent.mix(t.text, 0.15);
-        for ch in 0..channels {
+        let nyquist = buffer.as_ref().map_or(24_000.0, |b| b.sample_rate / 2.0);
+        let octaves = (nyquist / LOW_HZ).ln();
+        let y_of_hz = |hz: f32| {
+            plot.bottom() - ((hz.max(LOW_HZ) / LOW_HZ).ln() / octaves).clamp(0.0, 1.0) * plot.h
+        };
+        let hz_of_y = |y: f32| LOW_HZ * (((plot.bottom() - y) / plot.h).clamp(0.0, 1.0) * octaves).exp();
+        if ws.sample.spectrum {
+            draw_spectrum(ui, plot, &t, buffer.as_deref(), (v0, v1), asset, &mut ws.sample);
+            // Frequencies up the left edge.
+            for (hz, label) in [(100.0f32, "100 Hz"), (1_000.0, "1 kHz"), (10_000.0, "10 kHz")] {
+                if hz >= nyquist {
+                    continue;
+                }
+                let y = y_of_hz(hz);
+                ui.scene.hline(plot.x, plot.right(), y, t.line.alpha(0.35));
+                ui.text(
+                    Rect {
+                        x: plot.x + 4.0,
+                        y: y - 16.0,
+                        w: 60.0,
+                        h: 14.0,
+                    },
+                    label,
+                    t.caption,
+                    t.text_dim,
+                    Align::Start,
+                );
+            }
+        }
+        for ch in (0..channels).filter(|_| !ws.sample.spectrum) {
             let lr = Rect {
                 y: plot.y + ch as f32 * lane_h,
                 h: lane_h,
@@ -994,6 +1125,8 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
             ws.sample.drag_from = Some(at);
             ws.sample.cursor = Some(at);
             ws.sample.selection = None;
+            ws.sample.band = None;
+            ws.sample.drag_hz = ws.sample.spectrum.then(|| hz_of_y(p.y));
         }
         if (resp.dragging || resp.active)
             && let (Some(from), Some(p)) = (ws.sample.drag_from, ui.input.pointer)
@@ -1004,9 +1137,15 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
             if ws.sample.selection.is_some() {
                 ws.sample.cursor = None;
             }
+            // In the spectrum, a drag up or down as well boxes a band.
+            ws.sample.band = ws.sample.drag_hz.and_then(|h0| {
+                let h1 = hz_of_y(p.y);
+                ((y_of_hz(h0) - y_of_hz(h1)).abs() >= 4.0).then(|| (h0.min(h1), h0.max(h1)))
+            });
         }
         if !ui.input.down[0] {
             ws.sample.drag_from = None;
+            ws.sample.drag_hz = None;
             ws.sample.mark_press = None;
         }
         if resp.double_clicked {
@@ -1014,16 +1153,31 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
             ws.sample.drag_from = None;
             ws.sample.cursor = None;
             ws.sample.selection = Some((w0.max(0.0), w1.min(duration)));
+            ws.sample.band = None;
         }
         if let Some((a, b)) = ws.sample.selection {
-            let sel = Rect {
-                x: x_of(a),
-                w: (x_of(b) - x_of(a)).max(1.0),
-                ..plot
+            let sel = match ws.sample.band.filter(|_| ws.sample.spectrum) {
+                Some((lo, hi)) => {
+                    let r = Rect {
+                        x: x_of(a),
+                        y: y_of_hz(hi),
+                        w: (x_of(b) - x_of(a)).max(1.0),
+                        h: (y_of_hz(lo) - y_of_hz(hi)).max(1.0),
+                    };
+                    ui.scene.outline(r, 0.0, 1.0, t.text);
+                    r
+                }
+                None => Rect {
+                    x: x_of(a),
+                    w: (x_of(b) - x_of(a)).max(1.0),
+                    ..plot
+                },
             };
             ui.scene.rect(sel, 0.0, t.text.alpha(0.12));
-            ui.scene.vline(sel.x, ruler.y, plot.bottom(), t.text);
-            ui.scene.vline(sel.right(), ruler.y, plot.bottom(), t.text);
+            if sel.h >= plot.h - 0.5 {
+                ui.scene.vline(sel.x, ruler.y, plot.bottom(), t.text);
+                ui.scene.vline(sel.right(), ruler.y, plot.bottom(), t.text);
+            }
         }
         if let (Some(c), None) = (ws.sample.cursor, ws.sample.selection) {
             ui.scene.vline(x_of(c), ruler.y, plot.bottom(), t.text.alpha(0.7));
@@ -1073,7 +1227,37 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
             ws.sample.stats = Some((key, peel_session::audio_stats(&buf, range)));
         }
         let mut foot = foot;
-        let line1 = foot.cut_top(20.0);
+        let mut line1 = foot.cut_top(20.0);
+        // Waveform or spectrum.
+        let mut view_r = line1.cut_right(150.0);
+        line1.cut_right(12.0);
+        let half = view_r.w / 2.0;
+        for (k, (label, on)) in [("Wave", false), ("Spectrum", true)].into_iter().enumerate() {
+            let r = view_r.cut_left(half).shrink2(1.0, 1.0);
+            let picked = ws.sample.spectrum == on;
+            let b = ui.interact_button(W::new(("sample-view", k)), r, label);
+            ui.scene.rect(
+                r,
+                t.radius_s,
+                if picked { t.raised } else if b.hovered { t.raised.alpha(0.5) } else { t.well },
+            );
+            ui.text(r, label, t.caption, if picked { t.text } else { t.text_dim }, Align::Center);
+            ui.focus_ring(b.id, r, t.radius_s);
+            ui.tooltip(
+                &b,
+                if on {
+                    "Show the frequencies: drag a box around a sound to repair or reduce it (More)"
+                } else {
+                    "Show the waveform"
+                },
+            );
+            if b.clicked {
+                ws.sample.spectrum = on;
+                if !on {
+                    ws.sample.band = None;
+                }
+            }
+        }
         // What the edits apply to, at the right of the readout.
         ui.text(
             line1,
@@ -1117,7 +1301,12 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
         ui.text(
             foot,
             &format!(
-                "Drag to select, or click to place the cursor for a paste; double-click selects the clip's part. {cmd}+scroll zooms. Each edit makes a new file and the original is never changed.{shared}"
+                "{}{cmd}+scroll zooms. Each edit makes a new file and the original is never changed.{shared}",
+                if ws.sample.spectrum {
+                    "Drag a box around a click or noise, then repair or reduce it from More. "
+                } else {
+                    "Drag to select, or click to place the cursor for a paste; double-click selects the clip's part. "
+                }
             ),
             t.caption,
             t.text_faint,
@@ -1148,6 +1337,72 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
         }
         ui.scene.pop_clip();
     });
+}
+
+/// Draws the spectrogram of what is in view, worked out again when the
+/// view changes.
+fn draw_spectrum(
+    ui: &mut Ui,
+    plot: Rect,
+    t: &peel_ui::Theme,
+    buffer: Option<&peel_media::SampleBuffer>,
+    view: (f64, f64),
+    asset: Id,
+    st: &mut SampleState,
+) {
+    ui.scene.rect(plot, 3.0, t.well);
+    let Some(buf) = buffer else {
+        ui.text(plot, "Loading audio…", t.label, t.text_faint, Align::Center);
+        return;
+    };
+    let columns = (plot.w / 3.0).max(1.0) as usize;
+    let rows = (plot.h / 3.0).max(1.0) as usize;
+    let key = (asset, view.0.to_bits(), view.1.to_bits(), columns, rows);
+    if st.spectrogram.as_ref().is_none_or(|g| g.key != key) {
+        st.spectrogram = Some(Spectrogram {
+            key,
+            rows,
+            levels: spectrogram(buf, view, columns, rows),
+        });
+    }
+    let Some(g) = &st.spectrogram else { return };
+    // Quiet is the panel; loud runs through the accent to near white.
+    const STEPS: usize = 24;
+    let colour = |v: f32| {
+        let v = v.clamp(0.0, 1.0);
+        if v < 0.6 {
+            t.well.mix(t.accent.mix(t.well, 0.35), v / 0.6)
+        } else {
+            t.accent.mix(t.well, 0.35).mix(t.text, (v - 0.6) / 0.4)
+        }
+    };
+    let (cw, rh) = (plot.w / columns as f32, plot.h / g.rows as f32);
+    for c in 0..columns {
+        let col = &g.levels[c * g.rows..(c + 1) * g.rows];
+        let x = plot.x + c as f32 * cw;
+        // Rows of the same shade are drawn as one rectangle.
+        let mut r = 0;
+        while r < g.rows {
+            let q = (col[r] * STEPS as f32) as usize;
+            let mut end = r + 1;
+            while end < g.rows && (col[end] * STEPS as f32) as usize == q {
+                end += 1;
+            }
+            if q > 2 {
+                ui.scene.rect(
+                    Rect {
+                        x,
+                        y: plot.bottom() - end as f32 * rh,
+                        w: cw + 0.5,
+                        h: (end - r) as f32 * rh + 0.5,
+                    },
+                    0.0,
+                    colour(q as f32 / STEPS as f32),
+                );
+            }
+            r = end;
+        }
+    }
 }
 
 fn rate_label(rate: u32) -> String {

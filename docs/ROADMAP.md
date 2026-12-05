@@ -43,8 +43,9 @@ processing, persistence and tests all exist.
 Take lanes and comping are done. The audio editor has gain, normalize,
 fades, silence, DC, polarity, reverse, channel swap and mono mix, crop,
 trim silence, delete, copy and paste, with zoom to single samples
-and auditioning, and cuts work on reversed and tempo-following clips; Crop and Delete on a take cut every take of its stack alike. Still to come
-there: spectral repair. Cuts work on comped recordings too. Each edited file keeps
+and auditioning, and cuts work on reversed and tempo-following clips; Crop and Delete on a take cut every take of its stack alike. Cuts work on
+comped recordings too, and a spectrum view
+repairs or reduces a box of time and frequency. Each edited file keeps
 a record of its edits, and the audio can go back to an earlier version
 where its length and order still match. Markers
 and regions on audio files are done, with dragging, snapping to hits and

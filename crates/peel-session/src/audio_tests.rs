@@ -755,6 +755,45 @@ fn an_audio_edit_makes_a_new_file_and_undo_goes_back() {
 }
 
 #[test]
+fn a_band_reduction_makes_a_new_file_without_that_band() {
+    let dir = Scratch::new();
+    let wav = dir.path("tones.wav");
+    let rate = 48_000usize;
+    let tone =
+        |hz: f32, i: usize| 0.3 * (std::f32::consts::TAU * hz * i as f32 / rate as f32).sin();
+    let x: Vec<f32> = (0..rate)
+        .map(|i| tone(200.0, i) + tone(4_000.0, i))
+        .collect();
+    write_wav(&wav, &[&x], rate as u32, WavFormat::FLOAT32).unwrap();
+    let mut s = session();
+    s.set_recordings_dir(Some(dir.path("edits")));
+    let l0 = lane(&s, 0);
+    let id = s.add_audio_clip(l0, Time::ZERO, &wav).unwrap();
+    assert!(
+        s.edit_audio(id, None, crate::AudioEdit::Repair(None))
+            .is_err(),
+        "needs a selection"
+    );
+    let edit = crate::AudioEdit::ReduceBand((3_000.0, 5_000.0), 60.0);
+    s.edit_audio(id, Some((0.25, 0.75)), edit).unwrap();
+    wait(&mut s, "edit", |s| !s.audio_edit_busy());
+    assert_eq!(s.doc.undo_label(), Some("Reduce 3.0–5.0 kHz by 60 dB"));
+    let (new, _) = clip_parts(&first_clip(&s));
+    let asset = s.project().asset(new).unwrap().clone();
+    let out = peel_media::decode_file(s.asset_path(&asset)).unwrap();
+    let residue: f32 = (18_000..30_000)
+        .map(|i| (out.channels[0][i] - tone(200.0, i)).powi(2))
+        .sum::<f32>()
+        / 12_000.0;
+    assert!(
+        residue.sqrt() < 0.01,
+        "the high tone is gone: {}",
+        residue.sqrt()
+    );
+    assert_eq!(out.channels[0][1_000], x[1_000], "outside is untouched");
+}
+
+#[test]
 fn edits_are_recorded_and_the_audio_can_go_back_to_an_earlier_version() {
     let dir = Scratch::new();
     let wav = dir.path("steady.wav");

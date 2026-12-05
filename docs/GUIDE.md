@@ -262,6 +262,15 @@ edits move with their notes either way. A selection's edges
 ease in and out over 5 ms so they do not click, and a delete crossfades
 its join.
 
+**Spectrum** (at the bottom right; **Wave** goes back) shows the audio's
+frequencies over time, low at the bottom. Drag a box around a click, a
+cough or a whistle to select that stretch and band of frequencies, then
+choose from **More**: **Repair box** fills it from the sound either side,
+bringing each frequency down to a level that runs smoothly across it
+(nothing gets louder), **Reduce box by 6 dB** or **12 dB** lowers it, and
+**Remove box** takes it out. With a plain time selection, **Repair
+selection** works on every frequency, which suits a short click.
+
 **History** lists the edits made to the clip's audio, oldest first, with
 the stretch each applied to. Pick an earlier one to go back to the audio
 as it was then (or **Original**) as one undo step; markers and regions
