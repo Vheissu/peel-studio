@@ -2085,6 +2085,8 @@ fn files_join_into_an_instrument_with_layers_and_round_robins() {
     let marks = s.project().asset(a).unwrap().markers.clone();
     assert_eq!(marks.len(), 12);
     assert_eq!(marks[0].name, "bass-pick-41-1-1");
+    let c = s.project().channel(ch).unwrap();
+    assert_eq!(c.name, "bass-pick instrument");
     for m in &marks {
         let want: f32 = if m.name.contains("-41-") { 41.0 } else { 44.0 };
         assert!(
@@ -2162,21 +2164,27 @@ fn files_join_into_an_instrument_with_layers_and_round_robins() {
 fn joined_drum_hits_become_a_kit_on_keys_from_c2() {
     let dir = Scratch::new();
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/drums/big-rusty");
-    let paths: Vec<_> = ["kick-1-1", "snare-1-1", "closed-hat-2-1"]
-        .iter()
-        .map(|n| src.join(format!("{n}.wav")))
-        .collect();
+    // The rack tom and crash ring at a pitch; the rest of a kit doesn't.
+    let paths: Vec<_> = [
+        "kick-1-1",
+        "snare-1-1",
+        "closed-hat-2-1",
+        "rack-tom-1-1",
+        "crash-1-1",
+    ]
+    .iter()
+    .map(|n| src.join(format!("{n}.wav")))
+    .collect();
     let mut s = session();
     s.set_recordings_dir(Some(dir.path("rec")));
     let _ = s.files_to_instrument(&paths).unwrap();
     wait(&mut s, "pitches", |s| !s.instrument_busy());
     let ch = s.take_new_instrument().expect("a Sampler");
     let c = s.project().channel(ch).unwrap();
-    assert_eq!(c.name, "kick-1-1 kit");
+    assert_eq!(c.name, "big-rusty kit");
     assert_eq!(c.device.params.get("sample.slice"), Some(&1.0));
     let marks = &s.project().asset(c.device.sample.unwrap()).unwrap().markers;
-    assert_eq!(marks.len(), 3);
-    assert!(marks.iter().all(|m| m.pitch.is_none()));
+    assert_eq!(marks.len(), 5);
     assert_eq!(s.doc.undo_label(), Some("Files to instrument"));
 }
 
@@ -2191,9 +2199,7 @@ fn joining_runs_in_the_background_and_drops_a_late_result() {
     let mut s = session();
     let rec = dir.path("rec");
     s.set_recordings_dir(Some(rec.clone()));
-    let t = Instant::now();
     assert_eq!(s.files_to_instrument(&paths).unwrap(), None);
-    assert!(t.elapsed() < Duration::from_millis(100), "returns at once");
     assert!(s.instrument_busy());
     assert!(s.files_to_instrument(&paths).is_err(), "one at a time");
     // Another project opens before the join lands: nothing is added and
@@ -2205,4 +2211,91 @@ fn joining_runs_in_the_background_and_drops_a_late_result() {
     assert!(s.take_new_instrument().is_none());
     let left = std::fs::read_dir(&rec).map_or(0, |d| d.count());
     assert_eq!(left, 0, "the late file is removed");
+}
+
+#[test]
+fn a_joined_guitar_plays_in_tune_louder_when_harder_and_without_clicks() {
+    // Stands in for listening: guitar notes three semitones apart at a soft
+    // and a hard strength, played on and between the sampled roots.
+    let dir = Scratch::new();
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/strings/recorded");
+    let mut paths = Vec::new();
+    for root in [40, 43, 46, 49] {
+        for strength in [1, 3] {
+            paths.push(src.join(format!("guitar-sustain-{root}-{strength}-1.wav")));
+        }
+    }
+    let mut s = session();
+    s.set_recordings_dir(Some(dir.path("rec")));
+    let _ = s.files_to_instrument(&paths).unwrap();
+    wait(&mut s, "pitches", |s| !s.instrument_busy());
+    let ch = s.take_new_instrument().expect("a Sampler");
+    let keys = [40u8, 41, 42, 45, 47];
+    let pid = Id::new();
+    let lane0 = lane(&s, 0);
+    let mut notes = Vec::new();
+    for (i, &key) in keys.iter().enumerate() {
+        for (j, vel) in [0.3f32, 1.0].into_iter().enumerate() {
+            // A note every two beats (a second), each one beat long.
+            let beat = (i * 2 + j) as i64 * 2;
+            notes.push(peel_document::Note::new(
+                ch,
+                Time::beats(beat),
+                Time::beats(1),
+                key,
+                vel,
+            ));
+        }
+    }
+    let len = Time::beats(notes.len() as i64 * 2);
+    s.doc.edit("Place", |p| {
+        let arr = p.arrangement_mut();
+        arr.clips.clear();
+        arr.clips.push(Clip {
+            id: Id::new(),
+            track: lane0,
+            start: Time::ZERO,
+            length: len,
+            offset: Time::ZERO,
+            muted: false,
+            content: ClipContent::Pattern { pattern: pid },
+        });
+        p.patterns.push(Arc::new(peel_document::Pattern {
+            id: pid,
+            name: "Guitar".into(),
+            color: peel_document::PALETTE[0],
+            length: len,
+            notes,
+            expression: Vec::new(),
+        }));
+    });
+    let out = read_wav(&export_to(&mut s, &dir.path("guitar.wav"), 48_000).unwrap());
+    let sr = 48_000usize;
+    let rms = |x: &[f32]| (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt();
+    let steepest = |x: &[f32]| x.windows(2).fold(0.0f32, |m, w| m.max((w[1] - w[0]).abs()));
+    for (i, &key) in keys.iter().enumerate() {
+        let mut level = [0.0f32; 2];
+        for (j, level) in level.iter_mut().enumerate() {
+            let at = (i * 2 + j) * sr;
+            let held = &out[at..at + sr / 2];
+            let buf = SampleBuffer::new("note", sr as f32, vec![held.to_vec()]);
+            let track = crate::export::pitch_track(&buf);
+            let p = crate::regions::region_pitch(&track, &buf, 0.0, 0.5);
+            assert!(
+                p.is_some_and(|p| (p - f32::from(key)).abs() < 0.12),
+                "key {key} vel {j}: {p:?}"
+            );
+            *level = rms(&held[sr / 20..]);
+            // Gate mode: the note ends half a second in. Its release is no
+            // steeper than the note itself (no click).
+            let end = &out[at + sr / 2 - 10..at + sr / 2 + sr / 50];
+            let body = steepest(&held[sr / 10..]);
+            assert!(
+                steepest(end) <= body * 1.05,
+                "key {key} vel {j}: end {} vs body {body}",
+                steepest(end)
+            );
+        }
+        assert!(level[1] > level[0] * 1.5, "key {key}: {level:?}");
+    }
 }

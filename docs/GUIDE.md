@@ -232,8 +232,12 @@ the region out of the zones.
 Sample sets often come as one file per note. Drop several audio files on
 the Channel Rack together and choose **One instrument**: Peel joins them into one recording (saved where recordings go),
 with a region per file named after it, and makes an instrument of them
-as above, mapped by pitch. Files without a pitch, such as drum hits,
+as above, mapped by pitch, named after what the file names share (or
+their folder). The join runs in the background. When most of the files
+have no pitch, such as a drum kit (a tom or cymbal may ring at one), they
 become a kit instead: a Sampler with one file on each key from C2.
+Otherwise the notice says how many files had no pitch and were left
+out.
 Choosing the channels instead adds a Sampler per file.
 
 **Regions to clips** makes a clip of each region along the lane, **Regions to

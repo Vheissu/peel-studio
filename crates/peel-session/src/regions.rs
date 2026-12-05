@@ -348,6 +348,9 @@ impl Session {
         if self.instrument_busy() {
             return Err("Still making the last instrument".into());
         }
+        if self.project().mixer.tracks.len() >= peel_engine::MAX_TRACKS {
+            return Err("The mixer has no room for another channel".into());
+        }
         // Decoding, joining and importing a whole sample set takes a while:
         // it runs off the UI thread, and `tick` carries on when it lands.
         let paths = paths.to_vec();
@@ -435,14 +438,27 @@ impl Session {
                     .channel(ch)
                     .and_then(|c| c.device.params.get("sample.slice").copied())
                     == Some(2.0);
-                self.notify(
-                    if zones {
-                        "Added a Sampler that plays the regions by pitch"
-                    } else {
-                        "No pitches found: added a Sampler with a file on each key from C2"
-                    },
-                    false,
-                );
+                let unpitched = self.project().asset(asset).map_or(0, |a| {
+                    a.markers
+                        .iter()
+                        .filter(|m| m.end.is_some() && m.pitch.is_none())
+                        .count()
+                });
+                let text = match (zones, unpitched) {
+                    (true, 0) => "Added a Sampler that plays the regions by pitch".to_string(),
+                    (true, 1) => "Added a Sampler that plays the regions by pitch; \
+                                  1 region had no pitch and is left out"
+                        .to_string(),
+                    (true, n) => format!(
+                        "Added a Sampler that plays the regions by pitch; \
+                         {n} regions had no pitch and are left out"
+                    ),
+                    (false, _) => {
+                        "Mostly unpitched: added a Sampler with a file on each key from C2"
+                            .to_string()
+                    }
+                };
+                self.notify(text, false);
             }
             Err(e) => self.notify(e, true),
         }
@@ -490,12 +506,11 @@ impl Session {
             .rsplit_once('.')
             .map_or(a.name.as_str(), |(s, _)| s)
             .to_string();
-        if pitched.is_empty() {
+        // Joined files are a kit when most have no pitch (a ringing tom or
+        // cymbal can have one); otherwise unpitched ones are left out.
+        if pitched.is_empty() || (slices && pitched.len() * 2 <= pitches.len()) {
             // Hits, not notes: one file on each key from C2, ringing out.
-            let name = stem
-                .strip_suffix(" instrument")
-                .unwrap_or(&stem)
-                .to_string();
+            let name = stem.clone();
             let ch = self.doc.edit("Files to instrument", |p| {
                 let mut dev = crate::template::device("peel.sampler", None);
                 dev.sample = Some(asset);
@@ -910,6 +925,39 @@ fn written_asset(project: Option<&Path>, w: &Written) -> Option<AudioAsset> {
     })
 }
 
+/// A name for a set of files: what their names share ("guitar-sustain"
+/// from guitar-sustain-40-1-1 and guitar-sustain-43-1-1), else their
+/// folder's name, else the first file's.
+fn set_name(paths: &[PathBuf]) -> String {
+    let stems: Vec<String> = paths
+        .iter()
+        .filter_map(|p| p.file_stem())
+        .map(|s| s.to_string_lossy().into_owned())
+        .collect();
+    let first = stems.first().cloned().unwrap_or_else(|| "Samples".into());
+    let mut shared: String = first
+        .chars()
+        .enumerate()
+        .take_while(|&(i, c)| stems.iter().all(|s| s.chars().nth(i) == Some(c)))
+        .map(|(_, c)| c)
+        .collect();
+    // Not a half-number or a dangling separator.
+    let keep = shared
+        .trim_end_matches(|c: char| c.is_ascii_digit())
+        .trim_end_matches(['-', '_', ' ', '.'])
+        .len();
+    shared.truncate(keep);
+    if shared.chars().count() >= 3 {
+        return shared;
+    }
+    paths
+        .first()
+        .and_then(|p| p.parent())
+        .and_then(|d| d.file_name())
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or(first)
+}
+
 /// Joins audio files, a quarter second apart, into one WAV in `dir` (at the
 /// first file's rate; a mono file plays on every channel) with a region per
 /// file named after it, as an asset ready to add.
@@ -950,7 +998,8 @@ fn join_files(paths: &[PathBuf], dir: &Path, project: Option<&Path>) -> Result<A
         regions.push((name.clone(), start, start + b.frames()));
     }
     std::fs::create_dir_all(dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
-    let path = free_path(dir, &bufs[0].0, "instrument");
+    let set = set_name(paths);
+    let path = free_path(dir, &set, "joined");
     let refs: Vec<&[f32]> = out.iter().map(Vec::as_slice).collect();
     let r = rate.round() as u32;
     // 24-bit: lossless for the usual 16- and 24-bit sample sets, and a
@@ -960,7 +1009,7 @@ fn join_files(paths: &[PathBuf], dir: &Path, project: Option<&Path>) -> Result<A
         return Err(format!("Could not write {}: {e}", path.display()));
     }
     let written = Written {
-        name: format!("{} instrument", bufs[0].0),
+        name: set,
         path: path.clone(),
         sample_rate: r,
         channels: chans as u16,
