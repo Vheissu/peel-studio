@@ -413,8 +413,8 @@ impl Session {
         self.engine.collect_garbage();
         // A song without a loop stops itself at its end.
         let telemetry = self.engine.telemetry();
+        let ended = telemetry.ends.load(Ordering::Acquire) != self.ends_at_play;
         let running = telemetry.playing.load(Ordering::Relaxed);
-        let ended = telemetry.ends.load(Ordering::Relaxed) != self.ends_at_play;
         if self.playing && ((self.engine_started && !running) || (ended && !running)) {
             self.io.bridge.release_all();
             self.playing = false;

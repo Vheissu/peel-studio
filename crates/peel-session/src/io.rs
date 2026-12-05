@@ -456,8 +456,9 @@ impl Session {
             config = previous;
         }
         self.engine = engine;
-        // A new engine counts its playhead moves from zero.
+        // A new engine counts its playhead moves and song ends from zero.
         self.seeks_sent = 0;
+        self.ends_at_play = 0;
         self.io.config = config;
         self.reinstall_engine(old_rate, position, metronome);
         self.reopen_input();

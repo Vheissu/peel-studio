@@ -1073,6 +1073,12 @@ fn a_delete_reaches_a_first_take_that_began_after_the_loop_start() {
     late_take_follows_later_cuts(s);
 }
 
+#[test]
+fn a_delete_reaches_a_late_first_take_at_an_uneven_tempo() {
+    let (s, _dir) = recorded_take_delete(130.0, Some(Time::new(3, 16)));
+    late_take_follows_later_cuts(s);
+}
+
 /// After [`recorded_take_delete`] with a late first take: a delete across
 /// that take's start, then a crop, keep every take in line.
 fn late_take_follows_later_cuts(mut s: Session) {
@@ -1152,6 +1158,52 @@ fn recorded_stack(bpm: f64, late: Option<Time>) -> (Session, Scratch) {
         });
     }
     (s, dir)
+}
+
+/// Records from `from` (inside the loop 8..9) and checks every take can be
+/// cut right at its edges.
+fn record_from_inside_the_loop(bpm: f64, from: f64) {
+    let dir = Scratch::new();
+    let (mut s, mut input, lane) = rig(&dir);
+    s.arm_lane(lane, true);
+    s.doc.edit("Loop", |p| {
+        p.arrangement_mut().loop_range = Some((beats(8), beats(9)));
+        for seg in &mut p.tempo {
+            seg.bpm = bpm;
+        }
+    });
+    s.seek(from);
+    s.start_recording().expect("start");
+    wait(&mut s, "the transport", transport_running);
+    feed(&mut input, &ramp(84_000));
+    s.stop_recording();
+    let clips = recorded_clips(&s);
+    assert!(clips.len() >= 3, "{} takes", clips.len());
+    let first = clips.iter().map(|c| c.start).min().unwrap();
+    assert!(
+        clips[0].start > first,
+        "the first pass began late: {clips:?}"
+    );
+    for c in &clips {
+        let (x0, x1) = s.clip_file_window(c.id).unwrap();
+        for sel in [(x0, x0 + 0.05), (x1 - 0.05, x1)] {
+            if x1 - x0 > 0.1 {
+                assert_eq!(
+                    s.cut_refusal(c.id, sel, crate::AudioEdit::Delete),
+                    None,
+                    "{bpm} BPM, from {from}: {sel:?}"
+                );
+            }
+        }
+    }
+    drop(dir);
+}
+
+#[test]
+fn takes_recorded_from_inside_the_loop_can_be_cut() {
+    record_from_inside_the_loop(120.0, 8.037);
+    record_from_inside_the_loop(130.0, 8.037);
+    record_from_inside_the_loop(130.0, 8.41);
 }
 
 #[test]

@@ -1355,7 +1355,9 @@ impl Engine {
                     self.cut_audio(seg_end);
                     self.transport.playing = false;
                     self.transport.position = self.plan.length_beats;
-                    self.telemetry.ends.fetch_add(1, Ordering::Relaxed);
+                    // Stopped before counted, so a count seen means stopped.
+                    self.telemetry.playing.store(false, Ordering::Relaxed);
+                    self.telemetry.ends.fetch_add(1, Ordering::Release);
                     break;
                 }
             }

@@ -293,15 +293,19 @@ impl Vst3Device {
             EventKind::PolyPressure { key, value } if key < 128 && value.is_finite() => {
                 let value = value.clamp(0.0, 1.0);
                 self.expression.keys[usize::from(key)] = value;
-                let mut sent = false;
+                // Each note on the key without pressure of its own; with no
+                // note on it, the key itself.
+                let mut sounding = false;
                 for i in 0..self.expression.voices.len() {
                     let v = self.expression.voices[i];
-                    if v.on && v.key == key && !v.explicit {
-                        self.poly_pressure(offset, key, v.id, value);
-                        sent = true;
+                    if v.on && v.key == key {
+                        sounding = true;
+                        if !v.explicit {
+                            self.poly_pressure(offset, key, v.id, value);
+                        }
                     }
                 }
-                if !sent {
+                if !sounding {
                     self.poly_pressure(offset, key, -1, value);
                 }
             }
