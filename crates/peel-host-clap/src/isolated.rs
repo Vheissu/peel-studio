@@ -161,6 +161,7 @@ pub fn scan_isolated(scanner: &Path, dirs: &[PathBuf], timeout: Duration) -> Sca
                 report.failures.push(ScanFailure {
                     path: file,
                     error: e.to_string(),
+                    quarantined: false,
                 });
             }
         }

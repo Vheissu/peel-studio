@@ -111,6 +111,15 @@ minus and equals change octave. Open **Instrument** from a channel menu or the p
 inspector. The editor provides parameter controls, presets and a mouse
 keyboard for auditioning sounds.
 
+Installed CLAP plugins are listed under **Plugins** at the end of the
+browser. Each plugin file is scanned in a separate process, so a plugin that
+crashes or hangs while loading cannot take Peel Studio down. Scans are
+remembered, so a later start only scans plugins that are new or have
+changed. A plugin that fails to load is kept out of later scans until it is
+updated; the browser says how many failed (point at the line for the
+reasons), and **Retry** scans them again. The rescan button next to
+**Plugins** looks for newly installed ones.
+
 Native instruments use Peel's controls. CLAP instruments and effects
 expose their parameter controls and saved plugin state, and **Open
 window** in the instrument or effect editor shows the plugin's own editor

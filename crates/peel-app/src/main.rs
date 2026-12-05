@@ -103,6 +103,17 @@ fn main() {
     } else {
         Session::new_with_audio(project, prefs.audio_device.clone(), prefs.buffer_frames)
     };
+    // Plugin scans are remembered with the preferences, so later starts
+    // only scan what is new and plugins that failed stay out.
+    // `PEEL_PLUGIN_CACHE=<file>` (development) puts it elsewhere.
+    let cache = std::env::var_os("PEEL_PLUGIN_CACHE")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("PEEL_NO_PREFS")
+                .is_none()
+                .then(|| prefs::app_dir().join("clap-scan.json"))
+        });
+    session.set_plugin_cache(cache);
     session.prefer_input_device(prefs.input_device.clone());
     if let Some(c) = prefs.input_channels() {
         session.set_input_channels(c);

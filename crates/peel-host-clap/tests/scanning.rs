@@ -198,3 +198,131 @@ fn a_missing_scanner_is_a_clean_error() {
     .expect_err("must fail");
     assert!(matches!(err, ClapError::Scanner(_)), "{err}");
 }
+
+/// The bundle's binary, which the cache fingerprints.
+fn binary_of(clap: &Path) -> std::path::PathBuf {
+    if clap.is_dir() {
+        let stem = clap.file_stem().unwrap();
+        clap.join("Contents").join("MacOS").join(stem)
+    } else {
+        clap.to_path_buf()
+    }
+}
+
+#[test]
+fn a_cached_scan_runs_only_new_or_changed_files_and_keeps_bad_ones_out() {
+    use peel_host_clap::ScanCache;
+    let dir = temp_dir("cache");
+    let good = install(&dir, "good");
+    let crash = install(&dir, "crash-bundle");
+    let cache_file = dir.join("cache").join("clap-scan.json");
+    let dirs = [dir.clone()];
+    let mut runs = Vec::new();
+    let scan = |cache: &mut ScanCache, runs: &mut Vec<std::path::PathBuf>| {
+        cache.scan(&dirs, |file| {
+            runs.push(file.to_path_buf());
+            scan_file_isolated(Path::new(SCANNER), file, Duration::from_secs(30))
+        })
+    };
+
+    let mut cache = ScanCache::load(&cache_file);
+    let first = scan(&mut cache, &mut runs);
+    assert_eq!((runs.len(), first.from_cache), (2, 0));
+    assert_eq!(first.plugins.len(), 4);
+    assert_eq!(first.failures.len(), 1);
+    assert!(!first.failures[0].quarantined, "this time it ran");
+    cache.save(&cache_file).expect("save");
+
+    // A later run: nothing is run, the same plugins come back, and the
+    // crashing file is reported as quarantined.
+    runs.clear();
+    let mut cache = ScanCache::load(&cache_file);
+    let again = scan(&mut cache, &mut runs);
+    assert!(runs.is_empty(), "ran {runs:?}");
+    assert_eq!(again.from_cache, 2);
+    assert_eq!(again.plugins, first.plugins);
+    assert_eq!(again.failures.len(), 1);
+    assert!(again.failures[0].quarantined);
+    assert_eq!(cache.quarantined().len(), 1);
+
+    // An updated binary is scanned again.
+    let later = std::time::SystemTime::now() + Duration::from_secs(5);
+    std::fs::File::options()
+        .write(true)
+        .open(binary_of(&good))
+        .unwrap()
+        .set_modified(later)
+        .unwrap();
+    runs.clear();
+    scan(&mut cache, &mut runs);
+    assert_eq!(runs, std::slice::from_ref(&good));
+
+    // Releasing the quarantined file tries it again; it fails again and
+    // goes back.
+    assert!(cache.release(&crash));
+    assert!(!cache.release(&good), "only failures are released");
+    runs.clear();
+    let retried = scan(&mut cache, &mut runs);
+    assert_eq!(runs, std::slice::from_ref(&crash));
+    assert!(!retried.failures[0].quarantined);
+    assert_eq!(cache.quarantined().len(), 1);
+
+    // A removed file is forgotten.
+    std::fs::remove_dir_all(&crash).ok();
+    std::fs::remove_file(&crash).ok();
+    runs.clear();
+    let after = scan(&mut cache, &mut runs);
+    assert!(after.failures.is_empty());
+    assert!(cache.quarantined().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_damaged_cache_scans_everything() {
+    use peel_host_clap::ScanCache;
+    let dir = temp_dir("cache-damaged");
+    install(&dir, "good");
+    let cache_file = dir.join("clap-scan.json");
+    std::fs::write(&cache_file, b"{ not json").unwrap();
+    let mut cache = ScanCache::load(&cache_file);
+    let mut runs = 0;
+    let report = cache.scan(std::slice::from_ref(&dir), |file| {
+        runs += 1;
+        scan_file(file)
+    });
+    assert_eq!((runs, report.plugins.len()), (1, 4));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_file_that_was_running_when_the_process_died_is_quarantined() {
+    use peel_host_clap::ScanCache;
+    let dir = temp_dir("cache-marker");
+    let good = install(&dir, "good");
+    let marker = dir.join("clap-scan.scanning");
+    // The marker a guarded scan leaves while a file runs, as a crash would
+    // leave it.
+    let mut cache = ScanCache::default();
+    let report = cache.scan_guarded(std::slice::from_ref(&dir), &marker, |file| {
+        assert_eq!(
+            std::fs::read_to_string(&marker).unwrap(),
+            file.to_string_lossy()
+        );
+        scan_file(file)
+    });
+    assert_eq!(report.plugins.len(), 4);
+    assert!(!marker.exists(), "cleared after each file");
+    std::fs::write(&marker, good.to_string_lossy().as_bytes()).unwrap();
+    let mut cache = ScanCache::default();
+    assert!(cache.take_crash_marker(&marker));
+    assert!(!marker.exists());
+    let mut runs = 0;
+    let report = cache.scan(std::slice::from_ref(&dir), |file| {
+        runs += 1;
+        scan_file(file)
+    });
+    assert_eq!(runs, 0, "kept out");
+    assert!(report.failures[0].quarantined);
+    assert!(report.failures[0].error.contains("crashed"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

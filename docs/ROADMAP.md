@@ -56,8 +56,10 @@ Audio / WASAPI / ASIO backends, engine process isolation.
 
 CLAP plugin windows are done: a plugin's editor embeds in a window of its
 own (or floats when it cannot embed), resizes within its limits and closes
-before its plugin does. Still to come: a scan cache and quarantine, VST3
-hosting, isolated plugin workers and Audio Units on macOS.
+before its plugin does. Scans are cached by each plugin binary's size and
+date, and a plugin that fails (or crashed an in-process scan) is
+quarantined until it changes or is retried. Still to come: VST3 hosting,
+isolated plugin workers and Audio Units on macOS.
 
 ## Phase 4: the rest of the specification
 

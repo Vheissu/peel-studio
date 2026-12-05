@@ -622,6 +622,23 @@ impl Session {
         self.plugins.rescan();
     }
 
+    /// Remembers plugin scans in `path`, so starting up only scans new or
+    /// changed plugins and plugins that failed to scan are kept out. Set it
+    /// before the first [`tick`](Session::tick), which starts the scan.
+    pub fn set_plugin_cache(&mut self, path: Option<std::path::PathBuf>) {
+        self.plugins.set_cache(path);
+    }
+
+    /// Plugin files that failed to scan and are kept out of scans.
+    pub fn quarantined_plugins(&self) -> &[peel_host_clap::ScanFailure] {
+        self.plugins.quarantined()
+    }
+
+    /// Scans again, giving quarantined plugin files another try.
+    pub fn retry_quarantined_plugins(&mut self) {
+        self.plugins.retry_quarantined();
+    }
+
     /// Replaces the installed plugin set (tests and tools).
     pub fn set_plugins(&mut self, plugins: Vec<peel_host_clap::ClapPluginInfo>) {
         self.plugins.set(plugins);

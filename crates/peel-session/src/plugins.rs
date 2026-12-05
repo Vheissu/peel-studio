@@ -7,13 +7,64 @@
 //! ordinary [`peel_dsp::Device`]s for the engine.
 
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
 use base64::Engine as _;
 use peel_document::{DeviceInstance, Id};
 use peel_dsp::Device;
-use peel_host_clap::{ClapDevice, ClapHandle, ClapPluginInfo, ClapRole};
+use peel_host_clap::{ClapDevice, ClapHandle, ClapPluginInfo, ClapRole, ScanCache, ScanFailure};
+
+/// What one background scan found.
+struct ScanOutcome {
+    plugins: Vec<ClapPluginInfo>,
+    quarantined: Vec<ScanFailure>,
+}
+
+/// Scans `dirs`, each file in a child process when the `peel-clap-scan`
+/// helper is there (in this process otherwise), through the cache at
+/// `cache` when given. With `retry`, quarantined files run again.
+fn scan_folders(dirs: &[PathBuf], cache: Option<&Path>, retry: bool) -> ScanOutcome {
+    let scanner = peel_host_clap::default_scanner_path();
+    let scan_one = |file: &Path| match &scanner {
+        Some(scanner) => peel_host_clap::scan_file_isolated(scanner, file, Duration::from_secs(15)),
+        None => peel_host_clap::scan_file(file),
+    };
+    let Some(path) = cache else {
+        let mut report = peel_host_clap::ScanReport::default();
+        for file in peel_host_clap::candidate_files(dirs) {
+            match scan_one(&file) {
+                Ok(mut plugins) => report.plugins.append(&mut plugins),
+                Err(e) => log::warn!("CLAP scan: {e}"),
+            }
+        }
+        return ScanOutcome {
+            plugins: report.plugins,
+            quarantined: Vec::new(),
+        };
+    };
+    let mut cache = ScanCache::load(path);
+    // A plugin that took the app down during the last scan stays out.
+    let marker = path.with_extension("scanning");
+    cache.take_crash_marker(&marker);
+    if retry {
+        cache.release_all();
+    }
+    let report = cache.scan_guarded(dirs, &marker, scan_one);
+    log::info!(
+        "CLAP scan: {} files from the cache, {} quarantined",
+        report.from_cache,
+        report.failures.len()
+    );
+    if let Err(e) = cache.save(path) {
+        log::warn!("could not save the plugin scan cache: {e}");
+    }
+    ScanOutcome {
+        plugins: report.plugins,
+        quarantined: cache.quarantined(),
+    }
+}
 
 /// Device type id for a plugin.
 pub fn type_id_for(info: &ClapPluginInfo) -> String {
@@ -22,9 +73,17 @@ pub fn type_id_for(info: &ClapPluginInfo) -> String {
 
 #[derive(Default)]
 pub struct PluginRegistry {
-    rx: Option<Receiver<Vec<ClapPluginInfo>>>,
+    rx: Option<Receiver<ScanOutcome>>,
     plugins: Vec<ClapPluginInfo>,
     scanned: bool,
+    /// Scan on the first `poll` rather than straight away, so a cache can
+    /// be set first.
+    scan_pending: bool,
+    /// Where scans are remembered between runs; `None` scans everything
+    /// every time.
+    cache: Option<PathBuf>,
+    /// Files that failed to scan, now kept out of scans.
+    quarantined: Vec<ScanFailure>,
     handles: HashMap<Id, ClapHandle>,
     /// Instances that failed to load; not retried until the next scan.
     failed: HashSet<Id>,
@@ -53,40 +112,59 @@ pub enum PluginWindowEvent {
 }
 
 impl PluginRegistry {
-    /// Starts scanning the standard plugin folders in the background.
+    /// Scans the standard plugin folders in the background, starting on
+    /// the first [`poll`](Self::poll).
     pub fn start_scan() -> PluginRegistry {
-        let mut r = PluginRegistry::default();
-        r.rescan();
-        r
+        PluginRegistry {
+            scan_pending: true,
+            ..Default::default()
+        }
+    }
+
+    /// Remembers scans in `path` (see [`ScanCache`]), so later scans only
+    /// run new or changed plugin files and keep failed ones out.
+    pub fn set_cache(&mut self, path: Option<PathBuf>) {
+        self.cache = path;
     }
 
     /// Scans again in the background; live instances are unaffected.
     pub fn rescan(&mut self) {
+        self.scan(false);
+    }
+
+    /// Scans again, trying quarantined files once more too.
+    pub fn retry_quarantined(&mut self) {
+        self.scan(true);
+    }
+
+    fn scan(&mut self, retry: bool) {
         let (tx, rx) = channel();
+        let cache = self.cache.clone();
         std::thread::Builder::new()
             .name("peel-plugin-scan".into())
             .spawn(move || {
-                let plugins = match peel_host_clap::default_scanner_path() {
-                    Some(scanner) => {
-                        peel_host_clap::scan_isolated(
-                            &scanner,
-                            &peel_host_clap::search_paths(),
-                            Duration::from_secs(15),
-                        )
-                        .plugins
-                    }
-                    None => peel_host_clap::scan(),
-                };
-                let _ = tx.send(plugins);
+                let _ = tx.send(scan_folders(
+                    &peel_host_clap::search_paths(),
+                    cache.as_deref(),
+                    retry,
+                ));
             })
             .ok();
         self.rx = Some(rx);
+        self.scan_pending = false;
         self.scanned = false;
+    }
+
+    /// Files that failed to scan and are kept out until they change or
+    /// [`retry_quarantined`](Self::retry_quarantined).
+    pub fn quarantined(&self) -> &[ScanFailure] {
+        &self.quarantined
     }
 
     /// Uses `plugins` as the installed set (tests, or a cached scan).
     pub fn set(&mut self, plugins: Vec<ClapPluginInfo>) {
         self.rx = None;
+        self.scan_pending = false;
         self.accept(plugins);
     }
 
@@ -110,11 +188,15 @@ impl PluginRegistry {
 
     /// Takes a finished scan. Returns true when new plugins arrived.
     pub fn poll(&mut self) -> bool {
+        if self.scan_pending {
+            self.rescan();
+        }
         let Some(rx) = &self.rx else { return false };
         match rx.try_recv() {
-            Ok(plugins) => {
+            Ok(outcome) => {
                 self.rx = None;
-                self.accept(plugins);
+                self.quarantined = outcome.quarantined;
+                self.accept(outcome.plugins);
                 true
             }
             Err(_) => false,

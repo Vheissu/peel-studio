@@ -90,6 +90,7 @@
 extern crate self as peel_host_clap;
 
 mod audio;
+mod cache;
 mod descriptor;
 mod device;
 mod error;
@@ -107,6 +108,7 @@ mod scoped;
 mod state;
 mod thread;
 
+pub use cache::ScanCache;
 pub use descriptor::cached_descriptor;
 pub use device::ClapDevice;
 pub use error::ClapError;

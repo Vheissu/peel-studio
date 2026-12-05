@@ -198,6 +198,8 @@ enum Row {
     Plugin(usize),
     Scanning,
     NoPlugins,
+    /// Plugin files that failed to scan and are kept out.
+    Quarantined,
 }
 
 /// An installed plugin as the browser lists it.
@@ -287,6 +289,9 @@ fn devices(
             rows.push(Row::Scanning);
         } else if plugins.is_empty() {
             rows.push(Row::NoPlugins);
+        }
+        if !s.plugins_scanning() && !s.quarantined_plugins().is_empty() {
+            rows.push(Row::Quarantined);
         }
     }
     if rows.is_empty() {
@@ -497,6 +502,51 @@ fn devices(
                     t.text_faint,
                     Align::Start,
                 );
+            }
+            Row::Quarantined => {
+                let mut cells = row.shrink2(6.0, 0.0);
+                cells.cut_top(6.0);
+                let label = "Retry";
+                let lw = ui.measure(label, t.caption).x + 12.0;
+                let br = cells.cut_right(lw);
+                let b = ui.interact_button(
+                    W::new("browser-retry-plugins"),
+                    br,
+                    "Try the plugins that failed again",
+                );
+                let c = if b.hovered { t.text } else { t.text_dim };
+                ui.text(br, label, t.caption, c, Align::Center);
+                if b.hovered {
+                    ui.set_cursor(CursorIcon::Pointer);
+                }
+                ui.focus_ring(b.id, br, t.radius_s);
+                ui.tooltip(
+                    &b,
+                    "Scan them again. They stay out until then, or until they are updated.",
+                );
+                if b.clicked {
+                    s.retry_quarantined_plugins();
+                }
+                let failed = s.quarantined_plugins();
+                let n = failed.len();
+                let text = if n == 1 {
+                    "1 plugin failed to load".to_string()
+                } else {
+                    format!("{n} plugins failed to load")
+                };
+                let names: Vec<String> = failed
+                    .iter()
+                    .map(|f| {
+                        let name = f.path.file_stem().map_or_else(
+                            || f.path.display().to_string(),
+                            |s| s.to_string_lossy().into_owned(),
+                        );
+                        format!("{name}: {}", f.error)
+                    })
+                    .collect();
+                let lr = ui.interact(W::new("browser-quarantined"), cells);
+                ui.text(cells, &text, t.caption, t.warn, Align::Start);
+                ui.tooltip(&lr, &names.join("\n"));
             }
             Row::Plugin(i) => {
                 let p = &plugins[i];

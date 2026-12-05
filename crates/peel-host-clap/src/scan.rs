@@ -37,6 +37,10 @@ const MAX_FEATURES: usize = 64;
 pub struct ScanFailure {
     pub path: PathBuf,
     pub error: String,
+    /// It failed in an earlier scan and was not run this time (see
+    /// [`crate::ScanCache`]).
+    #[serde(default)]
+    pub quarantined: bool,
 }
 
 /// Everything a scan found and everything it could not read.
@@ -44,6 +48,9 @@ pub struct ScanFailure {
 pub struct ScanReport {
     pub plugins: Vec<ClapPluginInfo>,
     pub failures: Vec<ScanFailure>,
+    /// Files answered from a [`crate::ScanCache`] without being run.
+    #[serde(default)]
+    pub from_cache: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -168,6 +175,7 @@ pub fn scan_paths(dirs: &[PathBuf]) -> ScanReport {
                 report.failures.push(ScanFailure {
                     path: file,
                     error: e.to_string(),
+                    quarantined: false,
                 });
             }
         }
