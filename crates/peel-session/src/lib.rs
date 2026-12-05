@@ -250,6 +250,10 @@ pub struct Session {
     region_job: Option<regions::RegionJob>,
     /// Files being joined into one instrument, for the project that asked.
     join_job: Option<(std::sync::mpsc::Receiver<Result<AudioAsset, String>>, Id)>,
+    /// The undo step a join opened, which its instrument joins.
+    join_step: Option<u64>,
+    /// The last instrument command updated an existing Sampler.
+    instrument_reused: bool,
     /// A clip whose regions become an instrument once its pitch analysis
     /// is ready.
     /// Regions waiting for their pitches to become an instrument: the
@@ -370,6 +374,8 @@ impl Session {
             audio_clipboard: None,
             region_job: None,
             join_job: None,
+            join_step: None,
+            instrument_reused: false,
             instrument_wait: None,
             new_instrument: None,
             levels: LevelCache::default(),

@@ -216,7 +216,9 @@ recordings, quietest first, are grouped in that many, each group is a
 velocity layer, and the takes in a group take turns, one per press of
 that key, so a repeated note does not sound machine-gunned. Two
 strengths of three takes each, with Round Robin at 3, become two layers
-of three. The turns start over when playback starts, so a song plays
+of three. The count is the same for every note, so a set with more
+takes on some notes than others mixes strengths on those notes. The
+turns start over when playback starts, so a song plays
 the same takes each time. The
 Sampler's waveform names each zone's note. The first
 time, finding the pitches takes a moment, and a notice says when the

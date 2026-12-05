@@ -353,7 +353,9 @@ impl Session {
         }
         // Decoding, joining and importing a whole sample set takes a while:
         // it runs off the UI thread, and `tick` carries on when it lands.
-        let paths = paths.to_vec();
+        // By name, so a kit's keys come in a predictable order.
+        let mut paths = paths.to_vec();
+        paths.sort();
         let dir = self.recordings_dir();
         let project_path = self.path.clone();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -393,7 +395,12 @@ impl Session {
         }
         let id = asset.id;
         let file = self.asset_path(&asset);
-        self.doc.edit("Join files", |p| p.assets.push(asset));
+        // One undo step with the instrument that follows (unless something
+        // else is edited in between).
+        let step = Id::new().as_u128() as u64;
+        self.join_step = Some(step);
+        self.doc
+            .edit_gesture(step, "Files to instrument", |p| p.assets.push(asset));
         self.samples.request(id, file, self.engine.sample_rate());
         match self.asset_to_instrument(id, true) {
             Ok(Some(ch)) => self.new_instrument = Some(ch),
@@ -408,6 +415,25 @@ impl Session {
     }
 
     /// The Sampler added when pitches arrived after the command, once.
+    /// Whether the last instrument made from regions was an update of the
+    /// Sampler already playing them, not a new one.
+    pub fn instrument_reused(&self) -> bool {
+        self.instrument_reused
+    }
+
+    /// An instrument command's edit: part of the join's undo step when it
+    /// follows one.
+    fn instrument_edit<R>(
+        &mut self,
+        label: &str,
+        f: impl FnOnce(&mut peel_document::Project) -> R,
+    ) -> R {
+        match self.join_step.take() {
+            Some(step) => self.doc.edit_gesture(step, label, f),
+            None => self.doc.edit(label, f),
+        }
+    }
+
     pub fn take_new_instrument(&mut self) -> Option<Id> {
         self.new_instrument.take()
     }
@@ -444,7 +470,7 @@ impl Session {
                         .filter(|m| m.end.is_some() && m.pitch.is_none())
                         .count()
                 });
-                let reused = self.doc.undo_label() == Some("Update notes");
+                let reused = self.instrument_reused;
                 let text = match (zones, unpitched) {
                     (true, _) if reused => {
                         "Updated the notes of the Sampler already playing these regions".to_string()
@@ -517,7 +543,19 @@ impl Session {
             })
             .flatten();
         if let Some(ch) = existing {
-            self.doc.edit("Update notes", |p| {
+            self.instrument_reused = true;
+            let same = self.project().asset(asset).is_some_and(|a| {
+                a.markers.iter().all(|m| {
+                    pitches
+                        .iter()
+                        .find(|(id, _)| *id == m.id)
+                        .is_none_or(|(_, p)| *p == m.pitch)
+                })
+            });
+            if same {
+                return Ok(ch);
+            }
+            self.instrument_edit("Update notes", |p| {
                 if let Some(a) = p.assets.iter_mut().find(|a| a.id == asset) {
                     for m in &mut a.markers {
                         if let Some((_, pitch)) = pitches.iter().find(|(id, _)| *id == m.id) {
@@ -542,7 +580,8 @@ impl Session {
         if pitched.is_empty() || (slices && pitched.len() * 2 <= pitches.len()) {
             // Hits, not notes: one file on each key from C2, ringing out.
             let name = stem.clone();
-            let ch = self.doc.edit("Files to instrument", |p| {
+            self.instrument_reused = false;
+            let ch = self.instrument_edit("Files to instrument", |p| {
                 let mut dev = crate::template::device("peel.sampler", None);
                 dev.sample = Some(asset);
                 dev.params.insert("sample.slice".into(), 1.0);
@@ -558,7 +597,8 @@ impl Session {
             .copied()
             .min_by(|x, y| (x - 60.0).abs().total_cmp(&(y - 60.0).abs()))
             .map_or(60, |p| p.round().clamp(0.0, 127.0) as u8);
-        let ch = self.doc.edit("Regions to instrument", |p| {
+        self.instrument_reused = false;
+        let ch = self.instrument_edit("Regions to instrument", |p| {
             if let Some(a) = p.assets.iter_mut().find(|a| a.id == asset) {
                 for m in &mut a.markers {
                     if let Some((_, pitch)) = pitches.iter().find(|(id, _)| *id == m.id) {

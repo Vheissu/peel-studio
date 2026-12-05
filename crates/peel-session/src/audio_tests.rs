@@ -1963,6 +1963,12 @@ fn regions_become_an_instrument_played_by_pitch() {
     let p0 = again.iter().find(|m| m.id == first).unwrap().pitch.unwrap();
     assert!((p0 - 48.0).abs() < 0.08, "{p0}");
     assert_eq!(t.take_new_instrument(), None);
+    assert!(t.instrument_reused());
+    // Again with nothing changed: the same Sampler, and no empty undo step.
+    let steps = t.doc.history_labels().count();
+    assert_eq!(t.regions_to_instrument(clip), Ok(Some(ch)));
+    assert!(t.instrument_reused());
+    assert_eq!(t.doc.history_labels().count(), steps);
     // One undo removes the instrument and the pitches.
     s.doc.undo();
     s.doc.undo();
@@ -2088,6 +2094,7 @@ fn files_join_into_an_instrument_with_layers_and_round_robins() {
     wait(&mut s, "pitches", |s| !s.instrument_busy());
     let ch = s.take_new_instrument().expect("a Sampler");
     assert_eq!(s.project().channels.len(), channels + 1);
+    assert_eq!(s.doc.undo_label(), Some("Files to instrument"));
     let dev = s.project().channel(ch).unwrap().device.clone();
     let a = dev.sample.unwrap();
     let marks = s.project().asset(a).unwrap().markers.clone();
@@ -2194,6 +2201,11 @@ fn joined_drum_hits_become_a_kit_on_keys_from_c2() {
     let marks = &s.project().asset(c.device.sample.unwrap()).unwrap().markers;
     assert_eq!(marks.len(), 5);
     assert_eq!(s.doc.undo_label(), Some("Files to instrument"));
+    // One undo takes away both the kit and its joined file.
+    let a = c.device.sample.unwrap();
+    s.doc.undo();
+    assert!(s.project().channel(ch).is_none());
+    assert!(s.project().asset(a).is_none());
 }
 
 #[test]
@@ -2238,6 +2250,11 @@ fn a_joined_guitar_plays_in_tune_louder_when_harder_and_without_clicks() {
     let _ = s.files_to_instrument(&paths).unwrap();
     wait(&mut s, "pitches", |s| !s.instrument_busy());
     let ch = s.take_new_instrument().expect("a Sampler");
+    // No velocity scaling: only the choice of layer can make hard notes
+    // louder.
+    let d = s.project().channel(ch).unwrap().device.id;
+    s.set_param(d, "out.velocity", 0.0, 1);
+    s.doc.end_gesture();
     let keys = [40u8, 41, 42, 45, 47];
     let pid = Id::new();
     let lane0 = lane(&s, 0);
@@ -2281,6 +2298,14 @@ fn a_joined_guitar_plays_in_tune_louder_when_harder_and_without_clicks() {
     let sr = 48_000usize;
     let rms = |x: &[f32]| (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt();
     let steepest = |x: &[f32]| x.windows(2).fold(0.0f32, |m, w| m.max((w[1] - w[0]).abs()));
+    // The check catches a real click: a low E cut off mid-wave.
+    let cut: Vec<f32> = (0..sr)
+        .map(|n| {
+            let v = (n as f32 * 82.4 * std::f32::consts::TAU / sr as f32).sin() * 0.5;
+            if n < sr / 2 + 150 { v } else { 0.0 }
+        })
+        .collect();
+    assert!(steepest(&cut[sr / 2 - 10..sr / 2 + sr / 50]) > steepest(&cut[sr / 10..sr / 2]) * 1.05);
     for (i, &key) in keys.iter().enumerate() {
         let mut level = [0.0f32; 2];
         for (j, level) in level.iter_mut().enumerate() {
@@ -2306,4 +2331,33 @@ fn a_joined_guitar_plays_in_tune_louder_when_harder_and_without_clicks() {
         }
         assert!(level[1] > level[0] * 1.5, "key {key}: {level:?}");
     }
+}
+
+#[test]
+fn joining_in_a_saved_project_imports_the_file() {
+    let dir = Scratch::new();
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/strings/recorded");
+    let paths = [
+        src.join("guitar-sustain-52-1-1.wav"),
+        src.join("guitar-sustain-55-1-1.wav"),
+    ];
+    let mut s = session();
+    let rec = dir.path("rec");
+    s.set_recordings_dir(Some(rec.clone()));
+    let saved = s.save(Some(dir.path("join.peelproj"))).expect("save");
+    let _ = s.files_to_instrument(&paths).unwrap();
+    wait(&mut s, "pitches", |s| !s.instrument_busy());
+    let ch = s.take_new_instrument().expect("a Sampler");
+    let a = s.project().channel(ch).unwrap().device.sample.unwrap();
+    let asset = s.project().asset(a).unwrap().clone();
+    assert!(asset.managed, "imported into the project");
+    assert_eq!(asset.name, "guitar-sustain.wav");
+    let left = std::fs::read_dir(&rec).map_or(0, |d| d.count());
+    assert_eq!(left, 0, "the working file is gone");
+    s.save(None).expect("save again");
+    let mut t = session();
+    t.open(&saved).expect("reopen");
+    wait(&mut t, "the file loads", |t| t.sample(a).is_some());
+    let back = t.project().asset(a).unwrap();
+    assert_eq!(back.markers.iter().filter(|m| m.pitch.is_some()).count(), 2);
 }
