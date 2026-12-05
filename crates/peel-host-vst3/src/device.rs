@@ -21,6 +21,9 @@ use crate::info::Vst3PluginInfo;
 use crate::module::Module;
 use crate::uid::tuid_of;
 
+mod expression;
+use expression::{Expression, Mapping};
+
 /// At most this many parameters are offered; plugins with more keep the
 /// rest to their own window.
 const MAX_PARAMS: i32 = 16_384;
@@ -305,8 +308,8 @@ pub struct Vst3Device {
     max_block: usize,
     offline: bool,
     samples: i64,
-    /// Keys held down, so all of them can be let go at once.
-    held: [bool; 128],
+    /// Notes held and performance expression.
+    expression: Expression,
     latency: u32,
     tail: Option<f32>,
 }
@@ -433,7 +436,13 @@ impl Vst3Device {
                     .as_ptr(),
             )
         };
-        let ids: Vec<ParamID> = specs.iter().map(|p| p.id).collect();
+        let mapping = read_mapping(&controller);
+        let mut ids: Vec<ParamID> = specs.iter().map(|p| p.id).collect();
+        for id in [mapping.bend, mapping.pressure].into_iter().flatten() {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
         let descriptor = descriptor::intern(DescriptorSpec {
             type_id: info.type_id(),
             name: info.name.clone(),
@@ -480,7 +489,7 @@ impl Vst3Device {
             max_block,
             offline: false,
             samples: 0,
-            held: [false; 128],
+            expression: Expression::new(mapping),
             latency: 0,
             tail: Some(0.0),
         };
@@ -539,65 +548,40 @@ impl Vst3Device {
         }
         inst.active.store(true, Ordering::Release);
         self.latency = unsafe { inst.processor.getLatencySamples() };
+        self.expression.replay();
         let tail = unsafe { inst.processor.getTailSamples() };
         self.tail = (tail != kInfiniteTail).then(|| tail as f32 / self.sample_rate.max(1.0));
         Ok(())
     }
 
-    fn note_off(&self, offset: u32, key: u8, velocity: f32) {
-        let mut e: Event = unsafe { std::mem::zeroed() };
-        e.sampleOffset = offset as i32;
-        e.r#type = Event_::EventTypes_::kNoteOffEvent as u16;
-        e.__field0.noteOff = NoteOffEvent {
-            channel: 0,
-            pitch: i16::from(key),
-            velocity,
-            noteId: -1,
-            tuning: 0.0,
-        };
-        self.events.push(e);
-    }
-
     fn event(&mut self, offset: u32, kind: &EventKind) {
-        let mut e: Event = unsafe { std::mem::zeroed() };
-        e.sampleOffset = offset as i32;
         match *kind {
-            EventKind::AllNotesOff | EventKind::AllSoundOff => {
-                for key in 0..128u8 {
-                    if std::mem::take(&mut self.held[usize::from(key)]) {
-                        self.note_off(offset, key, 0.0);
-                    }
-                }
-                return;
+            EventKind::AllNotesOff => self.release_all(offset),
+            EventKind::AllSoundOff => {
+                self.release_all(offset);
+                self.clear_expression();
             }
-            EventKind::NoteOn { key, velocity, .. } => {
-                self.held[usize::from(key & 127)] = true;
-                e.r#type = Event_::EventTypes_::kNoteOnEvent as u16;
-                e.__field0.noteOn = NoteOnEvent {
-                    channel: 0,
-                    pitch: i16::from(key),
-                    tuning: 0.0,
-                    velocity,
-                    length: 0,
-                    noteId: -1,
-                };
-            }
-            EventKind::NoteOff { key, velocity, .. } => {
-                self.held[usize::from(key & 127)] = false;
-                self.note_off(offset, key, velocity);
-                return;
-            }
+            EventKind::NoteOn {
+                key,
+                velocity,
+                voice,
+            } => self.note_on(offset, key, velocity, voice),
+            EventKind::NoteOff {
+                key,
+                velocity,
+                voice,
+            } => self.note_off(offset, key, velocity, voice),
             EventKind::Param { id, value } => {
                 if let Some(slot) = self.shared.slot(id) {
                     let norm = slot.norm(value);
                     slot.set(norm, TO_CONTROLLER);
                     self.in_changes.add(slot.id, offset as i32, norm);
                 }
-                return;
             }
-            _ => return,
+            _ => {
+                self.expression_event(offset, kind);
+            }
         }
-        self.events.push(e);
     }
 }
 
@@ -628,6 +612,7 @@ impl Vst3Device {
                 }
             }
         }
+        self.flush_expression();
         for e in events {
             if matches!(e.kind, EventKind::AllSoundOff) {
                 // A panic also clears tails.
@@ -809,6 +794,35 @@ fn arrange(inst: &Instance) -> (Vec<usize>, Vec<usize>) {
 /// The controller's parameters worth offering: not hidden, not read-only,
 /// and not program changes, which would load a program over the state a
 /// project restores when the saved values are sent again.
+/// The parameters MIDI pitch bend and aftertouch come to, and the note
+/// expressions the plugin takes, on its first event bus and channel.
+fn read_mapping(controller: &ComPtr<IEditController>) -> Mapping {
+    let mut map = Mapping::default();
+    if let Some(midi) = controller.cast::<IMidiMapping>() {
+        let assigned = |number: u32| {
+            let mut id: ParamID = 0;
+            let r =
+                unsafe { midi.getMidiControllerAssignment(0, 0, number as CtrlNumber, &mut id) };
+            (r == kResultTrue).then_some(id)
+        };
+        map.bend = assigned(ControllerNumbers_::kPitchBend as u32);
+        map.pressure = assigned(ControllerNumbers_::kAfterTouch as u32);
+    }
+    if let Some(notes) = controller.cast::<INoteExpressionController>() {
+        let count = unsafe { notes.getNoteExpressionCount(0, 0) }.clamp(0, 1024);
+        for i in 0..count {
+            let mut info: NoteExpressionTypeInfo = unsafe { std::mem::zeroed() };
+            if unsafe { notes.getNoteExpressionInfo(0, 0, i, &mut info) } != kResultOk {
+                continue;
+            }
+            let is = |t: NoteExpressionTypeIDs| info.typeId == t as NoteExpressionTypeID;
+            map.tuning |= is(NoteExpressionTypeIDs_::kTuningTypeID);
+            map.brightness |= is(NoteExpressionTypeIDs_::kBrightnessTypeID);
+        }
+    }
+    map
+}
+
 fn read_params(controller: &ComPtr<IEditController>, count: i32) -> Vec<ParamSpec> {
     use ParameterInfo_::ParameterFlags_::*;
     let mut out = Vec::new();
@@ -881,6 +895,7 @@ impl Device for Vst3Device {
                 self.inst.processor.setProcessing(1);
             }
         }
+        self.expression.replay();
     }
 
     fn set_param(&mut self, id: ParamId, value: f32) {

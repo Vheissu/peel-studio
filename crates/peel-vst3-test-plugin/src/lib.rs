@@ -8,7 +8,11 @@
 //!   connection hears no gain. Its state holds the gain; the controller's
 //!   own state holds a marker byte.
 //! - **Peel Test Sine** (instrument): a sine at the pitch of the last note
-//!   held, silent otherwise.
+//!   held, silent otherwise. MIDI pitch bend is mapped to a hidden
+//!   parameter (±2 semitones) and aftertouch to another; it takes tuning
+//!   note expression and polyphonic pressure for the note sounding.
+//!   Pressure lowers the level: 0.5 × (1 − pressure / 2), the larger of
+//!   channel and note pressure.
 //!
 //! A controller state of the single byte 7, or the host setting the gain to
 //! 0.875, makes the controller change the gain itself (to 0.125 or 0.375),
@@ -106,6 +110,9 @@ const SINE_CONTROLLER: TUID = uid(0x5045454C, 0x56535431, 0x53494E45, 0x43544C31
 
 const GAIN: ParamID = 0;
 const HIDDEN: ParamID = 1;
+/// The sine's hidden parameters MIDI pitch bend and aftertouch map to.
+const BEND: ParamID = 2;
+const PRESSURE: ParamID = 3;
 
 /// Bus layout and the plumbing both processors share.
 struct Buses {
@@ -356,9 +363,16 @@ impl IAudioProcessorTrait for GainProcessor {
 }
 
 struct SineProcessor {
-    note: Cell<Option<i16>>,
+    /// The pitch and note id sounding.
+    note: Cell<Option<(i16, i32)>>,
     phase: Cell<f64>,
     rate: Cell<f64>,
+    /// Normalised bend (0.5 is none) and channel pressure.
+    bend: Cell<f64>,
+    pressure: Cell<f64>,
+    /// The sounding note's tuning in semitones and pressure.
+    tuning: Cell<f64>,
+    poly: Cell<f64>,
 }
 
 impl Class for SineProcessor {
@@ -456,8 +470,29 @@ impl IAudioProcessorTrait for SineProcessor {
         let Some((_, [l, r])) = (unsafe { channels(data) }) else {
             return kResultOk;
         };
+        if let Some(changes) = unsafe { ComRef::from_raw(data.inputParameterChanges) } {
+            for i in 0..unsafe { changes.getParameterCount() } {
+                let Some(q) = (unsafe { ComRef::from_raw(changes.getParameterData(i)) }) else {
+                    continue;
+                };
+                let (mut offset, mut value) = (0, 0.0);
+                let last = unsafe { q.getPointCount() } - 1;
+                if unsafe { q.getPoint(last, &mut offset, &mut value) } != kResultOk {
+                    continue;
+                }
+                match unsafe { q.getParameterId() } {
+                    BEND => self.bend.set(value),
+                    PRESSURE => self.pressure.set(value),
+                    _ => {}
+                }
+            }
+        }
         let events = unsafe { ComRef::from_raw(data.inputEvents) };
         let count = events.as_ref().map_or(0, |e| unsafe { e.getEventCount() });
+        let mine = |id: i32, pitch: i16| match self.note.get() {
+            Some((p, n)) => (id >= 0 && id == n) || (id < 0 && pitch == p),
+            None => false,
+        };
         let mut next = 0;
         let mut event = unsafe { std::mem::zeroed::<Event>() };
         for i in 0..l.len() {
@@ -470,11 +505,29 @@ impl IAudioProcessorTrait for SineProcessor {
                 }
                 match u32::from(event.r#type) {
                     t if t == Event_::EventTypes_::kNoteOnEvent as u32 => {
-                        self.note.set(Some(unsafe { event.__field0.noteOn.pitch }))
+                        let on = unsafe { event.__field0.noteOn };
+                        self.note.set(Some((on.pitch, on.noteId)));
+                        self.tuning.set(0.0);
+                        self.poly.set(0.0);
                     }
                     t if t == Event_::EventTypes_::kNoteOffEvent as u32 => {
-                        if self.note.get() == Some(unsafe { event.__field0.noteOff.pitch }) {
+                        let off = unsafe { event.__field0.noteOff };
+                        if mine(off.noteId, off.pitch) {
                             self.note.set(None);
+                        }
+                    }
+                    t if t == Event_::EventTypes_::kPolyPressureEvent as u32 => {
+                        let p = unsafe { event.__field0.polyPressure };
+                        if mine(p.noteId, p.pitch) {
+                            self.poly.set(f64::from(p.pressure));
+                        }
+                    }
+                    t if t == Event_::EventTypes_::kNoteExpressionValueEvent as u32 => {
+                        let x = unsafe { event.__field0.noteExpressionValue };
+                        if x.typeId == NoteExpressionTypeIDs_::kTuningTypeID as NoteExpressionTypeID
+                            && self.note.get().is_some_and(|(_, n)| n == x.noteId)
+                        {
+                            self.tuning.set(240.0 * (x.value - 0.5));
                         }
                     }
                     _ => {}
@@ -482,11 +535,14 @@ impl IAudioProcessorTrait for SineProcessor {
                 next += 1;
             }
             let v = match self.note.get() {
-                Some(p) => {
-                    let hz = 440.0 * 2f64.powf((f64::from(p) - 69.0) / 12.0);
+                Some((p, _)) => {
+                    let semis =
+                        f64::from(p) + 2.0 * (2.0 * self.bend.get() - 1.0) + self.tuning.get();
+                    let hz = 440.0 * 2f64.powf((semis - 69.0) / 12.0);
                     let ph = self.phase.get() + hz / self.rate.get().max(1.0);
                     self.phase.set(ph.fract());
-                    (ph * std::f64::consts::TAU).sin() as f32 * 0.5
+                    let pressure = self.pressure.get().max(self.poly.get());
+                    (ph * std::f64::consts::TAU).sin() as f32 * 0.5 * (1.0 - 0.5 * pressure as f32)
                 }
                 None => 0.0,
             };
@@ -656,7 +712,90 @@ impl Controller {
 }
 
 impl Class for Controller {
-    type Interfaces = (IEditController, IConnectionPoint);
+    type Interfaces = (
+        IEditController,
+        IConnectionPoint,
+        IMidiMapping,
+        INoteExpressionController,
+    );
+}
+
+/// The sine maps pitch bend and aftertouch; the gain maps nothing.
+impl IMidiMappingTrait for Controller {
+    unsafe fn getMidiControllerAssignment(
+        &self,
+        bus: i32,
+        channel: i16,
+        number: CtrlNumber,
+        id: *mut ParamID,
+    ) -> tresult {
+        if self.params || bus != 0 || channel != 0 || id.is_null() {
+            return kResultFalse;
+        }
+        let param = match number as u32 {
+            n if n == ControllerNumbers_::kPitchBend as u32 => BEND,
+            n if n == ControllerNumbers_::kAfterTouch as u32 => PRESSURE,
+            _ => return kResultFalse,
+        };
+        unsafe { *id = param };
+        kResultTrue
+    }
+}
+
+/// The sine takes tuning; the gain takes no note expression.
+impl INoteExpressionControllerTrait for Controller {
+    unsafe fn getNoteExpressionCount(&self, bus: i32, channel: i16) -> i32 {
+        if self.params || bus != 0 || channel != 0 {
+            0
+        } else {
+            1
+        }
+    }
+    unsafe fn getNoteExpressionInfo(
+        &self,
+        bus: i32,
+        channel: i16,
+        index: i32,
+        info: *mut NoteExpressionTypeInfo,
+    ) -> tresult {
+        if self.params || bus != 0 || channel != 0 || index != 0 || info.is_null() {
+            return kInvalidArgument;
+        }
+        let info = unsafe { &mut *info };
+        info.typeId = NoteExpressionTypeIDs_::kTuningTypeID as NoteExpressionTypeID;
+        copy_wstring("Tuning", &mut info.title);
+        copy_wstring("Tune", &mut info.shortTitle);
+        copy_wstring("st", &mut info.units);
+        info.valueDesc = NoteExpressionValueDescription {
+            defaultValue: 0.5,
+            minimum: 0.0,
+            maximum: 1.0,
+            stepCount: 0,
+        };
+        info.associatedParameterId = u32::MAX;
+        info.flags = 0;
+        kResultOk
+    }
+    unsafe fn getNoteExpressionStringByValue(
+        &self,
+        _bus: i32,
+        _channel: i16,
+        _id: NoteExpressionTypeID,
+        _value: NoteExpressionValue,
+        _string: *mut String128,
+    ) -> tresult {
+        kNotImplemented
+    }
+    unsafe fn getNoteExpressionValueByString(
+        &self,
+        _bus: i32,
+        _channel: i16,
+        _id: NoteExpressionTypeID,
+        _string: *const TChar,
+        _value: *mut NoteExpressionValue,
+    ) -> tresult {
+        kNotImplemented
+    }
 }
 
 impl IPluginBaseTrait for Controller {
@@ -898,6 +1037,10 @@ impl IPluginFactoryTrait for Factory {
                 note: Cell::new(None),
                 phase: Cell::new(0.0),
                 rate: Cell::new(48_000.0),
+                bend: Cell::new(0.5),
+                pressure: Cell::new(0.0),
+                tuning: Cell::new(0.0),
+                poly: Cell::new(0.0),
             })
             .to_com_ptr::<FUnknown>(),
             GAIN_CONTROLLER => ComWrapper::new(controller(true)).to_com_ptr::<FUnknown>(),

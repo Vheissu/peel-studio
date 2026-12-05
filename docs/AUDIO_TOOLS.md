@@ -311,6 +311,13 @@ up to three quarters of an octave of brightness. Per-key pressure affects
 only that key; channel pressure affects all voices. CLAP instruments receive
 the expression supported by their note dialect. MIDI-only plugins need
 RPN 0 pitch sensitivity support, or a plugin bend range that matches Peel.
+VST3 instruments receive pitch bend and channel aftertouch through the
+parameters they assign to them, as a wheel position: their own bend range
+applies, so set it to match Peel's. Per-key pressure reaches the notes on
+that key, and a note's recorded pitch, pressure and timbre reach it as
+VST3 note expression (tuning and brightness, where the plugin takes them)
+and note pressure. A plugin that assigns nothing to pitch bend or takes no
+tuning does not hear those.
 Expression changes performance state rather than saved instrument parameters.
 Pattern recording captures pitch, pressure and timbre for each note.
 

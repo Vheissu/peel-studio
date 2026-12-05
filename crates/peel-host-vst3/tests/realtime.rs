@@ -91,10 +91,40 @@ fn instrument_processing_does_not_allocate() {
         })
         .collect();
     let panic = [at(0, EventKind::AllNotesOff), at(1, EventKind::AllSoundOff)];
+    // Every kind of expression, for every voice just started.
+    let expressive: Vec<DeviceEvent> = (0..5_000u32)
+        .flat_map(|i| {
+            let o = i * BLOCK as u32 / 5_000;
+            let key = 40 + (i % 40) as u8;
+            [
+                at(
+                    o,
+                    EventKind::PitchBend {
+                        semitones: (i % 5) as f32 - 2.0,
+                    },
+                ),
+                at(o, EventKind::PitchBendRange { semitones: 12.0 }),
+                at(o, EventKind::ChannelPressure { value: 0.5 }),
+                at(o, EventKind::PolyPressure { key, value: 0.7 }),
+                at(
+                    o,
+                    EventKind::VoiceExpression {
+                        voice: i,
+                        pitch: 1.0,
+                        pressure: 0.2,
+                        timbre: 0.6,
+                    },
+                ),
+                at(o, EventKind::ClearVoiceExpression { voice: i }),
+                at(o, EventKind::ResetExpression),
+            ]
+        })
+        .collect();
     dev.process(&ctx, &[], &mut l, &mut r);
     let n = count_allocations(|| {
         for _ in 0..4 {
             dev.process(&ctx, &busy, &mut l, &mut r);
+            dev.process(&ctx, &expressive, &mut l, &mut r);
             dev.process(&ctx, &panic, &mut l, &mut r);
             dev.process(&ctx, &[], &mut l, &mut r);
         }

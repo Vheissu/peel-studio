@@ -74,8 +74,13 @@ their limits and close before the plugin does; on Linux they need the
 host's run loop (`IRunLoop`), which is not provided yet. This has
 been tested against a test plugin written for the purpose, and a real
 plugin's classes have been listed; no commercial VST3 has been played
-through it yet, and the Windows code has not run. Still to come: VST3
-windows on Linux, MIDI controllers and note expression for VST3, isolated plugin workers and Audio Units on macOS.
+through it yet, and the Windows code has not run. VST3 instruments get
+pitch bend and aftertouch through the plugin's MIDI mapping, polyphonic
+pressure and per-note tuning, brightness and pressure; other MIDI
+controllers do not reach plugins yet, and a mapping the plugin changes
+while loaded is not followed. Still to come: VST3 windows on Linux, MIDI
+controllers beyond bend and pressure, isolated plugin workers and Audio
+Units on macOS.
 
 ## Phase 4: the rest of the specification
 

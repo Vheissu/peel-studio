@@ -269,3 +269,63 @@ fn a_vst3_editor_opens_and_its_resizes_reach_the_window() {
     handle.close_window();
     assert_eq!(handle.window_size(), None);
 }
+
+/// Upward zero crossings: twice the pitch, about twice as many.
+fn crossings(x: &[f32]) -> usize {
+    (1..x.len())
+        .filter(|&i| x[i - 1] < 0.0 && x[i] >= 0.0)
+        .count()
+}
+
+#[test]
+fn recorded_note_pitch_reaches_a_vst3_instrument_in_exports() {
+    use peel_document::{ExpressionPoint, NoteExpression, Time};
+    let dir = fixture::temp_dir("session-expression");
+    let mut project = template::beat_and_melody();
+    let mut piano = None;
+    for ch in &mut project.channels {
+        if ch.name == "Piano" {
+            ch.device = DeviceInstance::new(fixture::info("Peel Test Sine").type_id(), 1);
+            piano = Some(ch.id);
+        } else {
+            ch.muted = true;
+        }
+    }
+    let piano = piano.expect("a piano channel");
+    let plain = project.clone();
+    // Every piano note an octave up through its own recorded pitch.
+    for pattern in &mut project.patterns {
+        let pattern = std::sync::Arc::make_mut(pattern);
+        let notes: Vec<_> = pattern
+            .notes
+            .iter()
+            .filter(|n| n.channel == piano)
+            .map(|n| n.id)
+            .collect();
+        for note in notes {
+            pattern.expression.push(NoteExpression {
+                note,
+                pitch: vec![ExpressionPoint {
+                    offset: Time::ZERO,
+                    value: 12.0,
+                }],
+                ..Default::default()
+            });
+        }
+    }
+    let render = |project, name: &str| {
+        let mut s = Session::new_silent(project);
+        s.set_vst3_plugins(fixture::infos().to_vec());
+        s.tick();
+        assert!(s.missing_devices().is_empty(), "{:?}", s.missing_devices());
+        export(&mut s, &dir.join(name))
+    };
+    let low = render(plain, "plain.wav");
+    let high = render(project, "octave.wav");
+    let ratio = crossings(&high) as f32 / crossings(&low).max(1) as f32;
+    assert!(
+        (1.9..2.1).contains(&ratio),
+        "an octave up should double the crossings: {ratio}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
