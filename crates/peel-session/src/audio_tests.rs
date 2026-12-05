@@ -2741,6 +2741,32 @@ fn cuts_refuse_comps_mixed_stacks_and_paste_on_takes() {
     );
 }
 
+#[test]
+fn a_cut_is_refused_when_a_take_plays_on_into_another_pass() {
+    let dir = Scratch::new();
+    let (mut s, takes) = three_takes(&dir, 120.0);
+    // Take 1 runs half a second into pass 2.
+    s.doc.edit("Stretch", |p| {
+        let c = p
+            .arrangement_mut()
+            .clips
+            .iter_mut()
+            .find(|c| c.id == takes[0])
+            .unwrap();
+        c.length = Time::beats(5);
+    });
+    // Pass 2 would lose 0.2 to 0.3 s of itself, which take 1 plays.
+    let why = s
+        .cut_refusal(takes[1], (2.2, 2.3), crate::AudioEdit::Delete)
+        .expect("refused");
+    assert!(why.contains("plays on into"), "{why}");
+    // A cut later in the passes reaches nothing take 1 plays.
+    assert_eq!(
+        s.cut_refusal(takes[1], (3.5, 3.6), crate::AudioEdit::Delete),
+        None
+    );
+}
+
 /// Three takes comped so that take 1 plays from 3.0 to 3.5 s of the song
 /// and take 3 the rest (2.0 to 4.0 s), under `tempo`. Each take is two
 /// seconds of song time whatever the tempo.

@@ -778,6 +778,42 @@ pub(crate) struct TakeCuts {
     pub comp: Option<(Time, Time)>,
 }
 
+const OVERLAPPING_TAKES: &str =
+    "A take plays on into another's part of the recording, so the cut would reach it too";
+
+/// True when a cut made for one take (`owned`: the take's index and the
+/// file seconds) falls inside another take's file window (`windows`) where
+/// that take does not lose the same audio itself: a take stretched past
+/// the end of its pass would lose audio it plays.
+fn cuts_reach_other_takes(owned: &[(usize, (f64, f64))], windows: &[(f64, f64)]) -> bool {
+    const EPS: f64 = 1e-6;
+    owned.iter().any(|&(i, (a, b))| {
+        windows.iter().enumerate().any(|(j, &(x0, x1))| {
+            if j == i {
+                return false;
+            }
+            let (p, q) = (a.max(x0), b.min(x1));
+            if q - p <= EPS {
+                return false;
+            }
+            // What take `j` loses itself covers the overlap.
+            let mut own: Vec<(f64, f64)> = owned
+                .iter()
+                .filter(|(k, _)| *k == j)
+                .map(|(_, c)| *c)
+                .collect();
+            own.sort_by(|x, y| x.0.total_cmp(&y.0));
+            let mut reach = p;
+            for (c0, c1) in own {
+                if c0 <= reach + EPS {
+                    reach = reach.max(c1);
+                }
+            }
+            reach < q - EPS
+        })
+    })
+}
+
 /// `cuts` sorted, with overlapping and touching stretches joined and empty
 /// ones dropped.
 fn merge_cuts(mut cuts: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
@@ -1531,22 +1567,27 @@ impl Session {
         }
         // Each take loses the same part of its own pass, and nothing of
         // another's.
-        let mut cuts = Vec::new();
-        for x in &stack {
+        let mut owned = Vec::new();
+        let mut windows = Vec::new();
+        for (i, x) in stack.iter().enumerate() {
             let (x0, x1) = self
                 .clip_file_window(x.id)
                 .ok_or("That is not an audio clip")?;
+            windows.push((x0, x1));
             let d = x0 - w0;
             let within = |(p, q): (f64, f64)| (p.clamp(x0, x1), q.clamp(x0, x1));
             match edit {
                 AudioEdit::Crop => {
-                    cuts.push(within((x0, a + d)));
-                    cuts.push(within((b + d, x1)));
+                    owned.push((i, within((x0, a + d))));
+                    owned.push((i, within((b + d, x1))));
                 }
-                _ => cuts.push(within((a + d, b + d))),
+                _ => owned.push((i, within((a + d, b + d)))),
             }
         }
-        let merged = merge_cuts(cuts);
+        if cuts_reach_other_takes(&owned, &windows) {
+            return Err(OVERLAPPING_TAKES.into());
+        }
+        let merged = merge_cuts(owned.into_iter().map(|(_, c)| c).collect());
         if merged.is_empty() {
             return Err("The selection already is the whole take".into());
         }
@@ -1636,12 +1677,14 @@ impl Session {
         }
         let beat = |file: f64| Time::from_f64(tempo.seconds_to_beat(file - base), FINE);
         let span = (beat(a), beat(b));
-        let mut cuts = Vec::new();
-        for x in &comp {
+        let mut owned = Vec::new();
+        let mut windows = Vec::new();
+        for (i, x) in comp.iter().enumerate() {
             let (xs, xe) = (x.start, x.end());
+            windows.push((file_at(x, xs), file_at(x, xe)));
             let mut cut = |p: Time, q: Time| {
                 if p < q {
-                    cuts.push((file_at(x, p), file_at(x, q)));
+                    owned.push((i, (file_at(x, p), file_at(x, q))));
                 }
             };
             match edit {
@@ -1652,7 +1695,10 @@ impl Session {
                 _ => cut(span.0.max(xs), span.1.min(xe)),
             }
         }
-        let merged = merge_cuts(cuts);
+        if cuts_reach_other_takes(&owned, &windows) {
+            return Err(OVERLAPPING_TAKES.into());
+        }
+        let merged = merge_cuts(owned.into_iter().map(|(_, c)| c).collect());
         if merged.is_empty() {
             return Err("The selection already is the whole comp".into());
         }
