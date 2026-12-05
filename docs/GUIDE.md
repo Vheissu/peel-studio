@@ -221,8 +221,9 @@ the same takes each time. The
 Sampler's waveform names each zone's note. The first
 time, finding the pitches takes a moment, and a notice says when the
 Sampler is added. Pitches belong to the regions and are kept when the
-project is saved. Running it again finds them afresh (and adds another
-Sampler), while slicing again
+project is saved. Running it again finds them afresh, replacing notes set by
+hand, and updates the Sampler already playing the file rather than adding
+another, while slicing again
 makes new regions without pitches, so run it again after re-slicing.
 A region's note shows beside its name in the marker lane; to correct
 one (an octave off, say) right-click the region and choose **Set note…**

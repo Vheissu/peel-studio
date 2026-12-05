@@ -412,7 +412,14 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
             Some(6) => match s.regions_to_instrument(clip_id) {
                 Ok(Some(ch)) => {
                     ws.selected_channel = Some(ch);
-                    s.notify("Added a Sampler that plays the regions by pitch", false);
+                    s.notify(
+                        if s.doc.undo_label() == Some("Update notes") {
+                            "Updated the notes of the Sampler already playing these regions"
+                        } else {
+                            "Added a Sampler that plays the regions by pitch"
+                        },
+                        false,
+                    );
                 }
                 Ok(None) => s.notify("Finding the regions' pitches…", false),
                 Err(e) => s.notify(e, true),

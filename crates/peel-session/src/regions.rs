@@ -444,7 +444,11 @@ impl Session {
                         .filter(|m| m.end.is_some() && m.pitch.is_none())
                         .count()
                 });
+                let reused = self.doc.undo_label() == Some("Update notes");
                 let text = match (zones, unpitched) {
+                    (true, _) if reused => {
+                        "Updated the notes of the Sampler already playing these regions".to_string()
+                    }
                     (true, 0) => "Added a Sampler that plays the regions by pitch".to_string(),
                     (true, 1) => "Added a Sampler that plays the regions by pitch; \
                                   1 region had no pitch and is left out"
@@ -497,6 +501,33 @@ impl Session {
         let pitched: Vec<f32> = pitches.iter().filter_map(|p| p.1).collect();
         if pitched.is_empty() && !slices {
             return Err("No pitched notes found in the regions".into());
+        }
+        // Run again on a file that already has its instrument: update the
+        // notes and keep that Sampler rather than adding another.
+        let existing = (!slices || pitched.len() * 2 > pitches.len())
+            .then(|| {
+                self.project()
+                    .channels
+                    .iter()
+                    .find(|c| {
+                        c.device.sample == Some(asset)
+                            && c.device.params.get("sample.slice") == Some(&2.0)
+                    })
+                    .map(|c| c.id)
+            })
+            .flatten();
+        if let Some(ch) = existing {
+            self.doc.edit("Update notes", |p| {
+                if let Some(a) = p.assets.iter_mut().find(|a| a.id == asset) {
+                    for m in &mut a.markers {
+                        if let Some((_, pitch)) = pitches.iter().find(|(id, _)| *id == m.id) {
+                            m.pitch = *pitch;
+                        }
+                    }
+                }
+            });
+            self.sync();
+            return Ok(ch);
         }
         if self.project().mixer.tracks.len() >= peel_engine::MAX_TRACKS {
             return Err("The mixer has no room for another channel".into());

@@ -684,8 +684,13 @@ pub(crate) fn device_panel(
             if p.choices.len() <= 5 && fits {
                 let mut rr = row;
                 prop_label(ui, &mut rr, p.name);
-                let seg = rr;
-                if ui.segmented(W::new(("choice", dev.id, p.id)), rr, &short, &mut sel) {
+                let id = W::new(("choice", dev.id, p.id));
+                let changed = if inert {
+                    ui.segmented_muted(id, rr, &short, &mut sel)
+                } else {
+                    ui.segmented(id, rr, &short, &mut sel)
+                };
+                if changed {
                     s.set_param(
                         dev.id,
                         p.key,
@@ -693,9 +698,6 @@ pub(crate) fn device_panel(
                         W::new(("choice-g", dev.id, p.id, sel)).0,
                     );
                     s.doc.end_gesture();
-                }
-                if inert {
-                    ui.scene.rect(seg, 3.0, t.bg.with_alpha(0.72));
                 }
             } else {
                 let id = W::new(("choice-menu", dev.id, p.id));

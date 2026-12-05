@@ -1946,14 +1946,22 @@ fn regions_become_an_instrument_played_by_pitch() {
     let (low, _) = heard_pitches(&mut t, "reopened.wav");
     assert!((low.unwrap() - 52.0).abs() < 0.08, "{low:?}");
     // Before the file is analysed, the command waits and the Sampler comes
-    // with a notice, ready for the editor to select once.
+    // with a notice, ready for the editor to select once. The file already
+    // has its instrument, so a hand-set note is found afresh on that
+    // Sampler rather than a second one being added.
+    let first = back.iter().find(|m| m.start == 0.0).unwrap().id;
+    t.set_region_pitch(a, first, Some(60.0));
     let before = t.project().channels.len();
     assert_eq!(t.regions_to_instrument(clip), Ok(None));
     assert!(t.instrument_busy());
     wait(&mut t, "pitches", |t| !t.instrument_busy());
-    let late = t.take_new_instrument().expect("a new Sampler");
-    assert_eq!(t.project().channels.len(), before + 1);
-    assert_eq!(t.project().channels.last().unwrap().id, late);
+    let late = t.take_new_instrument().expect("the Sampler, to select");
+    assert_eq!(late, ch, "the same Sampler");
+    assert_eq!(t.project().channels.len(), before);
+    assert_eq!(t.doc.undo_label(), Some("Update notes"));
+    let again = t.project().asset(a).unwrap().markers.clone();
+    let p0 = again.iter().find(|m| m.id == first).unwrap().pitch.unwrap();
+    assert!((p0 - 48.0).abs() < 0.08, "{p0}");
     assert_eq!(t.take_new_instrument(), None);
     // One undo removes the instrument and the pitches.
     s.doc.undo();

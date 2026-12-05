@@ -397,7 +397,19 @@ impl Ui {
 
     /// Segmented control. Returns true when the selection changes.
     pub fn segmented(&mut self, id: Id, r: Rect, options: &[&str], selected: &mut usize) -> bool {
-        self.segmented_impl(id, r, options, selected, false)
+        self.segmented_impl(id, r, options, selected, false, false)
+    }
+
+    /// A segmented control for a setting that has no effect right now: still
+    /// settable, drawn faint.
+    pub fn segmented_muted(
+        &mut self,
+        id: Id,
+        r: Rect,
+        options: &[&str],
+        selected: &mut usize,
+    ) -> bool {
+        self.segmented_impl(id, r, options, selected, false, true)
     }
 
     /// Segmented control stacked top to bottom, with caption-size labels,
@@ -409,7 +421,7 @@ impl Ui {
         options: &[&str],
         selected: &mut usize,
     ) -> bool {
-        self.segmented_impl(id, r, options, selected, true)
+        self.segmented_impl(id, r, options, selected, true, false)
     }
 
     fn segmented_impl(
@@ -419,6 +431,7 @@ impl Ui {
         options: &[&str],
         selected: &mut usize,
         vertical: bool,
+        muted: bool,
     ) -> bool {
         let t = self.theme.clone();
         self.scene.rect(r, t.radius_m, t.well);
@@ -459,7 +472,12 @@ impl Ui {
                     ..*first
                 }
             };
-            self.keycap(sr, t.radius_s, t.control_hover, false);
+            let cap = if muted {
+                t.control_hover.mix(t.well, 0.6)
+            } else {
+                t.control_hover
+            };
+            self.keycap(sr, t.radius_s, cap, false);
         }
         for (i, (cell, label)) in cells.iter().zip(options).enumerate() {
             let seg = id.with(i);
@@ -469,7 +487,13 @@ impl Ui {
                 *selected = i;
                 changed = true;
             }
-            let color = if *selected == i {
+            let color = if muted {
+                if *selected == i || resp.hovered {
+                    t.text_dim
+                } else {
+                    t.text_faint
+                }
+            } else if *selected == i {
                 t.text
             } else if resp.hovered {
                 t.text_dim.mix(t.text, 0.5)
