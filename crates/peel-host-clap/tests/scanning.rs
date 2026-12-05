@@ -196,7 +196,26 @@ fn a_missing_scanner_is_a_clean_error() {
         Duration::from_secs(1),
     )
     .expect_err("must fail");
-    assert!(matches!(err, ClapError::Scanner(_)), "{err}");
+    assert!(matches!(err, ClapError::ScannerUnavailable(_)), "{err}");
+}
+
+#[test]
+fn a_scanner_that_cannot_run_quarantines_nothing() {
+    use peel_host_clap::ScanCache;
+    let dir = temp_dir("cache-no-scanner");
+    install(&dir, "good");
+    let mut cache = ScanCache::default();
+    let missing = Path::new("/definitely/not/a/scanner");
+    let report = cache.scan(std::slice::from_ref(&dir), |file| {
+        scan_file_isolated(missing, file, Duration::from_secs(1))
+    });
+    assert_eq!(report.failures.len(), 1, "reported");
+    assert!(cache.quarantined().is_empty(), "but not remembered");
+    let report = cache.scan(std::slice::from_ref(&dir), |file| {
+        scan_file_isolated(Path::new(SCANNER), file, Duration::from_secs(30))
+    });
+    assert_eq!(report.plugins.len(), 4, "a working scanner runs it");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The bundle's binary, which the cache fingerprints.

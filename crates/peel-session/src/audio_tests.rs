@@ -798,6 +798,68 @@ fn edits_are_recorded_and_the_audio_can_go_back_to_an_earlier_version() {
 }
 
 #[test]
+fn going_back_leaves_the_marks_of_a_file_another_clip_plays() {
+    let dir = Scratch::new();
+    let wav = dir.path("steady.wav");
+    write_wav(&wav, &[&vec![0.25f32; 48_000]], 48_000, WavFormat::FLOAT32).unwrap();
+    let mut s = session();
+    s.set_recordings_dir(Some(dir.path("edits")));
+    let l0 = lane(&s, 0);
+    let id = s.add_audio_clip(l0, Time::ZERO, &wav).unwrap();
+    let original = clip_parts(&first_clip(&s)).0;
+    s.add_audio_clip(l0, Time::beats(16), &wav).unwrap();
+    let kept = s.add_audio_marker(original, 0.1, None).unwrap();
+    s.edit_audio(id, None, crate::AudioEdit::Gain(-6.0))
+        .unwrap();
+    wait(&mut s, "edit", |s| !s.audio_edit_busy());
+    let edited = clip_parts(&first_clip(&s)).0;
+    s.add_audio_marker(edited, 0.5, None).unwrap();
+    s.restore_audio_version(id, 0).unwrap();
+    let marks: Vec<Id> = s
+        .project()
+        .asset(original)
+        .unwrap()
+        .markers
+        .iter()
+        .map(|m| m.id)
+        .collect();
+    assert_eq!(marks, [kept], "the other clip's file keeps its own marks");
+}
+
+#[test]
+fn an_earlier_version_still_plays_after_saving_and_reopening() {
+    let dir = Scratch::new();
+    let wav = dir.path("steady.wav");
+    write_wav(&wav, &[&vec![0.25f32; 48_000]], 48_000, WavFormat::FLOAT32).unwrap();
+    let project = dir.path("song.peel");
+    let mut s = session();
+    s.set_recordings_dir(Some(dir.path("edits")));
+    let l0 = lane(&s, 0);
+    let id = s.add_audio_clip(l0, Time::ZERO, &wav).unwrap();
+    // Edited before the first save: the files start as working files.
+    for edit in [crate::AudioEdit::Gain(-6.0), crate::AudioEdit::Normalize] {
+        s.edit_audio(id, None, edit).unwrap();
+        wait(&mut s, "edit", |s| !s.audio_edit_busy());
+    }
+    let project = s.save(Some(project.clone())).expect("save");
+    drop(s);
+    let mut s = session();
+    s.set_recordings_dir(Some(dir.path("edits")));
+    s.open(&project).expect("reopen");
+    let id = first_clip(&s).id;
+    for version in [1, 0] {
+        assert_eq!(
+            s.audio_version_refusal(id, version),
+            None,
+            "version {version}"
+        );
+        s.restore_audio_version(id, version).unwrap();
+        let asset = clip_parts(&first_clip(&s)).0;
+        wait(&mut s, "load", |s| s.sample(asset).is_some());
+    }
+}
+
+#[test]
 fn an_audio_edit_moves_a_whole_comp_to_the_new_file() {
     let dir = Scratch::new();
     let wav = dir.path("takes.wav");

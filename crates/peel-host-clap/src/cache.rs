@@ -212,6 +212,18 @@ impl ScanCache {
                 None => {
                     let outcome = match scan_one(&file) {
                         Ok(plugins) => Outcome::Plugins(plugins),
+                        // The scanner could not run, which says nothing
+                        // about the plugin: report it, but remember nothing.
+                        Err(e @ ClapError::ScannerUnavailable(_)) => {
+                            log::warn!("CLAP scan: {e}");
+                            report.failures.push(ScanFailure {
+                                path: file.clone(),
+                                error: e.to_string(),
+                                quarantined: false,
+                            });
+                            self.files.remove(&file);
+                            continue;
+                        }
                         Err(e) => {
                             log::warn!("CLAP scan: {e}");
                             report.failures.push(ScanFailure {

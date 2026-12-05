@@ -48,6 +48,9 @@ pub enum ClapError {
     ScannerTimedOut(PathBuf),
     #[error("the plugin scanner failed: {0}")]
     Scanner(String),
+    /// The scanner itself could not run: nothing is known about the plugin.
+    #[error("the plugin scanner could not run: {0}")]
+    ScannerUnavailable(String),
     #[error("internal panic while handling {what}: {message}")]
     Panic { what: String, message: String },
 }

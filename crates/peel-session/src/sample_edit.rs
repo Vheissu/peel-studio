@@ -1625,10 +1625,13 @@ impl Session {
                 step.label
             ));
         }
-        if self.project().asset(history[version].from).is_none() {
-            return Some("That version is no longer in the project".into());
+        match self.project().asset(history[version].from) {
+            None => Some("That version is no longer in the project".into()),
+            Some(a) if !self.asset_path(a).is_file() => {
+                Some("That version's file is missing".into())
+            }
+            Some(_) => None,
         }
-        None
     }
 
     fn clip_audio_asset(&self, clip: Id) -> Option<Id> {
@@ -1646,7 +1649,8 @@ impl Session {
     /// Points the clip's audio, with every take of its recording, back at
     /// `version` of its history (see
     /// [`audio_version_refusal`](Self::audio_version_refusal)), as one undo
-    /// step. Markers and regions stay as they are now.
+    /// step. Markers and regions stay as they are now, unless another clip
+    /// or a Sampler still uses the earlier file: its own marks stay then.
     pub fn restore_audio_version(&mut self, clip: Id, version: usize) -> Result<(), String> {
         if let Some(why) = self.audio_version_refusal(clip, version) {
             return Err(why);
@@ -1666,8 +1670,19 @@ impl Session {
         } else {
             format!("Restore audio after {}", source.history[version - 1].label)
         };
+        let shared = self
+            .project()
+            .arrangements
+            .iter()
+            .flat_map(|a| &a.clips)
+            .any(|c| matches!(c.content, ClipContent::Audio { asset, .. } if asset == target))
+            || self
+                .project()
+                .channels
+                .iter()
+                .any(|ch| ch.device.sample == Some(target));
         self.doc.edit(label, |p| {
-            if let Some(a) = p.assets.iter_mut().find(|a| a.id == target) {
+            if !shared && let Some(a) = p.assets.iter_mut().find(|a| a.id == target) {
                 a.markers = source.markers.clone();
             }
             for c in &mut p.arrangement_mut().clips {

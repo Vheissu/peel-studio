@@ -94,7 +94,9 @@ pub fn scan_file_isolated(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|e| ClapError::Scanner(format!("cannot start {}: {e}", scanner.display())))?;
+        .map_err(|e| {
+            ClapError::ScannerUnavailable(format!("cannot start {}: {e}", scanner.display()))
+        })?;
     let mut stdout = child
         .stdout
         .take()
