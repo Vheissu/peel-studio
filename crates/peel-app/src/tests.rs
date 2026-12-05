@@ -5843,3 +5843,53 @@ fn the_audio_editor_menu_swaps_channels_and_trims_silence() {
     assert_eq!(s2, first_end, "joined to its neighbour");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn dropping_several_files_on_the_rack_offers_one_instrument() {
+    let mut h = Harness::new();
+    let dir = std::env::temp_dir().join(format!("peel-app-drop-{}", peel_document::Id::new()));
+    h.studio.session.set_recordings_dir(Some(dir.clone()));
+    let src =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/strings/recorded");
+    let files: Vec<_> = [41, 44, 47]
+        .iter()
+        .map(|r| src.join(format!("bass-pick-{r}-1-1.wav")))
+        .collect();
+    let channels = h.session().project().channels.len();
+    let kick = h.session().project().channels[0].id;
+    let at = h.rect(W::new(("step", kick, 2usize))).center();
+    h.move_to(at);
+    h.ui.input.dropped_files = files.clone();
+    h.frame();
+    let menu = W::new("rack-drop-menu");
+    assert!(h.ui.is_popup_open(menu), "asks what to make");
+    assert_eq!(h.session().project().channels.len(), channels);
+    h.click(menu.with(("item", 1usize)));
+    let t0 = std::time::Instant::now();
+    while h.session().instrument_busy() {
+        assert!(t0.elapsed().as_secs() < 20, "pitches never found");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.frame();
+    }
+    h.frames(2);
+    let p = h.session().project();
+    assert_eq!(
+        p.channels.len(),
+        channels + 1,
+        "{:?}",
+        h.session().notice().map(|n| n.text.clone())
+    );
+    let ch = p.channels.last().unwrap();
+    assert_eq!(h.studio.ws.selected_channel, Some(ch.id), "selected");
+    let marks = &p.asset(ch.device.sample.unwrap()).unwrap().markers;
+    let pitches: Vec<_> = marks.iter().map(|m| m.pitch.map(f32::round)).collect();
+    assert_eq!(pitches, [Some(41.0), Some(44.0), Some(47.0)]);
+    // A channel each is still there.
+    let n = h.session().project().channels.len();
+    h.move_to(at);
+    h.ui.input.dropped_files = files;
+    h.frame();
+    h.click(menu.with(("item", 0usize)));
+    assert_eq!(h.session().project().channels.len(), n + 3);
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -210,12 +210,14 @@ adds a Sampler with **Keys: Zones**: every key plays the region whose
 pitch is nearest, retuned to that key, so a note recorded slightly sharp
 plays in tune. Regions on the same note become velocity layers: soft
 playing picks the quietest recording and hard playing the loudest, with
-the range shared evenly between them. Turn on **Round Robin** for
-several takes of a note: recordings within 3 dB of each other then take
-turns, one per press of that key, so a repeated note does not sound
-machine-gunned, while recordings further apart stay velocity layers (two
-strengths of three takes each become two layers of three). The turns
-start over when playback starts, so exports always sound the same. The
+the range shared evenly between them. For several takes of each note,
+set **Round Robin** to the number of takes per strength: a note's
+recordings, quietest first, are grouped in that many, each group is a
+velocity layer, and the takes in a group take turns, one per press of
+that key, so a repeated note does not sound machine-gunned. Two
+strengths of three takes each, with Round Robin at 3, become two layers
+of three. The turns start over when playback starts, so a song plays
+the same takes each time. The
 Sampler's waveform names each zone's note. The first
 time, finding the pitches takes a moment, and a notice says when the
 Sampler is added. Pitches belong to the regions and are kept when the
@@ -226,6 +228,13 @@ A region's note shows beside its name in the marker lane; to correct
 one (an octave off, say) right-click the region and choose **Set note…**
 and type a name such as G2 or a MIDI number, or **Clear note** to leave
 the region out of the zones.
+
+Sample sets often come as one file per note. Drop several audio files on
+the Channel Rack together and choose **One instrument, mapped by
+pitch**: Peel joins them into one recording (saved where recordings go),
+with a region per file named after it, and makes an instrument of them
+as above. **A channel for each of the files** adds a Sampler per file
+instead.
 
 **Regions to clips** makes a clip of each region along the lane, **Regions to
 samplers** adds a Sampler channel playing each one, and **Export

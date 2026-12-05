@@ -2053,3 +2053,102 @@ fn region_pitch_finds_real_guitar_and_bass_notes() {
         );
     }
 }
+
+#[test]
+fn files_join_into_an_instrument_with_layers_and_round_robins() {
+    // The shipped bass: two notes, each two strengths of three takes.
+    let dir = Scratch::new();
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/strings/recorded");
+    let mut paths = Vec::new();
+    for root in [41, 44] {
+        for strength in [1, 2] {
+            for take in [1, 2, 3] {
+                paths.push(src.join(format!("bass-pick-{root}-{strength}-{take}.wav")));
+            }
+        }
+    }
+    let mut s = session();
+    s.set_recordings_dir(Some(dir.path("rec")));
+    let channels = s.project().channels.len();
+    let r = s.files_to_instrument(&paths).unwrap();
+    assert_eq!(r, None, "waits for the pitches");
+    wait(&mut s, "pitches", |s| !s.instrument_busy());
+    let ch = s.take_new_instrument().expect("a Sampler");
+    assert_eq!(s.project().channels.len(), channels + 1);
+    let dev = s.project().channel(ch).unwrap().device.clone();
+    let a = dev.sample.unwrap();
+    let marks = s.project().asset(a).unwrap().markers.clone();
+    assert_eq!(marks.len(), 12);
+    assert_eq!(marks[0].name, "bass-pick-41-1-1");
+    for m in &marks {
+        let want: f32 = if m.name.contains("-41-") { 41.0 } else { 44.0 };
+        assert!(
+            m.pitch.is_some_and(|p| (p - want).abs() < 0.15),
+            "{}: {:?}",
+            m.name,
+            m.pitch
+        );
+    }
+    // Three takes per strength.
+    s.set_param(dev.id, "sample.rr", 2.0, 1);
+    s.doc.end_gesture();
+    // Four soft B1s (41) a beat apart, then one hard.
+    let pid = Id::new();
+    let lane0 = lane(&s, 0);
+    let note = |beat: i64, vel: f32| {
+        peel_document::Note::new(ch, Time::beats(beat), Time::new(1, 2), 41, vel)
+    };
+    s.doc.edit("Place", |p| {
+        let arr = p.arrangement_mut();
+        arr.clips.clear();
+        arr.clips.push(Clip {
+            id: Id::new(),
+            track: lane0,
+            start: Time::ZERO,
+            length: Time::beats(8),
+            offset: Time::ZERO,
+            muted: false,
+            content: ClipContent::Pattern { pattern: pid },
+        });
+        p.patterns.push(Arc::new(peel_document::Pattern {
+            id: pid,
+            name: "Bass".into(),
+            color: peel_document::PALETTE[0],
+            length: Time::beats(8),
+            notes: vec![
+                note(0, 0.3),
+                note(1, 0.3),
+                note(2, 0.3),
+                note(3, 0.3),
+                note(4, 1.0),
+            ],
+            expression: Vec::new(),
+        }));
+    });
+    let out = read_wav(&export_to(&mut s, &dir.path("bass.wav"), 48_000).unwrap());
+    // Each note's first 0.2 s (a beat is 0.5 s at 120 bpm).
+    let seg = |k: usize| &out[k * 24_000..k * 24_000 + 9_600];
+    let diff = |x: &[f32], y: &[f32]| {
+        let d: f32 = x.iter().zip(y).map(|(a, b)| (a - b).powi(2)).sum();
+        let e: f32 = x.iter().map(|a| a * a).sum();
+        d / e.max(1e-12)
+    };
+    let peak = |x: &[f32]| x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    assert!(peak(seg(0)) > 0.01, "the notes sound");
+    assert!(
+        diff(seg(0), seg(1)) > 0.01,
+        "the second soft note is another take"
+    );
+    assert!(diff(seg(1), seg(2)) > 0.01, "and the third another");
+    assert!(
+        diff(seg(0), seg(3)) < 1e-6,
+        "the fourth comes back to the first"
+    );
+    // The hard note is from the louder strength.
+    assert!(
+        peak(seg(4)) > peak(seg(0)) * 1.2,
+        "{} vs {}",
+        peak(seg(4)),
+        peak(seg(0))
+    );
+}

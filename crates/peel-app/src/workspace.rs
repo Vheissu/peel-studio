@@ -237,6 +237,11 @@ pub struct Workspace {
     pub rack_scroll: f32,
     /// Horizontal scroll of the step grid, in pixels.
     pub rack_scroll_x: f32,
+    /// Audio files dropped on the Channel Rack together, waiting for the
+    /// choice of a channel each or one instrument.
+    pub rack_drop: Vec<std::path::PathBuf>,
+    /// Where those files were dropped, for the menu.
+    pub rack_drop_at: peel_ui::Vec2,
     /// What one Channel Rack step is worth (a sixteenth by default).
     pub rack_step: Time,
     pub rack_graph: bool,
@@ -338,6 +343,8 @@ impl Default for Workspace {
             sample: Default::default(),
             rack_scroll: 0.0,
             rack_scroll_x: 0.0,
+            rack_drop: Vec::new(),
+            rack_drop_at: peel_ui::Vec2::default(),
             rack_step: Time::new(1, 4),
             rack_graph: false,
             octave: 4,

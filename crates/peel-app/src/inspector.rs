@@ -721,11 +721,9 @@ pub(crate) fn device_panel(
                 if p.is_choice() {
                     // Two-state switch.
                     let on = value >= 0.5;
-                    // Slices play at their own pitch: Key Track does
-                    // nothing. Round Robin only works on zones.
+                    // Slices play at their own pitch: Key Track does nothing.
                     let map = dev.params.get("sample.slice").map_or(0.0, |v| v.round());
-                    let inert = (p.key == "sample.keytrack" && map == 1.0)
-                        || (p.key == "sample.rr" && map != 2.0);
+                    let inert = p.key == "sample.keytrack" && map == 1.0;
                     let mut cr = cell;
                     let led_r = cr.cut_top(34.0);
                     let resp = ui.led(
@@ -741,9 +739,7 @@ pub(crate) fn device_panel(
                         if inert { t.text_faint } else { t.text_dim },
                         Align::Center,
                     );
-                    if inert && p.key == "sample.rr" {
-                        ui.tooltip(&resp, "Works in Zones mode");
-                    } else if inert {
+                    if inert {
                         ui.tooltip(&resp, "No effect in slice mode");
                     } else {
                         ui.tooltip(&resp, &s.param_text(dev.id, p, value));

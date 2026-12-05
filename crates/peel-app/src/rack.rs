@@ -380,12 +380,27 @@ pub fn draw(ui: &mut Ui, r: Rect, tools: Rect, s: &mut Session, ws: &mut Workspa
             select(ws, id);
         }
     }
-    for path in ui.take_dropped_files(body) {
-        if peel_media::is_audio_file(&path)
-            && let Some(id) = add_sample_channel(s, &path)
-        {
-            select(ws, id);
+    let audio: Vec<std::path::PathBuf> = ui
+        .take_dropped_files(body)
+        .into_iter()
+        .filter(|p| peel_media::is_audio_file(p))
+        .collect();
+    let drop_menu = W::new("rack-drop-menu");
+    if audio.len() > 1 {
+        // Several files: a channel each, or one instrument of them.
+        let at = ui.input.pointer.unwrap_or_else(|| body.center());
+        ws.rack_drop = audio;
+        ws.rack_drop_at = at;
+        ui.open_popup(drop_menu, Rect::from_center(at, 1.0, 1.0));
+    } else {
+        for path in audio {
+            if let Some(id) = add_sample_channel(s, &path) {
+                select(ws, id);
+            }
         }
+    }
+    if let Some(id) = s.take_new_instrument() {
+        select(ws, id);
     }
 
     let grid = StepGrid {
@@ -572,6 +587,36 @@ pub fn draw(ui: &mut Ui, r: Rect, tools: Rect, s: &mut Session, ws: &mut Workspa
     actions.push(None);
     items.push(MenuItem::new("Sampler from file…"));
     actions.push(Some(Add::Sample));
+    // Drawn after the grid so the menu, not the steps under it, gets the click.
+    if !ws.rack_drop.is_empty() {
+        let n = ws.rack_drop.len();
+        let items = [
+            MenuItem::new(format!("A channel for each of the {n} files")),
+            MenuItem::new("One instrument, mapped by pitch"),
+        ];
+        let at = ws.rack_drop_at;
+        match ui.menu(drop_menu, at, &items) {
+            Some(0) => {
+                for path in std::mem::take(&mut ws.rack_drop) {
+                    if let Some(id) = add_sample_channel(s, &path) {
+                        select(ws, id);
+                    }
+                }
+            }
+            Some(1) => {
+                let paths = std::mem::take(&mut ws.rack_drop);
+                match s.files_to_instrument(&paths) {
+                    Ok(Some(id)) => select(ws, id),
+                    Ok(None) => s.notify("Finding the notes' pitches…", false),
+                    Err(e) => s.notify(e, true),
+                }
+            }
+            _ => {}
+        }
+        if !ui.is_popup_open(drop_menu) {
+            ws.rack_drop.clear();
+        }
+    }
     if let Some(i) = ui.menu(
         W::new("rack-add-menu"),
         vec2(add_r.x, add_r.bottom() + 4.0),

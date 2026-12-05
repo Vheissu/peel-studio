@@ -319,10 +319,11 @@ fn sampler_round_robin_alternates_takes_of_a_similar_level() {
         let f = play(&mut d, 1.0);
         assert!(near(f, 240.0), "{f}");
     }
-    // A reset starts the turns again, so renders repeat; so does the
-    // transport starting to play.
-    d.reset();
+    // A reset (the engine resets an idle device on a note-off) keeps the
+    // turns; the transport starting to play restarts them.
     assert!(near(play(&mut d, 0.3), 220.0));
+    d.reset();
+    assert!(near(play(&mut d, 0.3), 225.0), "turns survive a reset");
     // (The helper renders with the transport playing: a stopped block
     // between notes makes the next one a fresh start.)
     let stopped = peel_dsp::ProcessContext::new(SR);

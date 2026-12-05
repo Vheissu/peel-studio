@@ -241,13 +241,20 @@ pub(crate) fn load_preset(s: &mut Session, device: Id, desc: &DeviceDescriptor, 
             .copied()
             .unwrap_or(0.0);
         if let Some(d) = peel_session::find_device_mut(p, device) {
-            // Slice mode is about the file, not the sound: a preset keeps it.
-            let slicing = d.params.get("sample.slice").copied();
+            // Keys and Round Robin describe the file (its slices, takes per
+            // strength), not the sound: a preset keeps them.
+            const KEEP: [&str; 2] = ["sample.slice", "sample.rr"];
+            let kept: Vec<_> = KEEP
+                .iter()
+                .map(|k| (*k, d.params.get(*k).copied()))
+                .collect();
             for pd in desc.params {
                 d.params.insert(pd.key.to_string(), pd.default);
             }
-            if let Some(v) = slicing {
-                d.params.insert("sample.slice".into(), v);
+            for (k, v) in kept {
+                if let Some(v) = v {
+                    d.params.insert(k.into(), v);
+                }
             }
             for (k, v) in preset.params {
                 d.params.insert((*k).to_string(), *v);
