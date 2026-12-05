@@ -237,10 +237,13 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
             }
             ui.tooltip(
                 &resp,
-                refusal.as_deref().unwrap_or(if edit == AudioEdit::Crop {
-                    "Keep only the selection; the clip keeps its timing"
-                } else {
-                    "Remove the selection and close the gap (Delete)"
+                refusal.as_deref().unwrap_or(match (edit, moving > 1) {
+                    (AudioEdit::Crop, false) => "Keep only the selection; the clip keeps its timing",
+                    (AudioEdit::Crop, true) => {
+                        "Keep the same part of every take; they keep their timing"
+                    }
+                    (_, false) => "Remove the selection and close the gap (Delete)",
+                    (_, true) => "Remove the same part from every take (Delete)",
                 }),
             );
             if resp.clicked && !busy && refusal.is_none() {

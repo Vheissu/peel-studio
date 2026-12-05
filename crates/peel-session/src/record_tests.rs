@@ -1056,6 +1056,59 @@ fn a_loop_recording_stacks_its_passes_on_the_lane() {
 }
 
 #[test]
+fn a_delete_on_a_recorded_take_cuts_every_pass_alike() {
+    let dir = Scratch::new();
+    let (mut s, mut input, lane) = rig(&dir);
+    s.arm_lane(lane, true);
+    s.doc.edit("Loop", |p| {
+        p.arrangement_mut().loop_range = Some((beats(8), beats(9)))
+    });
+    s.seek(8.0);
+    s.start_recording().expect("start");
+    wait(&mut s, "the transport", transport_running);
+    // Ends partway through a pass, so the last take may be shorter.
+    feed(&mut input, &ramp(84_000));
+    s.stop_recording();
+    let clips = recorded_clips(&s);
+    assert!(clips.len() >= 3, "{} takes", clips.len());
+    let before: Vec<(Id, (f64, f64))> = clips
+        .iter()
+        .map(|c| (c.id, s.clip_file_window(c.id).unwrap()))
+        .collect();
+    let (first, (w0, _)) = before[0];
+    let cut = (w0 + 0.1, w0 + 0.2);
+    assert_eq!(s.cut_refusal(first, cut, crate::AudioEdit::Delete), None);
+    s.edit_audio(first, Some(cut), crate::AudioEdit::Delete)
+        .unwrap();
+    wait(&mut s, "the delete", |s| !s.audio_edit_busy());
+    assert_eq!(s.doc.undo_label(), Some("Delete audio"));
+    let after = recorded_clips(&s);
+    let asset = s.project().asset(asset_of(&after[0])).unwrap().clone();
+    let buf = decode_file(s.asset_path(&asset)).unwrap();
+    // Each sample of the ramp names the frame it was recorded at.
+    let frame_at =
+        |t: f64| (f64::from(buf.channels[0][(t * 48_000.0).round() as usize]) / 1e-5).round();
+    for (id, (x0, x1)) in &before {
+        let c = after.iter().find(|c| c.id == *id).unwrap();
+        assert_eq!(c.start, after[0].start, "the takes start together");
+        let (u0, u1) = s.clip_file_window(*id).unwrap();
+        let lost = (x1 - x0) - (u1 - u0);
+        let want = (x1 - x0).min(0.2) - 0.1;
+        assert!(
+            (lost - want.max(0.0)).abs() < 1e-3,
+            "lost {lost}, want {want}"
+        );
+        if x1 - x0 > 0.3 {
+            assert!((frame_at(u0 + 0.05) - (x0 + 0.05) * 48_000.0).abs() <= 1.0);
+            assert!(
+                (frame_at(u0 + 0.15) - (x0 + 0.25) * 48_000.0).abs() <= 1.0,
+                "after the cut, the pass plays on from where the cut ended"
+            );
+        }
+    }
+}
+
+#[test]
 fn punch_wins_over_loop_takes() {
     let dir = Scratch::new();
     let (mut s, _, _) = rig(&dir);

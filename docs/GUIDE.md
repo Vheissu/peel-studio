@@ -263,8 +263,12 @@ ease in and out over 5 ms so they do not click, and a delete crossfades
 its join.
 
 All the takes of a loop recording switch together; other clips that use
-the same file keep the original. Crop and Delete apply to the clip you
-opened only, and not to takes. On a reversed clip, or one that follows
+the same file keep the original. Crop and Delete on a take cut the same
+part from every take of its stack, measured from where each starts, so
+they stay in line: a short last pass loses only what it has of that
+part. They are refused on a comped recording, on a stack holding takes
+from another recording, and once the takes no longer start together.
+Paste applies to single clips only. On a reversed clip, or one that follows
 the song tempo, they cut the file and keep the reverse or the stretch,
 so what is left still plays where it did.
 
