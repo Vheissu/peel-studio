@@ -716,3 +716,95 @@ fn many_devices_share_one_loaded_library() {
     let (l, _) = run_effect(&mut dev, &[], &[0.5; 4]);
     assert_eq!(l, [0.5; 4]);
 }
+
+/// Any non-null view: the mono gain's window draws nothing and never
+/// touches its parent.
+fn fake_parent() -> peel_host_clap::ClapWindow {
+    let p = std::ptr::dangling_mut::<std::ffi::c_void>();
+    if cfg!(target_os = "macos") {
+        peel_host_clap::ClapWindow::Cocoa(p)
+    } else if cfg!(windows) {
+        peel_host_clap::ClapWindow::Win32(p)
+    } else {
+        peel_host_clap::ClapWindow::X11(42)
+    }
+}
+
+#[test]
+fn a_plugin_window_opens_embedded_resizes_and_closes() {
+    let mut dev = load(MONO_GAIN);
+    let handle = dev.handle();
+    let support = handle.gui_support();
+    assert!(support.embedded && support.floating, "{support:?}");
+    assert!(!handle.gui_is_open());
+    let size = handle
+        .open_gui(Some(fake_parent()), 2.0, "Test Mono Gain")
+        .expect("open");
+    assert_eq!(
+        (size.width, size.height, size.resizable, size.floating),
+        (400, 240, true, false)
+    );
+    assert!(handle.gui_is_open());
+    assert!(
+        handle.open_gui(Some(fake_parent()), 2.0, "again").is_err(),
+        "one window at a time"
+    );
+    // The plugin keeps to its minimum size.
+    assert_eq!(handle.set_gui_size(640, 50), Some((640, 100)));
+    assert_eq!(handle.gui_size(), Some((640, 100)));
+    // The plugin asks for another size; idle passes it on.
+    dev.set_param(GAIN_ID, 2.25);
+    run_effect(&mut dev, &[], &[0.0; 4]);
+    assert_eq!(handle.idle().gui_resize, Some((480, 260)));
+    assert_eq!(handle.idle().gui_resize, None, "reported once");
+    handle.close_gui();
+    assert!(!handle.gui_is_open());
+    assert_eq!(handle.set_gui_size(500, 300), None, "nothing to resize");
+    // It opens again after closing.
+    handle
+        .open_gui(Some(fake_parent()), 1.0, "Test Mono Gain")
+        .expect("reopen");
+    handle.close_gui();
+}
+
+#[test]
+fn a_floating_window_closed_by_the_user_is_reported() {
+    let mut dev = load(MONO_GAIN);
+    let handle = dev.handle();
+    let size = handle.open_gui(None, 1.0, "Test Mono Gain").expect("open");
+    assert!(size.floating);
+    assert_eq!(
+        handle.set_gui_size(500, 300),
+        None,
+        "the plugin sizes its own"
+    );
+    dev.set_param(GAIN_ID, 1.75);
+    run_effect(&mut dev, &[], &[0.0; 4]);
+    let report = handle.idle();
+    assert!(report.gui_closed);
+    assert!(!handle.gui_is_open());
+}
+
+#[test]
+fn a_plugin_dropped_with_its_window_open_closes_it_first() {
+    // The plugin aborts the process if it is destroyed with its window
+    // open, so getting past the drop is the test.
+    let dev = load(MONO_GAIN);
+    let handle = dev.handle();
+    handle
+        .open_gui(Some(fake_parent()), 1.0, "Test Mono Gain")
+        .expect("open");
+    drop(dev);
+    drop(handle);
+}
+
+#[test]
+fn plugins_without_a_window_say_so() {
+    let dev = load(SINE);
+    let handle = dev.handle();
+    assert!(!handle.gui_support().any());
+    assert!(matches!(
+        handle.open_gui(Some(fake_parent()), 1.0, "Test Sine"),
+        Err(ClapError::Unsupported(_))
+    ));
+}

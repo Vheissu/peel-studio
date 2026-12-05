@@ -26,6 +26,7 @@ mod perform;
 mod piano_roll;
 mod pitch_editor;
 mod playlist;
+mod plugin_windows;
 mod prefs;
 mod project;
 mod rack;

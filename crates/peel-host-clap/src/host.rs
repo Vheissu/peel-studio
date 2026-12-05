@@ -10,6 +10,7 @@ use std::ffi::{CStr, c_char, c_void};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use clap_sys::ext::audio_ports::{CLAP_EXT_AUDIO_PORTS, clap_host_audio_ports};
+use clap_sys::ext::gui::{CLAP_EXT_GUI, clap_host_gui};
 use clap_sys::ext::latency::{CLAP_EXT_LATENCY, clap_host_latency};
 use clap_sys::ext::log::{
     CLAP_EXT_LOG, CLAP_LOG_DEBUG, CLAP_LOG_ERROR, CLAP_LOG_FATAL, CLAP_LOG_HOST_MISBEHAVING,
@@ -45,10 +46,20 @@ pub(crate) const F_STATE_DIRTY: u32 = 1 << 6;
 pub(crate) const F_PARAMS_RESCAN: u32 = 1 << 7;
 /// Audio or note ports changed; the plugin must be reloaded to use them.
 pub(crate) const F_PORTS_RESCAN: u32 = 1 << 8;
+/// The plugin asked for its window to be resized to `gui_size`.
+pub(crate) const F_GUI_RESIZE: u32 = 1 << 9;
+/// The plugin's window closed on its own (a floating window, or a lost one).
+pub(crate) const F_GUI_CLOSED: u32 = 1 << 10;
 
 /// Flags `idle()` consumes. `F_RESTART` is left set on purpose.
-pub(crate) const MAIN_THREAD_FLAGS: u32 =
-    F_CALLBACK | F_LATENCY | F_TAIL | F_STATE_DIRTY | F_PARAMS_RESCAN | F_PORTS_RESCAN;
+pub(crate) const MAIN_THREAD_FLAGS: u32 = F_CALLBACK
+    | F_LATENCY
+    | F_TAIL
+    | F_STATE_DIRTY
+    | F_PARAMS_RESCAN
+    | F_PORTS_RESCAN
+    | F_GUI_RESIZE
+    | F_GUI_CLOSED;
 
 /// State the callbacks write to. Lives inside [`HostBox`] so its address is
 /// stable for the plugin's whole life.
@@ -59,6 +70,9 @@ pub(crate) struct HostShared {
     /// Messages the audio thread tried to log. Logging allocates, so they are
     /// counted instead of printed.
     pub(crate) audio_thread_logs: AtomicU32,
+    /// The size the plugin last asked its window to be, width in the high
+    /// half.
+    pub(crate) gui_size: std::sync::atomic::AtomicU64,
     /// Prefix for log lines: the plugin's name.
     pub(crate) label: String,
 }
@@ -93,6 +107,7 @@ impl HostBox {
                 flags: AtomicU32::new(0),
                 params_rescan: AtomicU32::new(0),
                 audio_thread_logs: AtomicU32::new(0),
+                gui_size: std::sync::atomic::AtomicU64::new(0),
                 label: label.to_string(),
             },
         });
@@ -282,6 +297,46 @@ extern "C" fn note_ports_rescan(host: *const clap_host, _flags: u32) {
     }
 }
 
+static GUI: clap_host_gui = clap_host_gui {
+    resize_hints_changed: Some(gui_hints_changed),
+    request_resize: Some(gui_request_resize),
+    request_show: Some(gui_request_show),
+    request_hide: Some(gui_request_hide),
+    closed: Some(gui_closed),
+};
+
+// Hints are read again whenever the window is resized.
+extern "C" fn gui_hints_changed(_host: *const clap_host) {}
+
+extern "C" fn gui_request_resize(host: *const clap_host, width: u32, height: u32) -> bool {
+    let Some(s) = shared(host) else { return false };
+    if width == 0 || height == 0 {
+        return false;
+    }
+    s.gui_size.store(
+        (u64::from(width) << 32) | u64::from(height),
+        Ordering::Release,
+    );
+    s.raise(F_GUI_RESIZE);
+    true
+}
+
+// The window is shown while it is open and goes when it closes; the plugin
+// does not get to hide or show it on its own.
+extern "C" fn gui_request_show(_host: *const clap_host) -> bool {
+    false
+}
+
+extern "C" fn gui_request_hide(_host: *const clap_host) -> bool {
+    false
+}
+
+extern "C" fn gui_closed(host: *const clap_host, _was_destroyed: bool) {
+    if let Some(s) = shared(host) {
+        s.raise(F_GUI_CLOSED);
+    }
+}
+
 extern "C" fn get_extension(_host: *const clap_host, id: *const c_char) -> *const c_void {
     if id.is_null() {
         return std::ptr::null();
@@ -304,6 +359,8 @@ extern "C" fn get_extension(_host: *const clap_host, id: *const c_char) -> *cons
         (&AUDIO_PORTS as *const clap_host_audio_ports).cast()
     } else if id == CLAP_EXT_NOTE_PORTS {
         (&NOTE_PORTS as *const clap_host_note_ports).cast()
+    } else if id == CLAP_EXT_GUI {
+        (&GUI as *const clap_host_gui).cast()
     } else {
         std::ptr::null()
     }
@@ -377,6 +434,7 @@ mod tests {
             CLAP_EXT_STATE,
             CLAP_EXT_AUDIO_PORTS,
             CLAP_EXT_NOTE_PORTS,
+            CLAP_EXT_GUI,
         ] {
             assert!(!get_extension(p, id.as_ptr()).is_null(), "{id:?}");
         }

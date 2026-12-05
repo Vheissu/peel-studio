@@ -93,14 +93,14 @@ impl RawParam {
 }
 
 #[derive(Clone, Copy)]
-struct Extensions {
+pub(crate) struct Extensions {
     params: *const clap_plugin_params,
     state: *const clap_plugin_state,
     latency: *const clap_plugin_latency,
     tail: *const clap_plugin_tail,
     audio_ports: *const clap_plugin_audio_ports,
     note_ports: *const clap_plugin_note_ports,
-    gui: *const clap_plugin_gui,
+    pub(crate) gui: *const clap_plugin_gui,
     render: *const clap_plugin_render,
 }
 
@@ -117,8 +117,10 @@ impl Extensions {
     };
 }
 
-struct MainState {
+pub(crate) struct MainState {
     active: bool,
+    /// The plugin's window exists; `true` when it is floating.
+    pub(crate) gui: Option<bool>,
 }
 
 /// What `idle()` found. Every field is "since the last `idle()`" except
@@ -139,6 +141,13 @@ pub struct IdleReport {
     pub param_layout_changed: bool,
     /// Audio or note ports changed. Load a fresh `ClapDevice`.
     pub ports_changed: bool,
+    /// The plugin asked for its embedded window to be this size (in the
+    /// units of [`crate::ClapGuiSize`]). Resize the parent window, then
+    /// call `ClapHandle::set_gui_size`.
+    pub gui_resize: Option<(u32, u32)>,
+    /// The plugin's floating window was closed by the user, or its window
+    /// was lost; `ClapHandle::gui_is_open` is false now.
+    pub gui_closed: bool,
     pub latency_changed: bool,
     pub tail_changed: bool,
     /// The plugin has unsaved changes: save its state again.
@@ -147,8 +156,8 @@ pub struct IdleReport {
 
 /// An initialised plugin instance plus its host.
 pub(crate) struct PluginShared {
-    plugin: *const clap_plugin,
-    exts: Extensions,
+    pub(crate) plugin: *const clap_plugin,
+    pub(crate) exts: Extensions,
     pub(crate) plugin_id: String,
     pub(crate) audio_in: Vec<PortInfo>,
     pub(crate) audio_out: Vec<PortInfo>,
@@ -218,7 +227,10 @@ impl PluginShared {
             exposed: Vec::new(),
             table: ParamTable::new(Vec::new()),
             values: Box::new([]),
-            main: Mutex::new(MainState { active: false }),
+            main: Mutex::new(MainState {
+                active: false,
+                gui: None,
+            }),
             latency: AtomicU32::new(0),
             tail: AtomicU32::new(TAIL_UNBOUNDED),
             sample_rate: AtomicU32::new(0),
@@ -267,7 +279,7 @@ impl PluginShared {
         Ok(shared)
     }
 
-    fn plugin_ref(&self) -> &clap_plugin {
+    pub(crate) fn plugin_ref(&self) -> &clap_plugin {
         // SAFETY: valid from creation until `Drop` calls `destroy`.
         unsafe { &*self.plugin }
     }
@@ -405,7 +417,7 @@ impl PluginShared {
         self.exposed = exposed;
     }
 
-    fn lock_main(&self) -> MutexGuard<'_, MainState> {
+    pub(crate) fn lock_main(&self) -> MutexGuard<'_, MainState> {
         self.main.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -726,6 +738,7 @@ impl PluginShared {
         report.ports_changed = flags & F_PORTS_RESCAN != 0;
         report.state_dirty = flags & F_STATE_DIRTY != 0;
         report.restart_requested = host.is_raised(F_RESTART);
+        self.gui_idle(&mut report, flags, _guard);
         report
     }
 }
@@ -738,6 +751,20 @@ impl Drop for PluginShared {
             .get_mut()
             .unwrap_or_else(PoisonError::into_inner)
             .active;
+        // A window left open goes first: the plugin must not be destroyed
+        // with it.
+        let gui = self
+            .main
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .gui
+            .take();
+        if gui.is_some()
+            && let Some(destroy) = unsafe { self.exts.gui.as_ref() }.and_then(|g| g.destroy)
+        {
+            // SAFETY: the window was created and not destroyed yet.
+            unsafe { destroy(self.plugin) };
+        }
         let p = self.plugin_ref();
         if active && let Some(deactivate) = p.deactivate {
             // SAFETY: active; the owning device already stopped processing.

@@ -1235,6 +1235,7 @@ impl App for Studio {
     }
 
     fn shutdown(&mut self) {
+        self.ws.plugin_windows.close_all();
         self.recorder.finish_capture(&mut self.session);
         self.session.panic();
         // Unsaved work stays recoverable; a clean session leaves nothing.
@@ -1310,6 +1311,7 @@ impl Studio {
             self.session.set_count_in(count_in);
         }
         self.session.tick();
+        self.ws.plugin_windows.update(&mut self.session, win);
         // Input meter: peak hold with a fall of about 20 dB a second.
         let (l, r) = self.session.input_level();
         let fall = 0.1f32.powf(ui.dt().clamp(0.0, 0.1));
@@ -1325,6 +1327,13 @@ impl Studio {
         {
             let master = self.session.project().mixer.tracks[0].id;
             crate::mixer::add_plugin_insert(&mut self.session, master, type_id, &name);
+            // `PEEL_PLUGIN_WINDOW=1` opens its window too.
+            if std::env::var_os("PEEL_PLUGIN_WINDOW").is_some()
+                && let Some(dev) = self.session.project().mixer.tracks[0].inserts.last()
+            {
+                self.ws.plugin_windows.toggle(dev.id);
+                self.ws.fx.open(master, dev.id);
+            }
             self.ws.focus = Some(Focus::Track(master));
             self.ws.browser_tab = crate::workspace::BrowserTab::Effects;
             self.debug_plugin = None;

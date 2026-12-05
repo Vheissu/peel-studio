@@ -28,6 +28,17 @@ pub struct PluginRegistry {
     handles: HashMap<Id, ClapHandle>,
     /// Instances that failed to load; not retried until the next scan.
     failed: HashSet<Id>,
+    /// What plugins asked of their windows, for the app.
+    gui_events: Vec<(Id, PluginWindowEvent)>,
+}
+
+/// A plugin's request about its window, collected by `idle`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PluginWindowEvent {
+    /// Resize the embedded window to this size.
+    Resize(u32, u32),
+    /// The plugin's own window closed.
+    Closed,
 }
 
 impl PluginRegistry {
@@ -183,11 +194,32 @@ impl PluginRegistry {
     }
 
     /// Main-thread housekeeping every plugin asks for; call once a frame.
-    pub fn idle(&self) -> Vec<Id> {
-        self.handles
-            .iter()
-            .filter_map(|(&id, handle)| handle.idle().restart_requested.then_some(id))
-            .collect()
+    /// Returns the instances that want a restart.
+    pub fn idle(&mut self) -> Vec<Id> {
+        let mut restart = Vec::new();
+        for (&id, handle) in &self.handles {
+            let report = handle.idle();
+            if report.restart_requested {
+                restart.push(id);
+            }
+            if let Some((w, h)) = report.gui_resize {
+                self.gui_events.push((id, PluginWindowEvent::Resize(w, h)));
+            }
+            if report.gui_closed {
+                self.gui_events.push((id, PluginWindowEvent::Closed));
+            }
+        }
+        restart
+    }
+
+    /// The live instance for device `id`.
+    pub fn handle(&self, device: Id) -> Option<&ClapHandle> {
+        self.handles.get(&device)
+    }
+
+    /// Window requests since the last call.
+    pub fn take_gui_events(&mut self) -> Vec<(Id, PluginWindowEvent)> {
+        std::mem::take(&mut self.gui_events)
     }
 
     /// Current state of every live plugin instance, base64-encoded.

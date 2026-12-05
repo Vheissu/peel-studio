@@ -6,6 +6,7 @@ use std::sync::atomic::Ordering;
 use peel_dsp::{DeviceDescriptor, ParamId};
 
 use crate::error::ClapError;
+use crate::gui::{ClapGuiSize, ClapGuiSupport, ClapWindow};
 use crate::info::ClapPluginInfo;
 use crate::instance::{IdleReport, PluginShared};
 
@@ -109,6 +110,49 @@ impl ClapHandle {
 
     pub fn has_gui(&self) -> bool {
         self.shared.has_gui()
+    }
+
+    /// How the plugin can show its window on this platform.
+    pub fn gui_support(&self) -> ClapGuiSupport {
+        self.shared.gui_support()
+    }
+
+    /// Opens the plugin's window, embedded in `parent` or, with `None`, as
+    /// a window of the plugin's own titled `title`. `scale` is the
+    /// display's pixels per point. Call on the UI thread.
+    pub fn open_gui(
+        &self,
+        parent: Option<ClapWindow>,
+        scale: f64,
+        title: &str,
+    ) -> Result<ClapGuiSize, ClapError> {
+        self.shared.open_gui(parent, scale, title)
+    }
+
+    /// Closes the plugin's window. Call it before its parent window goes.
+    pub fn close_gui(&self) {
+        self.shared.close_gui()
+    }
+
+    pub fn gui_is_open(&self) -> bool {
+        self.shared.gui_is_open()
+    }
+
+    /// Asks an embedded window to take `width` × `height`; returns the size
+    /// it took, or `None` when it keeps its own.
+    pub fn set_gui_size(&self, width: u32, height: u32) -> Option<(u32, u32)> {
+        self.shared.set_gui_size(width, height)
+    }
+
+    /// The open window's size.
+    pub fn gui_size(&self) -> Option<(u32, u32)> {
+        self.shared.gui_size()
+    }
+
+    /// Identifies the plugin instance: two handles are of the same one
+    /// when this is equal. Holding the number does not keep it alive.
+    pub fn instance_key(&self) -> usize {
+        Arc::as_ptr(&self.shared) as usize
     }
 
     /// Current plain value of a parameter: what the host last set, or what

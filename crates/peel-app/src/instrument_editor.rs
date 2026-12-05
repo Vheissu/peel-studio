@@ -421,13 +421,7 @@ fn params(
     let mut top = c.cut_top(26.0);
     let is_plugin = ch.device.type_id.starts_with("clap:");
     if is_plugin {
-        ui.text(
-            top.cut_right(300.0),
-            "Plugin windows are not embedded. Parameters are below.",
-            t.caption,
-            t.text_faint,
-            Align::End,
-        );
+        crate::plugin_windows::header_button(ui, &mut top, ch.device.id, s, &mut ws.plugin_windows);
     }
     ui.text(top, desc.name, t.heading, t.text, Align::Start);
     c.cut_top(8.0);

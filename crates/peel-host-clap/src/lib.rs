@@ -72,10 +72,17 @@
 //! `peel_dsp::device::apply_defaults` afterwards: for a plugin the state is
 //! the source of truth and defaults would overwrite it.
 //!
+//! # Windows
+//!
+//! [`ClapHandle::open_gui`] shows the plugin's own editor, embedded in a
+//! native window the application gives it or, failing that, in a window of
+//! the plugin's own. Open, resize and close it on the UI thread; `idle`
+//! reports the plugin's resize requests and a floating window closed by the
+//! user. A window still open when the plugin goes is closed first.
+//!
 //! # Not covered yet
 //!
-//! Plugin GUIs (only [`ClapPluginInfo::has_gui`] is reported), parameter
-//! modulation, note expressions, MPE/MIDI 2.0 dialects, auxiliary and
+//! Parameter modulation, note expressions, MPE/MIDI 2.0 dialects, auxiliary and
 //! multi-output routing, presets, remote controls, and the thread pool and
 //! timer extensions.
 
@@ -87,6 +94,7 @@ mod descriptor;
 mod device;
 mod error;
 mod events;
+mod gui;
 mod handle;
 mod host;
 mod info;
@@ -102,6 +110,7 @@ mod thread;
 pub use descriptor::cached_descriptor;
 pub use device::ClapDevice;
 pub use error::ClapError;
+pub use gui::{ClapGuiSize, ClapGuiSupport, ClapWindow};
 pub use handle::{ClapHandle, ClapStats};
 pub use info::{ClapPluginInfo, ClapRole};
 pub use instance::IdleReport;

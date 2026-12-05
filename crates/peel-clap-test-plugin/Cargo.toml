@@ -14,3 +14,10 @@ crate-type = ["cdylib"]
 
 [dependencies]
 clap-sys = "0.5"
+
+# The stereo gain plugin's window is a real view on macOS, so the app can be
+# seen embedding one.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = "0.3"
+objc2-foundation = "0.3"

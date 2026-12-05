@@ -5,8 +5,8 @@
 //!
 //! | Id | Role | Notes |
 //! | --- | --- | --- |
-//! | `dev.peel.test.gain` | stereo effect | `Gain` and `Invert` parameters, GUI and render extensions, state, sample-accurate parameter events |
-//! | `dev.peel.test.mono-gain` | mono effect | same DSP on a one-channel port |
+//! | `dev.peel.test.gain` | stereo effect | `Gain` and `Invert` parameters, a window (a real view on macOS), render extension, state, sample-accurate parameter events |
+//! | `dev.peel.test.mono-gain` | mono effect | same DSP on a one-channel port, and a window that draws nothing, embedded or floating, on any platform |
 //! | `dev.peel.test.sine` | instrument | 8 voices, CLAP note events, a second (auxiliary) output port, a hidden and a read-only parameter, `NOTE_END` output events, reports latency 32 and a 100 ms tail |
 //! | `dev.peel.test.midi-sine` | instrument | the same voices driven by MIDI 1.0 bytes only |
 //!
@@ -22,6 +22,12 @@
 //! 3.5 makes the effect behave like a plugin whose own GUI moved a knob: it
 //! asks for a main-thread callback, and from there reports a latency change,
 //! a parameter rescan, a state change and a restart request.
+//!
+//! Windows are strict too: a call out of order (showing before attaching,
+//! creating twice, destroying what does not exist) fails, and destroying
+//! the plugin with its window still open aborts the process. On the mono
+//! plugin, `Gain` 2.25 asks the host to resize the window to 480 × 260 and
+//! 1.75 reports a floating window closed by the user.
 //!
 //! The entry point also honours a few file names so the out-of-process
 //! scanner can be tested: a library whose file name contains `crash` aborts
@@ -181,6 +187,18 @@ struct Plugin {
     /// A call arrived on the wrong thread.
     bad_thread: bool,
     voices: [Voice; VOICE_COUNT],
+    gui: Option<Gui>,
+}
+
+/// The plugin's window while it exists.
+struct Gui {
+    floating: bool,
+    attached: bool,
+    width: u32,
+    height: u32,
+    /// The view added to the host's window (macOS, stereo gain only).
+    #[cfg(target_os = "macos")]
+    view: Option<objc2::rc::Retained<objc2_app_kit::NSView>>,
 }
 
 unsafe fn plugin_of<'a>(plugin: *const clap_plugin) -> &'a mut Plugin {
@@ -212,10 +230,36 @@ impl Plugin {
                     request(self.host);
                 }
             }
+            (Kind::Gain { channels: 1 }, GAIN_PARAM) if value == 2.25 => {
+                self.host_gui(|g, h| {
+                    if let Some(f) = g.request_resize {
+                        f(h, 480, 260);
+                    }
+                });
+            }
+            (Kind::Gain { channels: 1 }, GAIN_PARAM) if value == 1.75 => {
+                self.host_gui(|g, h| {
+                    if let Some(f) = g.closed {
+                        f(h, true);
+                    }
+                });
+            }
             (Kind::Gain { .. }, GAIN_PARAM) => self.gain = value as f32,
             (Kind::Gain { .. }, INVERT_PARAM) => self.invert = value >= 0.5,
             (Kind::Sine { .. }, LEVEL_PARAM) => self.level = value as f32,
             _ => {}
+        }
+    }
+
+    unsafe fn host_gui(&self, f: impl FnOnce(&clap_host_gui, *const clap_host)) {
+        let Some(get) = self.host.as_ref().and_then(|h| h.get_extension) else {
+            return;
+        };
+        if let Some(g) = get(self.host, CLAP_EXT_GUI.as_ptr())
+            .cast::<clap_host_gui>()
+            .as_ref()
+        {
+            f(g, self.host);
         }
     }
 
@@ -307,6 +351,10 @@ unsafe extern "C" fn plugin_init(plugin: *const clap_plugin) -> bool {
 }
 
 unsafe extern "C" fn plugin_destroy(plugin: *const clap_plugin) {
+    if plugin_of(plugin).gui.is_some() {
+        eprintln!("peel test plugin: destroyed with its window still open");
+        std::process::abort();
+    }
     drop(Box::from_raw((*plugin).plugin_data as *mut Plugin));
 }
 
@@ -784,32 +832,251 @@ static TAIL: clap_plugin_tail = clap_plugin_tail {
     get: Some(tail_get),
 };
 
+/// The window API this platform's host will ask for.
+fn platform_api() -> &'static CStr {
+    if cfg!(target_os = "macos") {
+        CLAP_WINDOW_API_COCOA
+    } else if cfg!(windows) {
+        CLAP_WINDOW_API_WIN32
+    } else {
+        CLAP_WINDOW_API_X11
+    }
+}
+
+const GUI_MIN: (u32, u32) = (200, 100);
+
+unsafe fn is_stereo_gain(plugin: *const clap_plugin) -> bool {
+    plugin_of(plugin).kind == (Kind::Gain { channels: 2 })
+}
+
 unsafe extern "C" fn gui_is_api_supported(
+    plugin: *const clap_plugin,
+    api: *const c_char,
+    floating: bool,
+) -> bool {
+    if api.is_null() || CStr::from_ptr(api) != platform_api() {
+        return false;
+    }
+    // The stereo gain embeds a real view, on macOS only; the mono one
+    // pretends on any platform, either way.
+    if is_stereo_gain(plugin) {
+        cfg!(target_os = "macos") && !floating
+    } else {
+        true
+    }
+}
+
+unsafe extern "C" fn gui_create(
+    plugin: *const clap_plugin,
+    api: *const c_char,
+    floating: bool,
+) -> bool {
+    let p = plugin_of(plugin);
+    if !p.on_thread(false) || p.gui.is_some() || !gui_is_api_supported(plugin, api, floating) {
+        return false;
+    }
+    p.gui = Some(Gui {
+        floating,
+        attached: false,
+        width: 400,
+        height: 240,
+        #[cfg(target_os = "macos")]
+        view: None,
+    });
+    true
+}
+
+unsafe extern "C" fn gui_destroy(plugin: *const clap_plugin) {
+    let p = plugin_of(plugin);
+    if !p.on_thread(false) {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(view) = p.gui.as_mut().and_then(|g| g.view.take()) {
+        view.removeFromSuperview();
+    }
+    p.gui = None;
+}
+
+unsafe extern "C" fn gui_set_scale(_plugin: *const clap_plugin, _scale: f64) -> bool {
+    false
+}
+
+unsafe extern "C" fn gui_get_size(
+    plugin: *const clap_plugin,
+    width: *mut u32,
+    height: *mut u32,
+) -> bool {
+    let p = plugin_of(plugin);
+    match &p.gui {
+        Some(g) if p.on_thread(false) => {
+            *width = g.width;
+            *height = g.height;
+            true
+        }
+        _ => false,
+    }
+}
+
+unsafe extern "C" fn gui_can_resize(plugin: *const clap_plugin) -> bool {
+    plugin_of(plugin).gui.is_some()
+}
+
+unsafe extern "C" fn gui_adjust_size(
     _plugin: *const clap_plugin,
-    _api: *const c_char,
-    _floating: bool,
+    width: *mut u32,
+    height: *mut u32,
+) -> bool {
+    *width = (*width).max(GUI_MIN.0);
+    *height = (*height).max(GUI_MIN.1);
+    true
+}
+
+unsafe extern "C" fn gui_set_size(plugin: *const clap_plugin, width: u32, height: u32) -> bool {
+    let p = plugin_of(plugin);
+    let Some(g) = p.gui.as_mut().filter(|g| !g.floating) else {
+        return false;
+    };
+    if width < GUI_MIN.0 || height < GUI_MIN.1 {
+        return false;
+    }
+    (g.width, g.height) = (width, height);
+    #[cfg(target_os = "macos")]
+    if let Some(view) = &g.view {
+        view.setFrameSize(objc2_foundation::NSSize::new(
+            f64::from(width),
+            f64::from(height),
+        ));
+    }
+    true
+}
+
+unsafe extern "C" fn gui_set_parent(
+    plugin: *const clap_plugin,
+    window: *const clap_window,
+) -> bool {
+    let p = plugin_of(plugin);
+    if !p.on_thread(false) || window.is_null() {
+        return false;
+    }
+    let stereo = p.kind == (Kind::Gain { channels: 2 });
+    let Some(g) = p.gui.as_mut().filter(|g| !g.floating && !g.attached) else {
+        return false;
+    };
+    if CStr::from_ptr((*window).api) != platform_api() {
+        return false;
+    }
+    if stereo {
+        #[cfg(target_os = "macos")]
+        {
+            match cocoa::attach((*window).specific.cocoa, g.width, g.height) {
+                Some(view) => g.view = Some(view),
+                None => return false,
+            }
+        }
+    }
+    g.attached = true;
+    true
+}
+
+unsafe extern "C" fn gui_set_transient(
+    _plugin: *const clap_plugin,
+    _window: *const clap_window,
 ) -> bool {
     false
 }
 
-// Only presence matters to the host; no window can actually be created.
+unsafe extern "C" fn gui_suggest_title(_plugin: *const clap_plugin, _title: *const c_char) {}
+
+unsafe extern "C" fn gui_show(plugin: *const clap_plugin) -> bool {
+    // An embedded window has to be attached first.
+    plugin_of(plugin)
+        .gui
+        .as_ref()
+        .is_some_and(|g| g.floating || g.attached)
+}
+
+unsafe extern "C" fn gui_hide(plugin: *const clap_plugin) -> bool {
+    plugin_of(plugin).gui.is_some()
+}
+
 static GUI: clap_plugin_gui = clap_plugin_gui {
     is_api_supported: Some(gui_is_api_supported),
     get_preferred_api: None,
-    create: None,
-    destroy: None,
-    set_scale: None,
-    get_size: None,
-    can_resize: None,
+    create: Some(gui_create),
+    destroy: Some(gui_destroy),
+    set_scale: Some(gui_set_scale),
+    get_size: Some(gui_get_size),
+    can_resize: Some(gui_can_resize),
     get_resize_hints: None,
-    adjust_size: None,
-    set_size: None,
-    set_parent: None,
-    set_transient: None,
-    suggest_title: None,
-    show: None,
-    hide: None,
+    adjust_size: Some(gui_adjust_size),
+    set_size: Some(gui_set_size),
+    set_parent: Some(gui_set_parent),
+    set_transient: Some(gui_set_transient),
+    suggest_title: Some(gui_suggest_title),
+    show: Some(gui_show),
+    hide: Some(gui_hide),
 };
+
+/// The stereo gain plugin's view: a panel with its name, filling the
+/// host's window and following its size.
+#[cfg(target_os = "macos")]
+mod cocoa {
+    use std::ffi::c_void;
+
+    use objc2::MainThreadMarker;
+    use objc2::rc::Retained;
+    use objc2_app_kit::{
+        NSAutoresizingMaskOptions, NSBox, NSBoxType, NSColor, NSFont, NSTextField, NSView,
+    };
+    use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+
+    pub(super) unsafe fn attach(
+        parent: *mut c_void,
+        width: u32,
+        height: u32,
+    ) -> Option<Retained<NSView>> {
+        let mtm = MainThreadMarker::new()?;
+        let parent: &NSView = (parent as *const NSView).as_ref()?;
+        let frame = NSRect::new(
+            NSPoint::new(0.0, 0.0),
+            NSSize::new(f64::from(width), f64::from(height)),
+        );
+        let panel = NSBox::initWithFrame(mtm.alloc(), frame);
+        panel.setBoxType(NSBoxType::Custom);
+        panel.setBorderWidth(0.0);
+        panel.setTransparent(false);
+        panel.setFillColor(&NSColor::colorWithSRGBRed_green_blue_alpha(
+            0.13, 0.15, 0.17, 1.0,
+        ));
+        panel.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable
+                | NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+        let label = NSTextField::labelWithString(&NSString::from_str("Test Gain"), mtm);
+        label.setFont(Some(&NSFont::boldSystemFontOfSize(22.0)));
+        label.sizeToFit();
+        label.setTextColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(
+            0.92, 0.72, 0.30, 1.0,
+        )));
+        label.setFrameOrigin(NSPoint::new(24.0, f64::from(height) - 56.0));
+        label.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinYMargin);
+        panel.addSubview(&label);
+        let note = NSTextField::labelWithString(
+            &NSString::from_str("A plugin's own window, embedded by Peel Studio"),
+            mtm,
+        );
+        note.setTextColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(
+            0.70, 0.72, 0.75, 1.0,
+        )));
+        note.setFrameOrigin(NSPoint::new(24.0, f64::from(height) - 84.0));
+        note.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinYMargin);
+        panel.addSubview(&note);
+        let view: Retained<NSView> = Retained::into_super(panel);
+        parent.addSubview(&view);
+        Some(view)
+    }
+}
 
 unsafe extern "C" fn render_realtime_only(_plugin: *const clap_plugin) -> bool {
     false
@@ -848,6 +1115,7 @@ unsafe extern "C" fn plugin_get_extension(
         // The MIDI instrument has no tail extension, to test "unknown".
         (&TAIL as *const clap_plugin_tail).cast()
     } else if id == CLAP_EXT_GUI && is_gain {
+        // Both gains have a window.
         (&GUI as *const clap_plugin_gui).cast()
     } else if id == CLAP_EXT_RENDER && is_gain {
         (&RENDER as *const clap_plugin_render).cast()
@@ -930,6 +1198,7 @@ unsafe extern "C" fn factory_create(
         requests: AtomicU8::new(0),
         bad_thread: false,
         voices: [IDLE_VOICE; VOICE_COUNT],
+        gui: None,
     }));
     (*plugin).clap.plugin_data = plugin.cast();
     &(*plugin).clap

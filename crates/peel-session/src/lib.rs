@@ -54,7 +54,7 @@ pub use peel_engine::{
     InputChannels, InputDeviceInfo, InputInfo, InputInjector, LatencyReport, list_input_devices,
 };
 pub use perform::{Slot as PerformSlot, SlotState};
-pub use plugins::{PluginRegistry, type_id_for as plugin_type_id};
+pub use plugins::{PluginRegistry, PluginWindowEvent, type_id_for as plugin_type_id};
 pub use record::{MonitorStatus, RecordingStatus};
 pub use samples::SampleLoader;
 
@@ -590,6 +590,16 @@ impl Session {
     /// Installed CLAP plugins (empty until the background scan finishes).
     pub fn plugins(&self) -> &[peel_host_clap::ClapPluginInfo] {
         self.plugins.plugins()
+    }
+
+    /// The live plugin instance for device `id`, for its window.
+    pub fn plugin_handle(&self, device: Id) -> Option<&peel_host_clap::ClapHandle> {
+        self.plugins.handle(device)
+    }
+
+    /// What plugins asked of their windows since the last call.
+    pub fn take_plugin_window_events(&mut self) -> Vec<(Id, PluginWindowEvent)> {
+        self.plugins.take_gui_events()
     }
 
     pub fn plugins_scanning(&self) -> bool {

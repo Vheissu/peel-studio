@@ -242,6 +242,8 @@ pub struct Workspace {
     pub rack_drop: Vec<std::path::PathBuf>,
     /// Where those files were dropped, for the menu.
     pub rack_drop_at: peel_ui::Vec2,
+    /// Plugins' own editor windows.
+    pub plugin_windows: crate::plugin_windows::PluginWindows,
     /// What one Channel Rack step is worth (a sixteenth by default).
     pub rack_step: Time,
     pub rack_graph: bool,
@@ -345,6 +347,7 @@ impl Default for Workspace {
             rack_scroll_x: 0.0,
             rack_drop: Vec::new(),
             rack_drop_at: peel_ui::Vec2::default(),
+            plugin_windows: Default::default(),
             rack_step: Time::new(1, 4),
             rack_graph: false,
             octave: 4,

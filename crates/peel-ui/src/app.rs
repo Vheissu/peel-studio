@@ -59,9 +59,54 @@ pub trait App {
     }
 }
 
+/// A native view an app can hand to other code to draw into, such as a
+/// plugin's editor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NativeView {
+    /// An `NSView`.
+    AppKit(*mut std::ffi::c_void),
+    /// An `HWND`.
+    Win32(*mut std::ffi::c_void),
+    /// An X11 window id.
+    Xlib(u64),
+}
+
+/// A secondary window's size, in points or physical pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ChildSize {
+    pub width: f64,
+    pub height: f64,
+    /// Physical pixels rather than points.
+    pub physical: bool,
+}
+
+/// Something that happened to a secondary window since the last frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ChildEvent {
+    /// The user asked to close it. It stays open until
+    /// [`WindowControl::close_child`].
+    CloseRequested(u64),
+    /// Its content changed size (in physical pixels).
+    Resized(u64, u32, u32),
+}
+
+/// A secondary window: one the app opens next to the main one and fills
+/// with a native view of its own, drawing nothing in it itself.
+struct Child {
+    key: u64,
+    title: String,
+    size: ChildSize,
+    resizable: bool,
+    window: Option<Arc<Window>>,
+    /// Shown once the app says so, so it never appears empty.
+    shown: bool,
+}
+
 /// Window operations available to the app during a frame.
 pub struct WindowControl {
     window: Option<Arc<Window>>,
+    children: std::cell::RefCell<Vec<Child>>,
+    child_events: std::cell::RefCell<Vec<ChildEvent>>,
     title: std::cell::RefCell<String>,
     drag: std::cell::Cell<bool>,
     exit: std::cell::Cell<bool>,
@@ -74,6 +119,8 @@ impl WindowControl {
     pub fn headless() -> WindowControl {
         WindowControl {
             window: None,
+            children: Default::default(),
+            child_events: Default::default(),
             title: std::cell::RefCell::new(String::new()),
             drag: std::cell::Cell::new(false),
             exit: std::cell::Cell::new(false),
@@ -131,6 +178,154 @@ impl WindowControl {
         if let Some(w) = &self.window {
             w.set_maximized(!w.is_maximized());
         }
+    }
+
+    /// Opens a secondary window under `key`, hidden until
+    /// [`show_child`](Self::show_child). It exists from the next frame on;
+    /// see [`child_view`](Self::child_view). Opening a key already open
+    /// brings that window forward.
+    pub fn open_child(&self, key: u64, title: &str, size: ChildSize, resizable: bool) {
+        let mut children = self.children.borrow_mut();
+        if let Some(c) = children.iter().find(|c| c.key == key) {
+            if let Some(w) = c.window.as_ref().filter(|_| c.shown) {
+                w.focus_window();
+            }
+            return;
+        }
+        children.push(Child {
+            key,
+            title: title.to_string(),
+            size,
+            resizable,
+            window: None,
+            shown: false,
+        });
+    }
+
+    /// The native view of secondary window `key` and its pixels per point,
+    /// once it exists.
+    pub fn child_view(&self, key: u64) -> Option<(NativeView, f64)> {
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let children = self.children.borrow();
+        let w = children.iter().find(|c| c.key == key)?.window.as_ref()?;
+        let view = match w.window_handle().ok()?.as_raw() {
+            RawWindowHandle::AppKit(h) => NativeView::AppKit(h.ns_view.as_ptr()),
+            RawWindowHandle::Win32(h) => NativeView::Win32(h.hwnd.get() as *mut std::ffi::c_void),
+            // `c_ulong` is `u64` on some targets only.
+            #[allow(clippy::unnecessary_cast)]
+            RawWindowHandle::Xlib(h) => NativeView::Xlib(h.window as u64),
+            _ => return None,
+        };
+        Some((view, w.scale_factor()))
+    }
+
+    pub fn has_child(&self, key: u64) -> bool {
+        self.children.borrow().iter().any(|c| c.key == key)
+    }
+
+    /// Resizes secondary window `key`'s content.
+    pub fn resize_child(&self, key: u64, size: ChildSize) {
+        let mut children = self.children.borrow_mut();
+        let Some(c) = children.iter_mut().find(|c| c.key == key) else {
+            return;
+        };
+        c.size = size;
+        if let Some(w) = &c.window {
+            let _ = w.request_inner_size(child_size(size));
+        }
+    }
+
+    pub fn set_child_resizable(&self, key: u64, resizable: bool) {
+        let mut children = self.children.borrow_mut();
+        if let Some(c) = children.iter_mut().find(|c| c.key == key) {
+            c.resizable = resizable;
+            if let Some(w) = &c.window {
+                w.set_resizable(resizable);
+            }
+        }
+    }
+
+    pub fn show_child(&self, key: u64) {
+        let mut children = self.children.borrow_mut();
+        if let Some(c) = children.iter_mut().find(|c| c.key == key) {
+            c.shown = true;
+            if let Some(w) = &c.window {
+                w.set_visible(true);
+                w.focus_window();
+            }
+        }
+    }
+
+    /// Closes secondary window `key`. Take back anything drawn in it
+    /// first.
+    pub fn close_child(&self, key: u64) {
+        self.children.borrow_mut().retain(|c| c.key != key);
+    }
+
+    /// Keys of the secondary windows, open or about to be.
+    pub fn child_keys(&self) -> Vec<u64> {
+        self.children.borrow().iter().map(|c| c.key).collect()
+    }
+
+    /// What happened to secondary windows since the last call.
+    pub fn take_child_events(&self) -> Vec<ChildEvent> {
+        std::mem::take(&mut *self.child_events.borrow_mut())
+    }
+
+    /// Creates the secondary windows asked for during the frame. True
+    /// when one was, so the app gets a frame to fill it.
+    fn create_children(&self, event_loop: &ActiveEventLoop) -> bool {
+        let mut any = false;
+        for c in self.children.borrow_mut().iter_mut() {
+            if c.window.is_some() {
+                continue;
+            }
+            let attrs = Window::default_attributes()
+                .with_title(&c.title)
+                .with_visible(c.shown)
+                .with_resizable(c.resizable)
+                .with_inner_size(child_size(c.size));
+            any = true;
+            match event_loop.create_window(attrs) {
+                Ok(w) => c.window = Some(Arc::new(w)),
+                Err(e) => {
+                    log::error!("could not open window {}: {e}", c.title);
+                    self.child_events
+                        .borrow_mut()
+                        .push(ChildEvent::CloseRequested(c.key));
+                }
+            }
+        }
+        any
+    }
+
+    /// Routes an event for a window other than the main one. False when
+    /// `id` is no secondary window.
+    fn child_event(&self, id: WindowId, event: &WindowEvent) -> bool {
+        let children = self.children.borrow();
+        let Some(c) = children
+            .iter()
+            .find(|c| c.window.as_ref().is_some_and(|w| w.id() == id))
+        else {
+            return false;
+        };
+        let e = match event {
+            WindowEvent::CloseRequested => Some(ChildEvent::CloseRequested(c.key)),
+            WindowEvent::Resized(size) => Some(ChildEvent::Resized(c.key, size.width, size.height)),
+            _ => None,
+        };
+        if let Some(e) = e {
+            self.child_events.borrow_mut().push(e);
+        }
+        true
+    }
+}
+
+fn child_size(size: ChildSize) -> winit::dpi::Size {
+    if size.physical {
+        winit::dpi::PhysicalSize::new(size.width, size.height).into()
+    } else {
+        LogicalSize::new(size.width, size.height).into()
     }
 }
 
@@ -300,6 +495,8 @@ impl<A: App, F: FnOnce(&mut Ui) -> A> ApplicationHandler<UserEvent> for Runner<A
         log::info!("graphics adapter: {}", renderer.adapter_info());
         let control = WindowControl {
             window: Some(window.clone()),
+            children: Default::default(),
+            child_events: Default::default(),
             title: std::cell::RefCell::new(self.options.title.clone()),
             drag: std::cell::Cell::new(false),
             exit: std::cell::Cell::new(false),
@@ -371,8 +568,15 @@ impl<A: App, F: FnOnce(&mut Ui) -> A> ApplicationHandler<UserEvent> for Runner<A
         }
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         let Some(run) = &mut self.running else { return };
+        if id != run.window.id() {
+            if run.control.child_event(id, &event) {
+                // The app hears about it on its next frame.
+                run.window.request_redraw();
+            }
+            return;
+        }
         let now = self.start.elapsed().as_secs_f64();
         if let Some(adapter) = &mut run.adapter {
             adapter.process_event(&run.window, &event);
@@ -440,6 +644,9 @@ impl<A: App, F: FnOnce(&mut Ui) -> A> Runner<A, F> {
             self.ui.set_window_label(&run.control.title());
         }
         self.ui.end_frame();
+        if run.control.create_children(event_loop) {
+            self.ui.request_repaint();
+        }
         if self.ui.accessibility_active()
             && let Some(update) = self.ui.take_accessibility_update()
             && let Some(adapter) = &mut run.adapter
@@ -467,6 +674,16 @@ impl<A: App, F: FnOnce(&mut Ui) -> A> Runner<A, F> {
             match write_png(path, w, h, &pixels) {
                 Ok(()) => log::info!("screenshot written to {}", path.display()),
                 Err(e) => log::error!("screenshot failed: {e}"),
+            }
+            // Secondary windows go next to it, drawn from their views.
+            for key in run.control.child_keys() {
+                if let Some((view, _)) = run.control.child_view(key) {
+                    let out = path.with_extension(format!("child-{key:x}.png"));
+                    match snapshot_view(view, &out) {
+                        Ok(()) => log::info!("window screenshot written to {}", out.display()),
+                        Err(e) => log::error!("window screenshot failed: {e}"),
+                    }
+                }
             }
             run.app.shutdown();
             event_loop.exit();
@@ -506,6 +723,36 @@ fn write_png(path: &std::path::Path, w: u32, h: u32, rgba: &[u8]) -> Result<(), 
     enc.set_depth(png::BitDepth::Eight);
     let mut writer = enc.write_header().map_err(|e| e.to_string())?;
     writer.write_image_data(rgba).map_err(|e| e.to_string())
+}
+
+/// Draws a native view and what it holds into a PNG, without reading the
+/// screen.
+#[cfg(target_os = "macos")]
+fn snapshot_view(view: NativeView, path: &std::path::Path) -> Result<(), String> {
+    use objc2_app_kit::{NSBitmapImageFileType, NSView};
+    use objc2_foundation::NSDictionary;
+    let NativeView::AppKit(ptr) = view else {
+        return Err("not an AppKit view".into());
+    };
+    // SAFETY: the pointer is the content view of a window this runner owns,
+    // alive for the call, and this is the main thread.
+    let view: &NSView = unsafe { (ptr as *const NSView).as_ref() }.ok_or("no view")?;
+    let rect = view.bounds();
+    let rep = view
+        .bitmapImageRepForCachingDisplayInRect(rect)
+        .ok_or("the view cannot be drawn")?;
+    view.cacheDisplayInRect_toBitmapImageRep(rect, &rep);
+    // SAFETY: an empty dictionary of the expected types.
+    let data = unsafe {
+        rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new())
+    }
+    .ok_or("no PNG data")?;
+    std::fs::write(path, data.to_vec()).map_err(|e| e.to_string())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn snapshot_view(_view: NativeView, _path: &std::path::Path) -> Result<(), String> {
+    Err("window screenshots are only implemented on macOS".into())
 }
 
 fn decode_icon(png_bytes: &[u8]) -> Option<winit::window::Icon> {
