@@ -225,6 +225,45 @@ mod tests {
     }
 
     #[test]
+    fn a_piece_of_audio_resumes_at_the_same_second_across_a_tempo_change() {
+        use peel_time::{TempoMap, TempoSegment};
+        let tempo = TempoMap::from_segments(&[
+            TempoSegment {
+                start: Time::ZERO,
+                bpm: 120.0,
+                ramp_to: None,
+            },
+            TempoSegment {
+                start: Time::beats(6),
+                bpm: 90.0,
+                ramp_to: None,
+            },
+        ]);
+        let clip = Clip {
+            id: Id::new(),
+            track: Id::new(),
+            start: Time::beats(4),
+            length: Time::beats(4),
+            // 0.5 s into the file at 120 BPM.
+            offset: Time::beats(1),
+            muted: false,
+            content: ClipContent::audio(Id::new(), Id::new()),
+        };
+        // Steady tempo: the exact sum.
+        assert_eq!(clip.offset_at(&tempo, Time::beats(5)), Time::beats(2));
+        // Beat 7 is 1.0 + 0.667 s after the start: 2.1667 s into the file,
+        // which is 3.25 beats at 90 BPM.
+        let at = clip.offset_at(&tempo, Time::beats(7)).as_f64();
+        assert!((at - 3.25).abs() < 1e-6, "{at}");
+        // Notes and tempo-following audio move in beats.
+        let mut stretched = clip.clone();
+        if let ClipContent::Audio { source_bpm, .. } = &mut stretched.content {
+            *source_bpm = Some(100.0);
+        }
+        assert_eq!(stretched.offset_at(&tempo, Time::beats(7)), Time::beats(4));
+    }
+
+    #[test]
     fn audio_clip_fades_round_trip_and_zero_fades_are_not_written() {
         let plain = ClipContent::audio(Id::new(), Id::new());
         let json = serde_json::to_string(&plain).unwrap();
@@ -486,7 +525,13 @@ mod comp_tests {
     #[test]
     fn comping_a_range_plays_that_take_there_and_keeps_the_rest() {
         let (mut a, ids) = recording();
-        assert!(a.comp_take(ids[0], Time::beats(6), Time::beats(8), 1));
+        assert!(a.comp_take(
+            ids[0],
+            Time::beats(6),
+            Time::beats(8),
+            1,
+            &peel_time::TempoMap::constant(120.0)
+        ));
         assert_eq!(
             playing(&a),
             vec![
@@ -511,8 +556,20 @@ mod comp_tests {
     #[test]
     fn switching_a_segment_back_merges_the_recording_whole_again() {
         let (mut a, ids) = recording();
-        a.comp_take(ids[0], Time::beats(6), Time::beats(8), 1);
-        assert!(a.comp_take(ids[0], Time::beats(6), Time::beats(8), 3));
+        a.comp_take(
+            ids[0],
+            Time::beats(6),
+            Time::beats(8),
+            1,
+            &peel_time::TempoMap::constant(120.0),
+        );
+        assert!(a.comp_take(
+            ids[0],
+            Time::beats(6),
+            Time::beats(8),
+            3,
+            &peel_time::TempoMap::constant(120.0)
+        ));
         assert_eq!(a.clips.len(), 3);
         for c in &a.clips {
             assert_eq!((c.start, c.length), (Time::beats(4), Time::beats(8)));
@@ -528,9 +585,21 @@ mod comp_tests {
     #[test]
     fn a_second_comp_across_segments_and_take_numbers_reach_every_piece() {
         let (mut a, ids) = recording();
-        a.comp_take(ids[0], Time::beats(6), Time::beats(8), 1);
+        a.comp_take(
+            ids[0],
+            Time::beats(6),
+            Time::beats(8),
+            1,
+            &peel_time::TempoMap::constant(120.0),
+        );
         // Take 2 over beats 5..10 covers parts of all three segments.
-        assert!(a.comp_take(ids[1], Time::beats(5), Time::beats(10), 2));
+        assert!(a.comp_take(
+            ids[1],
+            Time::beats(5),
+            Time::beats(10),
+            2,
+            &peel_time::TempoMap::constant(120.0)
+        ));
         let numbers: Vec<(Time, u32)> = playing(&a).iter().map(|x| (x.0, x.3)).collect();
         assert_eq!(
             numbers,
@@ -557,7 +626,19 @@ mod comp_tests {
         }
         assert_eq!(a.comp_family(ids[0]).len(), 3);
         // Comping the same again changes nothing.
-        assert!(!a.comp_take(ids[1], Time::beats(5), Time::beats(10), 2));
-        assert!(!a.comp_take(ids[1], Time::beats(5), Time::beats(5), 1));
+        assert!(!a.comp_take(
+            ids[1],
+            Time::beats(5),
+            Time::beats(10),
+            2,
+            &peel_time::TempoMap::constant(120.0)
+        ));
+        assert!(!a.comp_take(
+            ids[1],
+            Time::beats(5),
+            Time::beats(5),
+            1,
+            &peel_time::TempoMap::constant(120.0)
+        ));
     }
 }

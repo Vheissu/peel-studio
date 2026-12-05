@@ -684,7 +684,13 @@ fn a_comp_join_between_takes_crossfades_without_a_dip() {
             }
             arr.clips.push(c);
         }
-        assert!(arr.comp_take(id, Time::beats(2), Time::beats(4), 1));
+        assert!(arr.comp_take(
+            id,
+            Time::beats(2),
+            Time::beats(4),
+            1,
+            &TempoMap::constant(120.0)
+        ));
     });
     let out = dir.path("mix.wav");
     export_to(&mut s, &out, 48_000).unwrap();
@@ -897,7 +903,13 @@ fn an_audio_edit_moves_a_whole_comp_to_the_new_file() {
             }
             arr.clips.push(c);
         }
-        assert!(arr.comp_take(id, Time::beats(2), Time::beats(4), 1));
+        assert!(arr.comp_take(
+            id,
+            Time::beats(2),
+            Time::beats(4),
+            1,
+            &TempoMap::constant(120.0)
+        ));
     });
     let targets = s.audio_edit_targets(id);
     assert!(targets.len() >= 4, "every take piece: {}", targets.len());
@@ -2704,16 +2716,239 @@ fn cuts_refuse_comps_mixed_stacks_and_paste_on_takes() {
     assert!(refusal(&s, crate::AudioEdit::Delete).is_some());
     s.doc.undo();
     assert_eq!(refusal(&s, crate::AudioEdit::Delete), None);
-    // Comped.
+    // A comp can be cut, but not once it plays reversed.
     s.doc.edit("Comp", |p| {
-        assert!(
-            p.arrangement_mut()
-                .comp_take(takes[0], Time::beats(4), Time::beats(5), 1)
-        );
+        assert!(p.arrangement_mut().comp_take(
+            takes[0],
+            Time::beats(4),
+            Time::beats(5),
+            1,
+            &TempoMap::constant(120.0)
+        ));
+    });
+    assert_eq!(refusal(&s, crate::AudioEdit::Delete), None);
+    s.doc.edit("Reverse", |p| {
+        for c in &mut p.arrangement_mut().clips {
+            if let ClipContent::Audio { reversed, .. } = &mut c.content {
+                *reversed = true;
+            }
+        }
     });
     assert!(refusal(&s, crate::AudioEdit::Delete).is_some());
     assert!(
         s.edit_audio(takes[0], Some((0.5, 1.0)), crate::AudioEdit::Delete)
             .is_err()
     );
+}
+
+/// Three takes comped so that take 1 plays from 3.0 to 3.5 s of the song
+/// and take 3 the rest (2.0 to 4.0 s), under `tempo`. Each take is two
+/// seconds of song time whatever the tempo.
+fn comped_takes(dir: &Scratch, tempo: Vec<TempoSegment>) -> (Session, Vec<Id>) {
+    let (mut s, takes) = three_takes(dir, 120.0);
+    s.doc.edit("Tempo", |p| {
+        p.tempo = tempo;
+        let map = TempoMap::from_segments(&p.tempo);
+        let start = Time::from_f64(map.seconds_to_beat(2.0), 1 << 22);
+        let bpm = map.bpm_at(start.as_f64());
+        for c in &mut p.arrangement_mut().clips {
+            // The offset is in beats of the tempo where the clip starts.
+            let offset = c.offset.as_f64() * 60.0 / 120.0;
+            c.start = start;
+            c.offset = Time::from_f64(offset * bpm / 60.0, 1 << 22);
+            c.length = Time::from_f64(map.seconds_to_beat(2.0 + 2.0), 1 << 22) - start;
+        }
+    });
+    let map = TempoMap::from_segments(&s.project().tempo);
+    let at = |sec: f64| Time::from_f64(map.seconds_to_beat(sec), 1 << 22);
+    s.doc.edit("Comp", |p| {
+        assert!(
+            p.arrangement_mut()
+                .comp_take(takes[2], at(3.0), at(3.5), 1, &map)
+        );
+    });
+    (s, takes)
+}
+
+fn takes_start(s: &Session) -> f64 {
+    s.project()
+        .arrangement()
+        .clips
+        .iter()
+        .map(|c| c.start)
+        .min()
+        .unwrap()
+        .as_f64()
+}
+
+/// The mean level of `mix` over song seconds `a..b`.
+fn level(mix: &[f32], a: f64, b: f64) -> f32 {
+    let (i, j) = ((a * 48_000.0) as usize, (b * 48_000.0) as usize);
+    assert!(
+        j <= mix.len(),
+        "the mix ends at {} s",
+        mix.len() as f64 / 48_000.0
+    );
+    mix[i..j].iter().sum::<f32>() / (j - i) as f32
+}
+
+/// The playing clips of the lane in order, checked to meet exactly.
+fn playing_segments(s: &Session) -> Vec<Clip> {
+    let hidden = s.project().arrangement().hidden_takes();
+    let mut v: Vec<Clip> = s
+        .project()
+        .arrangement()
+        .clips
+        .iter()
+        .filter(|c| !c.muted && !hidden.contains(&c.id))
+        .cloned()
+        .collect();
+    v.sort_by_key(|c| c.start);
+    for w in v.windows(2) {
+        assert_eq!(w[0].end(), w[1].start, "segments meet exactly");
+    }
+    v
+}
+
+fn comp_tempos() -> Vec<(&'static str, Vec<TempoSegment>)> {
+    let seg = |beat: i64, bpm: f64| TempoSegment {
+        start: Time::beats(beat),
+        bpm,
+        ramp_to: None,
+    };
+    vec![
+        ("120", vec![seg(0, 120.0)]),
+        ("130", vec![seg(0, 130.0)]),
+        // A change inside the comp, which the delete closes up across.
+        ("120 then 90", vec![seg(0, 120.0), seg(7, 90.0)]),
+    ]
+}
+
+#[test]
+fn a_delete_on_a_comp_cuts_across_its_joins_and_closes_up() {
+    for (name, tempo) in comp_tempos() {
+        let dir = Scratch::new();
+        let (mut s, takes) = comped_takes(&dir, tempo.clone());
+        // Rebase the comp's song times on the clip start, which the tempo
+        // moves.
+        let map = TempoMap::from_segments(&tempo);
+        let t0 = map.beat_to_seconds(takes_start(&s));
+        assert!((t0 - 2.0).abs() < 1e-6, "{name}: the clip starts at {t0} s");
+        let before = s.project().arrangement().clips.clone();
+        // Pass 3 is 4 to 6 s of the file: cut 0.9 to 1.2 s of it, across
+        // the join at 1.0 s into take 1's segment.
+        s.edit_audio(takes[2], Some((4.9, 5.2)), crate::AudioEdit::Delete)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        wait(&mut s, "edit", |s| !s.audio_edit_busy());
+        assert_eq!(s.doc.undo_label(), Some("Delete audio"), "{name}");
+        let segs = playing_segments(&s);
+        let numbers: Vec<u32> = segs
+            .iter()
+            .map(|c| c.content.take().unwrap().number)
+            .collect();
+        assert_eq!(numbers, [3, 1, 3], "{name}");
+        let end = map.beat_to_seconds(segs[2].end().as_f64());
+        assert!((end - 3.7).abs() < 1e-3, "{name}: ends at {end}");
+        let out = dir.path("mix.wav");
+        export_to(&mut s, &out, 48_000).unwrap();
+        let mix = read_wav(&out);
+        let k = level(&mix, 2.2, 2.4) / 0.3;
+        assert!(k > 0.1, "{name}: it sounds");
+        for (a, b, want) in [
+            (2.6, 2.85, 0.9),
+            (2.95, 3.15, 0.1),
+            (3.25, 3.65, 0.3),
+            (3.72, 3.78, 0.0),
+        ] {
+            let got = level(&mix, a, b) / k;
+            assert!(
+                (got - want).abs() < 0.01,
+                "{name}: {a}-{b} s is {got}, not {want}"
+            );
+        }
+        // Still a comp a new swipe works on: take 2 over 2.2 to 2.4 s.
+        let at = |sec: f64| Time::from_f64(map.seconds_to_beat(sec), 1 << 22);
+        s.doc.edit("Comp again", |p| {
+            assert!(
+                p.arrangement_mut()
+                    .comp_take(takes[2], at(2.2), at(2.4), 2, &map)
+            );
+        });
+        playing_segments(&s);
+        export_to(&mut s, &out, 48_000).unwrap();
+        let got = level(&read_wav(&out), 2.25, 2.35) / k;
+        assert!((got - 0.2).abs() < 0.01, "{name}: take 2 plays: {got}");
+        s.doc.undo();
+        s.doc.undo();
+        assert_eq!(s.project().arrangement().clips, before, "{name}: undo");
+    }
+}
+
+#[test]
+fn a_crop_on_a_comp_keeps_its_place_and_drops_what_is_outside() {
+    for (name, tempo) in comp_tempos() {
+        let dir = Scratch::new();
+        let (mut s, takes) = comped_takes(&dir, tempo.clone());
+        let map = TempoMap::from_segments(&tempo);
+        let count = s.project().arrangement().clips.len();
+        // Keep 1.1 to 1.8 s of the pass: 3.1 to 3.8 s of the song.
+        s.edit_audio(takes[2], Some((5.1, 5.8)), crate::AudioEdit::Crop)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        wait(&mut s, "edit", |s| !s.audio_edit_busy());
+        assert_eq!(s.doc.undo_label(), Some("Crop audio"), "{name}");
+        assert_eq!(
+            s.project().arrangement().clips.len(),
+            count - 3,
+            "{name}: the first segment's takes are gone"
+        );
+        let segs = playing_segments(&s);
+        let start = map.beat_to_seconds(segs[0].start.as_f64());
+        assert!((start - 3.1).abs() < 1e-3, "{name}: starts at {start}");
+        let out = dir.path("mix.wav");
+        export_to(&mut s, &out, 48_000).unwrap();
+        let mix = read_wav(&out);
+        let k = level(&mix, 3.55, 3.75) / 0.3;
+        assert!(k > 0.1, "{name}: it sounds");
+        for (a, b, want) in [(2.2, 3.0, 0.0), (3.15, 3.45, 0.1), (3.82, 3.88, 0.0)] {
+            let got = level(&mix, a, b) / k;
+            assert!(
+                (got - want).abs() < 0.01,
+                "{name}: {a}-{b} s is {got}, not {want}"
+            );
+        }
+    }
+}
+
+/// The cut is planned again against the comp as it is when the audio is
+/// ready: a swipe meanwhile leaves the same stretches of the file to cut,
+/// so the cut lands on the comp's new shape.
+#[test]
+fn a_comp_changed_while_a_cut_runs_gets_the_cut_on_its_new_shape() {
+    let dir = Scratch::new();
+    let (mut s, takes) = comped_takes(
+        &dir,
+        vec![TempoSegment {
+            start: Time::ZERO,
+            bpm: 120.0,
+            ramp_to: None,
+        }],
+    );
+    s.edit_audio(takes[2], Some((4.9, 5.2)), crate::AudioEdit::Delete)
+        .unwrap();
+    s.doc.edit("Comp", |p| {
+        assert!(p.arrangement_mut().comp_take(
+            takes[2],
+            Time::beats(5),
+            Time::beats(6),
+            2,
+            &TempoMap::constant(120.0)
+        ));
+    });
+    wait(&mut s, "edit", |s| !s.audio_edit_busy());
+    assert_eq!(s.doc.undo_label(), Some("Delete audio"));
+    let numbers: Vec<u32> = playing_segments(&s)
+        .iter()
+        .map(|c| c.content.take().unwrap().number)
+        .collect();
+    assert_eq!(numbers, [3, 2, 1, 3]);
 }

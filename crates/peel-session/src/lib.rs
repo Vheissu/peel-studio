@@ -2425,6 +2425,7 @@ mod seek_race_tests {
             peel_document::Time::beats(42),
             peel_document::Time::beats(44),
             1,
+            &peel_time::TempoMap::constant(120.0),
         );
         let mut s = Session::new_silent(p);
         assert!(s.audition_project().is_none());

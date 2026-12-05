@@ -1970,6 +1970,7 @@ fn clips(
                             .fold(new_start, |at, c| {
                                 at.max(c.start - c.offset).min(c.end() - snap)
                             });
+                        let tempo = peel_time::TempoMap::from_segments(&s.project().tempo);
                         s.doc.edit_gesture(st.gesture, "Trim clip", |p| {
                             for o in &origins {
                                 if let Some(c) =
@@ -1977,7 +1978,7 @@ fn clips(
                                 {
                                     let d = new_start - o.start;
                                     c.start = new_start;
-                                    c.offset = o.offset + d;
+                                    c.offset = o.offset_at(&tempo, new_start);
                                     c.length = o.length - d;
                                 }
                             }
@@ -2917,6 +2918,7 @@ pub fn slice_clip(s: &mut Session, c: &Clip, at: Time) -> Option<Id> {
         _ => vec![c.clone()],
     };
     let right_group = Id::new();
+    let tempo = peel_time::TempoMap::from_segments(&s.project().tempo);
     // Slicing a comped recording splits the comp: what lies right of the
     // cut becomes a comp of its own.
     let old_comp = c.content.take().and_then(|t| t.comp);
@@ -2939,7 +2941,7 @@ pub fn slice_clip(s: &mut Session, c: &Clip, at: Time) -> Option<Id> {
             lefts.push(regroup(x.clone()));
             continue;
         }
-        let (left, right) = split_clip(x, at);
+        let (left, right) = split_clip(x, at, &tempo);
         if x.id == c.id {
             right_id = Some(right.id);
         }
@@ -2973,14 +2975,14 @@ pub fn slice_clip(s: &mut Session, c: &Clip, at: Time) -> Option<Id> {
 
 /// `c` cut at `at` (inside it) into a left piece that keeps its id and a
 /// new right piece; fades stay at the outer edges.
-fn split_clip(c: &Clip, at: Time) -> (Clip, Clip) {
+fn split_clip(c: &Clip, at: Time, tempo: &peel_time::TempoMap) -> (Clip, Clip) {
     let cut = at - c.start;
     let mut left = c.clone();
     left.length = cut;
     let mut right = c.clone();
     right.id = Id::new();
     right.start = at;
-    right.offset = c.offset + cut;
+    right.offset = c.offset_at(tempo, at);
     right.length = c.length - cut;
     if let (ClipContent::Audio { fade_out, .. }, ClipContent::Audio { fade_in, .. }) =
         (&mut left.content, &mut right.content)
@@ -3486,7 +3488,7 @@ pub fn chop_at_hits(s: &mut Session, c: &Clip) -> Option<usize> {
             }
             p.start = w[0];
             p.length = w[1] - w[0];
-            p.offset = c.offset + (w[0] - c.start);
+            p.offset = c.offset_at(&tempo, w[0]);
             if let ClipContent::Audio {
                 fade_in, fade_out, ..
             } = &mut p.content
@@ -3605,10 +3607,13 @@ mod take_tests {
     fn comped() -> (Session, Workspace, Vec<Id>) {
         let (mut s, ws, ids) = stacked();
         s.doc.edit("Comp", |p| {
-            assert!(
-                p.arrangement_mut()
-                    .comp_take(ids[0], Time::beats(5), Time::beats(6), 1)
-            );
+            assert!(p.arrangement_mut().comp_take(
+                ids[0],
+                Time::beats(5),
+                Time::beats(6),
+                1,
+                &peel_time::TempoMap::constant(120.0)
+            ));
         });
         (s, ws, ids)
     }
@@ -3735,7 +3740,11 @@ mod pitch_keep_tests {
             muted: false,
             content,
         };
-        let (a, b) = split_clip(&clip, Time::beats(102));
+        let (a, b) = split_clip(
+            &clip,
+            Time::beats(102),
+            &peel_time::TempoMap::constant(120.0),
+        );
         assert_eq!(a.content.pitch_edits(), [edit]);
         assert_eq!(b.content.pitch_edits(), [edit]);
 

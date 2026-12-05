@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use peel_time::{TempoSegment, Time, TimeSignature};
+use peel_time::{TempoMap, TempoSegment, Time, TimeSignature};
 use serde::{Deserialize, Serialize};
 
 use crate::{Color, Id};
@@ -602,7 +602,7 @@ impl Arrangement {
     /// Splits every clip of take group `group` that spans `at`. The right
     /// pieces form a new group (returned), and both sides of the cut get a
     /// short fade so a join between different takes does not click.
-    fn split_take_group(&mut self, group: Id, at: Time) -> Option<Id> {
+    fn split_take_group(&mut self, group: Id, at: Time, tempo: &TempoMap) -> Option<Id> {
         let in_group = |c: &Clip| c.content.take().is_some_and(|t| t.group == group);
         if !self
             .clips
@@ -621,7 +621,7 @@ impl Arrangement {
             let mut r = c.clone();
             r.id = Id::new();
             r.start = at;
-            r.offset = c.offset + cut;
+            r.offset = c.offset_at(tempo, at);
             r.length = c.length - cut;
             c.length = cut;
             if let ClipContent::Audio {
@@ -652,8 +652,16 @@ impl Arrangement {
 
     /// Plays take `number` from `from` to `to` across `clip`'s comp family,
     /// splitting segments at the two edges. Segments outside the range keep
-    /// their take. Returns false when nothing changed.
-    pub fn comp_take(&mut self, clip: Id, from: Time, to: Time, number: u32) -> bool {
+    /// their take. `tempo` is the song's, for where split audio resumes.
+    /// Returns false when nothing changed.
+    pub fn comp_take(
+        &mut self,
+        clip: Id,
+        from: Time,
+        to: Time,
+        number: u32,
+        tempo: &TempoMap,
+    ) -> bool {
         if from >= to {
             return false;
         }
@@ -674,10 +682,10 @@ impl Arrangement {
             }
         }
         for g in family {
-            if let Some(right) = self.split_take_group(g, from) {
-                self.split_take_group(right, to);
+            if let Some(right) = self.split_take_group(g, from, tempo) {
+                self.split_take_group(right, to, tempo);
             } else {
-                self.split_take_group(g, to);
+                self.split_take_group(g, to, tempo);
             }
         }
         // Every segment now lies inside the range or outside it.
@@ -814,6 +822,36 @@ pub struct Clip {
 }
 
 impl Clip {
+    /// The `offset` a piece of this clip that starts at `at` (instead of
+    /// at the clip's start) needs to play what the clip plays there.
+    ///
+    /// An offset is in beats of the tempo where the clip starts. Notes and
+    /// audio that follows the song tempo move in beats, so that is the
+    /// offset plus the distance; other audio plays in seconds, so across a
+    /// tempo change or ramp its offset is worked out from the seconds.
+    pub fn offset_at(&self, tempo: &TempoMap, at: Time) -> Time {
+        let by_beats = self.offset + (at - self.start);
+        if !matches!(
+            self.content,
+            ClipContent::Audio {
+                source_bpm: None,
+                ..
+            }
+        ) {
+            return by_beats;
+        }
+        let sec = |t: Time| tempo.beat_to_seconds(t.as_f64());
+        let file = self.offset.as_f64() * 60.0 / tempo.bpm_at(self.start.as_f64()) + sec(at)
+            - sec(self.start);
+        let beats = file * tempo.bpm_at(at.as_f64()) / 60.0;
+        // Under one steady tempo they agree: keep the exact sum.
+        if (beats - by_beats.as_f64()).abs() < 1e-9 {
+            by_beats
+        } else {
+            Time::from_f64(beats, 1 << 22)
+        }
+    }
+
     pub fn end(&self) -> Time {
         self.start + self.length
     }

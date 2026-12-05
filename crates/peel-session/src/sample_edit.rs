@@ -381,6 +381,104 @@ pub fn remap_cuts(
     Some(c)
 }
 
+/// Where a segment `clip` of a comped recording lands once song beats
+/// `span` are cut from the recording and stretches `cuts` (file seconds)
+/// from its file. Every edge goes through the same mapping of song time, so
+/// segments that met still meet exactly. With `crop`, only `span` is kept
+/// and stays in place; otherwise what follows it closes up. `None` when
+/// nothing of the clip is left. Comps that play reversed or follow the
+/// tempo are refused before this.
+pub fn remap_comp_clip(
+    clip: &Clip,
+    tempo: &TempoMap,
+    cuts: &[(f64, f64)],
+    crop: bool,
+    (a, b): (Time, Time),
+) -> Option<Clip> {
+    let sec = |t: Time| tempo.beat_to_seconds(t.as_f64());
+    let removed = sec(b) - sec(a);
+    let edge = |t: Time| -> Time {
+        if crop {
+            t.max(a).min(b)
+        } else if t <= a {
+            t
+        } else if t < b {
+            a
+        } else {
+            Time::from_f64(tempo.seconds_to_beat(sec(t) - removed), FINE)
+        }
+    };
+    let (start, end) = (edge(clip.start), edge(clip.end()));
+    if end <= start {
+        return None;
+    }
+    // The first song time of the clip that is kept, and where it is in
+    // the file before and after the cut.
+    let first = if crop {
+        clip.start.max(a)
+    } else if clip.start >= a && clip.start < b {
+        b
+    } else {
+        clip.start
+    };
+    let old_file =
+        crate::compile::clip_source_start_seconds(tempo, clip) + sec(first) - sec(clip.start);
+    let mut new_file = old_file;
+    for &(p, q) in cuts {
+        if old_file >= q - 1e-9 {
+            new_file -= q - p;
+        } else if old_file > p {
+            new_file -= old_file - p;
+        }
+    }
+    let mut c = clip.clone();
+    c.start = start;
+    c.length = end - start;
+    c.offset = Time::from_f64(
+        new_file.max(0.0) * tempo.bpm_at(start.as_f64()) / 60.0,
+        FINE,
+    );
+    let length = c.length;
+    // Where a delete brings two segments together they crossfade, as at
+    // any comp join.
+    let joined_end = !crop && clip.end() > a && clip.end() <= b && clip.start < a;
+    let joined_start = !crop && clip.start >= a && clip.start < b && clip.end() > b;
+    if let ClipContent::Audio {
+        fade_in,
+        fade_out,
+        pitch,
+        ..
+    } = &mut c.content
+    {
+        if joined_start {
+            *fade_in = peel_document::COMP_FADE;
+        }
+        if joined_end {
+            *fade_out = peel_document::COMP_FADE;
+        }
+        *fade_in = (*fade_in).min(length);
+        *fade_out = (*fade_out).min(length - *fade_in);
+        // Pitch edits are in file seconds.
+        let map = |t: f64| {
+            let mut x = t;
+            for &(p, q) in cuts {
+                if t >= q {
+                    x -= q - p;
+                } else if t > p {
+                    x -= t - p;
+                }
+            }
+            x
+        };
+        for e in pitch.iter_mut() {
+            e.start = map(e.start);
+            e.end = map(e.end);
+        }
+        pitch.retain(|e| e.end - e.start > 1e-3);
+    }
+    Some(c)
+}
+
 /// Applies `edit` to frames `range` of `channels`. Returns false when
 /// nothing changed. Edges of a range that do not reach the ends of the
 /// file get a short ramp so the change does not click.
@@ -669,6 +767,32 @@ struct Processed {
     cuts: Option<Vec<(f64, f64)>>,
 }
 
+/// What a crop or delete on takes removes: see [`Session::take_cuts`].
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct TakeCuts {
+    /// Every take it moves.
+    pub clips: Vec<Id>,
+    /// File seconds to remove, in order and apart.
+    pub cuts: Vec<(f64, f64)>,
+    /// For a comp, the song beats cut from it.
+    pub comp: Option<(Time, Time)>,
+}
+
+/// `cuts` sorted, with overlapping and touching stretches joined and empty
+/// ones dropped.
+fn merge_cuts(mut cuts: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
+    cuts.retain(|(a, b)| b - a >= 1e-6);
+    cuts.sort_by(|x, y| x.0.total_cmp(&y.0));
+    let mut merged: Vec<(f64, f64)> = Vec::new();
+    for (a, b) in cuts {
+        match merged.last_mut() {
+            Some(last) if a <= last.1 + 1e-6 => last.1 = last.1.max(b),
+            _ => merged.push((a, b)),
+        }
+    }
+    merged
+}
+
 pub(crate) struct SampleEditJob {
     rx: Receiver<Result<Option<Processed>, String>>,
     clip: Id,
@@ -808,7 +932,7 @@ impl Session {
         }
         let cuts = match (edit, range) {
             (AudioEdit::Crop | AudioEdit::Delete, Some(range)) => {
-                self.take_cuts(clip, range, edit)?.map(|(_, cuts)| cuts)
+                self.take_cuts(clip, range, edit)?.map(|t| t.cuts)
             }
             _ => None,
         };
@@ -1344,16 +1468,16 @@ impl Session {
     }
 
     /// For a crop or delete of file seconds `range` of `clip` when it is a
-    /// take: every take of its stack on the same file, and the stretches
-    /// to remove from the file so each take loses the same part and they
-    /// stay in line. `None` when `clip` is not a take.
-    #[allow(clippy::type_complexity)]
+    /// take: every take of its stack (or of its whole comp) on the same
+    /// file, and the stretches to remove from the file so each take loses
+    /// the same part and they stay in line. `None` when `clip` is not a
+    /// take.
     pub(crate) fn take_cuts(
         &self,
         clip: Id,
         range: (f64, f64),
         edit: AudioEdit,
-    ) -> Result<Option<(Vec<Id>, Vec<(f64, f64)>)>, String> {
+    ) -> Result<Option<TakeCuts>, String> {
         let arr = self.project().arrangement();
         let Some(c) = arr.clips.iter().find(|c| c.id == clip) else {
             return Err("That is not an audio clip".into());
@@ -1362,7 +1486,7 @@ impl Session {
             return Ok(None);
         };
         if take.comp.is_some() {
-            return Err("A comped recording keeps its length so the comp stays in line".into());
+            return self.comp_cuts(c, range, edit).map(Some);
         }
         let stack: Vec<&Clip> = arr
             .clips
@@ -1422,16 +1546,7 @@ impl Session {
                 _ => cuts.push(within((a + d, b + d))),
             }
         }
-        cuts.retain(|(a, b)| b - a >= 1e-6);
-        cuts.sort_by(|x, y| x.0.total_cmp(&y.0));
-        // Takes that play the same audio share their cuts.
-        let mut merged: Vec<(f64, f64)> = Vec::new();
-        for (a, b) in cuts {
-            match merged.last_mut() {
-                Some(last) if a <= last.1 + 1e-6 => last.1 = last.1.max(b),
-                _ => merged.push((a, b)),
-            }
-        }
+        let merged = merge_cuts(cuts);
         if merged.is_empty() {
             return Err("The selection already is the whole take".into());
         }
@@ -1443,7 +1558,116 @@ impl Session {
             let n = x.content.take().map_or(0, |t| t.number);
             return Err(format!("That would leave nothing of take {n}"));
         }
-        Ok(Some((stack.iter().map(|x| x.id).collect(), merged)))
+        Ok(Some(TakeCuts {
+            clips: stack.iter().map(|x| x.id).collect(),
+            cuts: merged,
+            comp: None,
+        }))
+    }
+
+    /// [`take_cuts`](Self::take_cuts) for a take of a comped recording:
+    /// the selection, measured on the opened take's pass, becomes a stretch
+    /// of song time cut from every segment of the comp.
+    fn comp_cuts(&self, c: &Clip, range: (f64, f64), edit: AudioEdit) -> Result<TakeCuts, String> {
+        let arr = self.project().arrangement();
+        let take = c.content.take().expect("a take");
+        let ClipContent::Audio { asset, .. } = c.content else {
+            unreachable!("a take is audio")
+        };
+        let family = arr.comp_family(c.id);
+        let comp: Vec<&Clip> = arr
+            .clips
+            .iter()
+            .filter(|x| {
+                x.track == c.track && x.content.take().is_some_and(|t| family.contains(&t.group))
+            })
+            .collect();
+        for x in &comp {
+            match &x.content {
+                ClipContent::Audio { asset: a, .. } if *a != asset => {
+                    return Err("Takes from another recording share this comp, so a cut would put them out of line".into());
+                }
+                ClipContent::Audio { reversed: true, .. } => {
+                    return Err("A reversed comp cannot be cut; reverse it back first".into());
+                }
+                ClipContent::Audio {
+                    source_bpm: Some(_),
+                    ..
+                } => {
+                    return Err("A comp that follows the song tempo cannot be cut".into());
+                }
+                _ => {}
+            }
+        }
+        // Every segment's takes start together.
+        for g in &family {
+            let mut starts = comp
+                .iter()
+                .filter(|x| x.content.take().is_some_and(|t| t.group == *g))
+                .map(|x| x.start);
+            let first = starts.next();
+            if starts.any(|s| Some(s) != first) {
+                return Err(
+                    "The takes are no longer in line, so a cut would not fall evenly".into(),
+                );
+            }
+        }
+        let tempo = TempoMap::from_segments(&self.project().tempo);
+        let sec = |t: Time| tempo.beat_to_seconds(t.as_f64());
+        let file_at = |x: &Clip, t: Time| {
+            crate::compile::clip_source_start_seconds(&tempo, x) + sec(t) - sec(x.start)
+        };
+        // The opened take's whole pass, across the segments, in the file
+        // and in the song: one stretch of each.
+        let pass: Vec<&&Clip> = comp
+            .iter()
+            .filter(|x| x.content.take().is_some_and(|t| t.number == take.number))
+            .collect();
+        let first = pass.iter().map(|x| x.start).min().unwrap_or(c.start);
+        let last = pass.iter().map(|x| x.end()).max().unwrap_or(c.end());
+        let base = file_at(c, c.start) - sec(c.start);
+        let (f0, f1) = (base + sec(first), base + sec(last));
+        let (a, b) = (range.0.min(range.1).max(f0), range.0.max(range.1).min(f1));
+        if b - a < 1e-4 {
+            return Err(match edit {
+                AudioEdit::Crop => "The selection is outside the part the comp plays".into(),
+                _ => "Select some of the part the comp plays".into(),
+            });
+        }
+        let beat = |file: f64| Time::from_f64(tempo.seconds_to_beat(file - base), FINE);
+        let span = (beat(a), beat(b));
+        let mut cuts = Vec::new();
+        for x in &comp {
+            let (xs, xe) = (x.start, x.end());
+            let mut cut = |p: Time, q: Time| {
+                if p < q {
+                    cuts.push((file_at(x, p), file_at(x, q)));
+                }
+            };
+            match edit {
+                AudioEdit::Crop => {
+                    cut(xs, span.0.min(xe));
+                    cut(span.1.max(xs), xe);
+                }
+                _ => cut(span.0.max(xs), span.1.min(xe)),
+            }
+        }
+        let merged = merge_cuts(cuts);
+        if merged.is_empty() {
+            return Err("The selection already is the whole comp".into());
+        }
+        let crop = edit == AudioEdit::Crop;
+        if comp
+            .iter()
+            .all(|x| remap_comp_clip(x, &tempo, &merged, crop, span).is_none())
+        {
+            return Err("That would leave nothing of the comp".into());
+        }
+        Ok(TakeCuts {
+            clips: comp.iter().map(|x| x.id).collect(),
+            cuts: merged,
+            comp: Some(span),
+        })
     }
 
     /// Places a finished edit. Called from `tick`.
@@ -1482,36 +1706,56 @@ impl Session {
         // A cut is checked again against the clip as it is now (it may
         // have been reversed or made a take meanwhile), then remapped; other
         // edits move every take of the recording.
+        // Comp segments a cut leaves nothing of.
+        let mut removed: Vec<Id> = Vec::new();
         let (targets, remapped) = if let Some(cuts) = &done.cuts {
             // The takes must still be as they were planned.
             let now = job
                 .range
-                .and_then(|r| self.take_cuts(job.clip, r, job.edit).ok().flatten());
+                .and_then(|r| self.take_cuts(job.clip, r, job.edit).ok().flatten())
+                .filter(|t| Some(&t.cuts) == job.cuts.as_ref());
             let tempo = TempoMap::from_segments(&self.project().tempo);
-            let moved: Option<Vec<Clip>> = match now {
-                Some((ids, planned)) if Some(&planned) == job.cuts.as_ref() => self
+            let crop = job.edit == AudioEdit::Crop;
+            let moved: Option<Vec<(Id, Option<Clip>)>> = now.map(|plan| {
+                let mut moved: Vec<(Id, Option<Clip>)> = self
                     .project()
                     .arrangement()
                     .clips
                     .iter()
-                    .filter(|c| ids.contains(&c.id))
-                    .map(|c| remap_cuts(c, &tempo, cuts, job.edit == AudioEdit::Crop, 0.0))
-                    .collect(),
-                _ => None,
-            };
-            // Rounding to samples moves each take's start by a hair: they
-            // all take the opened one's, so they still start together.
-            let moved = moved.map(|mut moved| {
-                if let Some(start) = moved.iter().find(|c| c.id == job.clip).map(|c| c.start) {
-                    for c in &mut moved {
+                    .filter(|c| plan.clips.contains(&c.id))
+                    .map(|c| {
+                        let m = match plan.comp {
+                            Some(span) => remap_comp_clip(c, &tempo, cuts, crop, span),
+                            None => remap_cuts(c, &tempo, cuts, crop, 0.0),
+                        };
+                        (c.id, m)
+                    })
+                    .collect();
+                // Rounding to samples moves each take's start by a hair:
+                // in a stack they all take the opened one's, so they still
+                // start together. A comp's edges are exact already.
+                if plan.comp.is_none()
+                    && let Some(start) = moved
+                        .iter()
+                        .find(|(id, _)| *id == job.clip)
+                        .and_then(|(_, c)| c.as_ref())
+                        .map(|c| c.start)
+                {
+                    for c in moved.iter_mut().filter_map(|(_, c)| c.as_mut()) {
                         c.start = start;
                     }
                 }
                 moved
             });
             match moved {
-                Some(moved) => (moved.iter().map(|c| c.id).collect(), moved),
-                None => {
+                Some(moved) if moved.iter().any(|(_, c)| c.is_some()) => {
+                    let (kept, gone): (Vec<_>, Vec<_>) =
+                        moved.into_iter().partition(|(_, c)| c.is_some());
+                    removed = gone.into_iter().map(|(id, _)| id).collect();
+                    let kept: Vec<Clip> = kept.into_iter().filter_map(|(_, c)| c).collect();
+                    (kept.iter().map(|c| c.id).collect(), kept)
+                }
+                _ => {
                     let _ = std::fs::remove_file(&done.path);
                     return Err("the takes changed while they were processing".into());
                 }
@@ -1577,6 +1821,9 @@ impl Session {
         self.doc.edit(job.edit.label(), |p| {
             crate::credits::inherit_credit(p, &source_hash, &asset.hash);
             p.assets.push(asset);
+            p.arrangement_mut()
+                .clips
+                .retain(|c| !removed.contains(&c.id));
             for c in &mut p.arrangement_mut().clips {
                 if !targets.contains(&c.id) {
                     continue;

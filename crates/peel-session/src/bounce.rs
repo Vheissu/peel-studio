@@ -68,7 +68,7 @@ fn isolate(project: &Project, clip: &Clip) -> Project {
         let mut c = c.clone();
         if c.start < at {
             let cut = at - c.start;
-            c.offset += cut;
+            c.offset = c.offset_at(&map, at);
             c.length -= cut;
             c.start = at;
         }

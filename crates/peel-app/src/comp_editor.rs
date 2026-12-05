@@ -409,9 +409,10 @@ pub fn draw(ui: &mut Ui, area: Rect, s: &mut Session, ws: &mut Workspace) {
         if let Some((n, from, to)) = apply {
             // Only a comp that changes something becomes an undo step.
             let mut trial = (**s.project().arrangement()).clone();
-            if trial.comp_take(clip, from, to, n) {
+            let tempo = peel_time::TempoMap::from_segments(&s.project().tempo);
+            if trial.comp_take(clip, from, to, n, &tempo) {
                 s.doc.edit(format!("Comp take {n}"), |p| {
-                    p.arrangement_mut().comp_take(clip, from, to, n);
+                    p.arrangement_mut().comp_take(clip, from, to, n, &tempo);
                 });
             }
         }
