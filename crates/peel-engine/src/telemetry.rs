@@ -19,6 +19,10 @@ pub struct Telemetry {
     /// the control side knows when the reported position reflects its last
     /// move.
     pub seeks: AtomicU64,
+    /// Times the transport stopped itself at the end of the song, so the
+    /// control side sees an end even when playback started and finished
+    /// between two of its looks at `playing`.
+    pub ends: AtomicU64,
     /// Latency of the compensated master path, in samples.
     pub compensation_latency: AtomicU32,
     /// Device latency reports, sampled by the callback without allocating.
@@ -86,6 +90,7 @@ impl Telemetry {
             playing: AtomicBool::new(false),
             count_in: AtomicU32::new(0),
             seeks: AtomicU64::new(0),
+            ends: AtomicU64::new(0),
             compensation_latency: AtomicU32::new(0),
             slot_latencies: zeros(MAX_SLOTS),
             slot_generations: (0..MAX_SLOTS).map(|_| AtomicU64::new(0)).collect(),

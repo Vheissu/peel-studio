@@ -226,6 +226,8 @@ pub struct Session {
     pattern_recording_active: bool,
     /// The engine has been seen running since the last Play.
     engine_started: bool,
+    /// The engine's count of ends at the last Play.
+    ends_at_play: u64,
     play_start: f64,
     /// Seeks sent to the engine, to tell when its position has caught up.
     seeks_sent: u64,
@@ -364,6 +366,7 @@ impl Session {
             playing: false,
             pattern_recording_active: false,
             engine_started: false,
+            ends_at_play: 0,
             play_start: 0.0,
             seeks_sent: 0,
             audition: None,
@@ -409,8 +412,10 @@ impl Session {
     pub fn tick(&mut self) {
         self.engine.collect_garbage();
         // A song without a loop stops itself at its end.
-        let running = self.engine.telemetry().playing.load(Ordering::Relaxed);
-        if self.playing && self.engine_started && !running {
+        let telemetry = self.engine.telemetry();
+        let running = telemetry.playing.load(Ordering::Relaxed);
+        let ended = telemetry.ends.load(Ordering::Relaxed) != self.ends_at_play;
+        if self.playing && ((self.engine_started && !running) || (ended && !running)) {
             self.io.bridge.release_all();
             self.playing = false;
         }
@@ -1097,6 +1102,7 @@ impl Session {
             0 => EngineCommand::Play,
             bars => EngineCommand::PlayCountIn { bars },
         };
+        self.ends_at_play = self.engine.telemetry().ends.load(Ordering::Relaxed);
         let _ = self.engine.send(cmd);
         self.playing = true;
     }

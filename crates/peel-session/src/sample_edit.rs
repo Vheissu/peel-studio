@@ -813,6 +813,10 @@ pub(crate) struct TakeCuts {
     pub cuts: Vec<(f64, f64)>,
     /// For a comp, the song beats cut from it.
     pub comp: Option<(Time, Time)>,
+    /// For a stack, where each take (by its index in `clips`) starts
+    /// afterwards: seconds after the opened take's new start. Takes that
+    /// began later in the pass move with what the cut removes before them.
+    pub leads: Vec<f64>,
 }
 
 const OVERLAPPING_TAKES: &str =
@@ -1590,22 +1594,37 @@ impl Session {
         {
             return Err("Takes from another recording share this stack, so a cut would put them out of line".into());
         }
-        // Takes start together; a last pass cut short by the stop may be
-        // shorter, which only works the right way round when they play
-        // forwards.
+        // Takes line up by song position. Played forwards at the file's own
+        // speed, a first pass begun after the loop start or a last one cut
+        // short by the stop simply covers less of it; reversed or
+        // tempo-following takes must match exactly.
         let shape = |x: &Clip| match &x.content {
             ClipContent::Audio {
                 reversed,
                 source_bpm,
                 ..
             } => (
-                x.start,
+                (*reversed || source_bpm.is_some()).then_some(x.start),
                 reversed.then_some(x.length),
                 source_bpm.map(f64::to_bits),
             ),
             _ => unreachable!("checked above"),
         };
-        if stack.iter().any(|x| shape(x) != shape(c)) {
+        // A forward take starts with the stack (a last pass the stop cut
+        // short may end early), or begins later and ends where the takes
+        // that start with it end (a first pass begun late). One moved on
+        // its own does neither.
+        let first = stack.iter().map(|x| x.start).min().unwrap_or(c.start);
+        let full_end = stack
+            .iter()
+            .filter(|x| x.start == first)
+            .map(|x| x.end())
+            .max()
+            .unwrap_or(c.end());
+        if stack
+            .iter()
+            .any(|x| shape(x) != shape(c) || (x.start != first && x.end() != full_end))
+        {
             return Err("The takes are no longer in line, so a cut would not fall evenly".into());
         }
         let (w0, w1) = self
@@ -1619,7 +1638,10 @@ impl Session {
             });
         }
         // Each take loses the same part of its own pass, and nothing of
-        // another's.
+        // another's. Takes line up by song position, so one starting later
+        // than the opened take is that much further into its pass.
+        let tempo = TempoMap::from_segments(&self.project().tempo);
+        let at = |t: Time| tempo.beat_to_seconds(t.as_f64());
         let mut owned = Vec::new();
         let mut windows = Vec::new();
         for (i, x) in stack.iter().enumerate() {
@@ -1627,7 +1649,7 @@ impl Session {
                 .clip_file_window(x.id)
                 .ok_or("That is not an audio clip")?;
             windows.push((x0, x1));
-            let d = x0 - w0;
+            let d = (x0 - w0) - (at(x.start) - at(c.start));
             let within = |(p, q): (f64, f64)| (p.clamp(x0, x1), q.clamp(x0, x1));
             match edit {
                 AudioEdit::Crop => {
@@ -1644,7 +1666,6 @@ impl Session {
         if merged.is_empty() {
             return Err("The selection already is the whole take".into());
         }
-        let tempo = TempoMap::from_segments(&self.project().tempo);
         if let Some(x) = stack
             .iter()
             .find(|x| remap_cuts(x, &tempo, &merged, edit == AudioEdit::Crop, 0.0).is_none())
@@ -1652,10 +1673,25 @@ impl Session {
             let n = x.content.take().map_or(0, |t| t.number);
             return Err(format!("That would leave nothing of take {n}"));
         }
+        // In pass seconds from the opened take's start: the selection, and
+        // where each take starts.
+        let (p, q) = (a - w0, b - w0);
+        let leads = stack
+            .iter()
+            .map(|x| {
+                let lead = at(x.start) - at(c.start);
+                match edit {
+                    // The opened take now starts at `p`.
+                    AudioEdit::Crop => (lead - p).max(0.0),
+                    _ => lead - (lead.min(q) - p).clamp(0.0, q - p),
+                }
+            })
+            .collect();
         Ok(Some(TakeCuts {
             clips: stack.iter().map(|x| x.id).collect(),
             cuts: merged,
             comp: None,
+            leads,
         }))
     }
 
@@ -1766,6 +1802,7 @@ impl Session {
             clips: comp.iter().map(|x| x.id).collect(),
             cuts: merged,
             comp: Some(span),
+            leads: Vec::new(),
         })
     }
 
@@ -1831,8 +1868,10 @@ impl Session {
                     })
                     .collect();
                 // Rounding to samples moves each take's start by a hair:
-                // in a stack they all take the opened one's, so they still
-                // start together. A comp's edges are exact already.
+                // in a stack, takes that start with the opened one take its
+                // start exactly, so they still start together. One that
+                // began later in the pass goes where the cut leaves it. A
+                // comp's edges are exact already.
                 if plan.comp.is_none()
                     && let Some(start) = moved
                         .iter()
@@ -1840,8 +1879,30 @@ impl Session {
                         .and_then(|(_, c)| c.as_ref())
                         .map(|c| c.start)
                 {
-                    for c in moved.iter_mut().filter_map(|(_, c)| c.as_mut()) {
-                        c.start = start;
+                    let at = |t: Time| tempo.beat_to_seconds(t.as_f64());
+                    for (id, c) in moved.iter_mut() {
+                        let Some(c) = c.as_mut() else { continue };
+                        let lead = plan
+                            .clips
+                            .iter()
+                            .position(|x| x == id)
+                            .and_then(|i| plan.leads.get(i))
+                            .copied()
+                            .unwrap_or(0.0);
+                        if lead.abs() < 1e-6 {
+                            c.start = start;
+                            continue;
+                        }
+                        // Forward and at the file's speed (the line-up check
+                        // ensures it): same audio, new place.
+                        let sounding = at(c.end()) - at(c.start);
+                        let file = crate::compile::clip_source_start_seconds(&tempo, c);
+                        let s0 = at(start) + lead;
+                        c.start = Time::from_f64(tempo.seconds_to_beat(s0), FINE);
+                        let end = Time::from_f64(tempo.seconds_to_beat(s0 + sounding), FINE);
+                        c.length = end - c.start;
+                        c.offset =
+                            Time::from_f64(file * tempo.bpm_at(c.start.as_f64()) / 60.0, FINE);
                     }
                 }
                 moved

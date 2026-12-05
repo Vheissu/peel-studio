@@ -280,14 +280,15 @@ for that.
 
 All the takes of a loop recording switch together; other clips that use
 the same file keep the original. Crop and Delete on a take cut the same
-part from every take of its stack, measured from where each starts, so
-they stay in line: a short last pass loses only what it has of that
-part. On a comped recording they cut the same stretch of the song from
+part of the pass from every take of its stack, so they stay in line: a
+short last pass, or a first pass that began after the loop start, loses
+only what it has of that part, and a late first take moves up with what
+is cut before it. On a comped recording they cut the same stretch of the song from
 every segment and every take, measured on the take you opened: after a
 delete the comp closes up and its joins still crossfade, and after a crop
 what is left stays in place. They are refused on a comp that plays
 reversed or follows the song tempo, on a stack holding takes from another
-recording, and once the takes no longer start together.
+recording, and once a take has been moved out of line with the others.
 Paste and Trim silence apply to single clips only. On a reversed clip, or one that follows
 the song tempo, they cut the file and keep the reverse or the stretch,
 so what is left still plays where it did.

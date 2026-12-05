@@ -1057,15 +1057,71 @@ fn a_loop_recording_stacks_its_passes_on_the_lane() {
 
 #[test]
 fn a_delete_on_a_recorded_take_cuts_every_pass_alike() {
-    recorded_take_delete(120.0);
+    recorded_take_delete(120.0, None);
 }
 
 #[test]
 fn a_delete_on_recorded_takes_at_an_uneven_tempo() {
-    recorded_take_delete(130.0);
+    recorded_take_delete(130.0, None);
 }
 
-fn recorded_take_delete(bpm: f64) {
+#[test]
+fn a_delete_reaches_a_first_take_that_began_after_the_loop_start() {
+    // Recording began an eighth of a beat into the loop, as when the
+    // input's first audio arrives late or Record is pressed mid-pass.
+    let (s, _dir) = recorded_take_delete(120.0, Some(Time::new(1, 8)));
+    late_take_follows_later_cuts(s);
+}
+
+/// After [`recorded_take_delete`] with a late first take: a delete across
+/// that take's start, then a crop, keep every take in line.
+fn late_take_follows_later_cuts(mut s: Session) {
+    let clips = recorded_clips(&s);
+    let first = clips.iter().map(|c| c.start).min().unwrap();
+    let late = clips
+        .iter()
+        .find(|c| c.start > first)
+        .expect("a late take")
+        .id;
+    let full = clips.iter().find(|c| c.start == first).unwrap().id;
+    let (w0, _) = s.clip_file_window(full).unwrap();
+    // The first tenth of a second of the pass: the late take (an eighth of
+    // a beat, 62.5 ms in) loses what it has of it and now starts with the
+    // others.
+    s.edit_audio(full, Some((w0, w0 + 0.1)), crate::AudioEdit::Delete)
+        .unwrap();
+    wait(&mut s, "the delete", |s| !s.audio_edit_busy());
+    let clips = recorded_clips(&s);
+    let start = |id| clips.iter().find(|c| c.id == id).unwrap().start;
+    assert_eq!(
+        start(late),
+        start(full),
+        "the late take moved up with the pass"
+    );
+    // Cropping keeps the same part of every pass: some of what even the
+    // shortest take holds.
+    let (w0, _) = s.clip_file_window(full).unwrap();
+    let shortest = clips
+        .iter()
+        .map(|c| {
+            let (a, b) = s.clip_file_window(c.id).unwrap();
+            b - a
+        })
+        .fold(f64::INFINITY, f64::min);
+    let keep = (w0 + shortest * 0.25, w0 + shortest * 0.75);
+    assert_eq!(s.cut_refusal(full, keep, crate::AudioEdit::Crop), None);
+    s.edit_audio(full, Some(keep), crate::AudioEdit::Crop)
+        .unwrap();
+    wait(&mut s, "the crop", |s| !s.audio_edit_busy());
+    let clips = recorded_clips(&s);
+    let starts: Vec<Time> = clips.iter().map(|c| c.start).collect();
+    assert!(starts.iter().all(|t| *t == starts[0]), "{starts:?}");
+}
+
+/// A loop recording of four passes or so at `bpm`, its first take made to
+/// start `late` into the loop, with the scratch folder that must outlive
+/// the session.
+fn recorded_stack(bpm: f64, late: Option<Time>) -> (Session, Scratch) {
     let dir = Scratch::new();
     let (mut s, mut input, lane) = rig(&dir);
     s.arm_lane(lane, true);
@@ -1081,16 +1137,66 @@ fn recorded_take_delete(bpm: f64) {
     // Ends partway through a pass, so the last take may be shorter.
     feed(&mut input, &ramp(84_000));
     s.stop_recording();
+    if let Some(late) = late {
+        let first = recorded_clips(&s)[0].id;
+        s.doc.edit("Start late", |p| {
+            let c = p
+                .arrangement_mut()
+                .clips
+                .iter_mut()
+                .find(|c| c.id == first)
+                .unwrap();
+            c.start += late;
+            c.offset += late;
+            c.length -= late;
+        });
+    }
+    (s, dir)
+}
+
+#[test]
+fn a_crop_lines_up_a_first_take_that_began_after_the_loop_start() {
+    let (mut s, _dir) = recorded_stack(120.0, Some(Time::new(1, 8)));
+    let clips = recorded_clips(&s);
+    let first = clips.iter().map(|c| c.start).min().unwrap();
+    let full = clips.iter().find(|c| c.start == first).unwrap().id;
+    let late = clips.iter().find(|c| c.start > first).unwrap().id;
+    let (w0, _) = s.clip_file_window(full).unwrap();
+    let (l0, _) = s.clip_file_window(late).unwrap();
+    // Keep 0.1 s to 0.2 s of each pass; the late take starts 62.5 ms in.
+    let keep = (w0 + 0.1, w0 + 0.2);
+    assert_eq!(s.cut_refusal(full, keep, crate::AudioEdit::Crop), None);
+    s.edit_audio(full, Some(keep), crate::AudioEdit::Crop)
+        .unwrap();
+    wait(&mut s, "the crop", |s| !s.audio_edit_busy());
+    let after = recorded_clips(&s);
+    let starts: Vec<Time> = after.iter().map(|c| c.start).collect();
+    assert!(starts.iter().all(|t| *t == starts[0]), "{starts:?}");
+    // The late take plays its own pass from 0.1 s in, as the others do.
+    let asset = s.project().asset(asset_of(&after[0])).unwrap().clone();
+    let buf = decode_file(s.asset_path(&asset)).unwrap();
+    let frame_at =
+        |t: f64| (f64::from(buf.channels[0][(t * 48_000.0).round() as usize]) / 1e-5).round();
+    let (u0, u1) = s.clip_file_window(late).unwrap();
+    assert!((u1 - u0 - 0.1).abs() < 1e-3, "{}", u1 - u0);
+    assert!((frame_at(u0 + 0.01) - (l0 + 0.1 - 0.0625 + 0.01) * 48_000.0).abs() <= 1.0);
+}
+
+/// Returns the session and its scratch folder, which must outlive it.
+fn recorded_take_delete(bpm: f64, late: Option<Time>) -> (Session, Scratch) {
+    let (mut s, dir) = recorded_stack(bpm, late);
     let clips = recorded_clips(&s);
     assert!(clips.len() >= 3, "{} takes", clips.len());
-    let before: Vec<(Id, (f64, f64))> = clips
+    // Seconds from the start of the pass to where each take starts.
+    let pass_start = clips.iter().map(|c| c.start).min().unwrap();
+    let lead = |c: &peel_document::Clip| (c.start - pass_start).as_f64() * 60.0 / bpm;
+    let before: Vec<(Id, (f64, f64), Time, f64)> = clips
         .iter()
-        .map(|c| (c.id, s.clip_file_window(c.id).unwrap()))
+        .map(|c| (c.id, s.clip_file_window(c.id).unwrap(), c.start, lead(c)))
         .collect();
-    let (first, (w0, _)) = before[0];
     // Selections that start or end exactly at a pass's edges, where the
     // rounded pass windows may touch their neighbours.
-    for (id, (x0, x1)) in &before {
+    for (id, (x0, x1), _, _) in &before {
         for sel in [(*x0, x0 + 0.05), (x1 - 0.05, *x1)] {
             if x1 - x0 > 0.1 {
                 assert_eq!(
@@ -1101,9 +1207,11 @@ fn recorded_take_delete(bpm: f64) {
             }
         }
     }
+    // Cut 0.1 s to 0.2 s into the pass, on a take that starts with it.
+    let &(full, (w0, _), _, _) = before.iter().find(|b| b.3 == 0.0).unwrap();
     let cut = (w0 + 0.1, w0 + 0.2);
-    assert_eq!(s.cut_refusal(first, cut, crate::AudioEdit::Delete), None);
-    s.edit_audio(first, Some(cut), crate::AudioEdit::Delete)
+    assert_eq!(s.cut_refusal(full, cut, crate::AudioEdit::Delete), None);
+    s.edit_audio(full, Some(cut), crate::AudioEdit::Delete)
         .unwrap();
     wait(&mut s, "the delete", |s| !s.audio_edit_busy());
     assert_eq!(s.doc.undo_label(), Some("Delete audio"));
@@ -1113,24 +1221,26 @@ fn recorded_take_delete(bpm: f64) {
     // Each sample of the ramp names the frame it was recorded at.
     let frame_at =
         |t: f64| (f64::from(buf.channels[0][(t * 48_000.0).round() as usize]) / 1e-5).round();
-    for (id, (x0, x1)) in &before {
+    for (id, (x0, x1), start, lead) in &before {
         let c = after.iter().find(|c| c.id == *id).unwrap();
-        assert_eq!(c.start, after[0].start, "the takes start together");
+        assert_eq!(c.start, *start, "the takes stay where they were");
         let (u0, u1) = s.clip_file_window(*id).unwrap();
         let lost = (x1 - x0) - (u1 - u0);
-        let want = (x1 - x0).min(0.2) - 0.1;
+        // The part of the cut, in pass time, this take covers.
+        let want = (lead + (x1 - x0)).min(0.2) - lead.max(0.1);
         assert!(
             (lost - want.max(0.0)).abs() < 1e-3,
             "lost {lost}, want {want}"
         );
-        if x1 - x0 > 0.3 {
-            assert!((frame_at(u0 + 0.05) - (x0 + 0.05) * 48_000.0).abs() <= 1.0);
+        if x1 - x0 > 0.3 && *lead < 0.05 {
+            assert!((frame_at(u0 + 0.05 - lead) - (x0 + 0.05 - lead) * 48_000.0).abs() <= 1.0);
             assert!(
-                (frame_at(u0 + 0.15) - (x0 + 0.25) * 48_000.0).abs() <= 1.0,
+                (frame_at(u0 + 0.15 - lead) - (x0 + 0.25 - lead) * 48_000.0).abs() <= 1.0,
                 "after the cut, the pass plays on from where the cut ended"
             );
         }
     }
+    (s, dir)
 }
 
 #[test]

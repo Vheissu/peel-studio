@@ -1355,6 +1355,7 @@ impl Engine {
                     self.cut_audio(seg_end);
                     self.transport.playing = false;
                     self.transport.position = self.plan.length_beats;
+                    self.telemetry.ends.fetch_add(1, Ordering::Relaxed);
                     break;
                 }
             }

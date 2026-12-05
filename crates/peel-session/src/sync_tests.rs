@@ -90,6 +90,25 @@ fn play_restarts_a_playhead_left_past_the_end() {
 }
 
 #[test]
+fn an_end_reached_between_two_ticks_still_stops_playback() {
+    let mut s = Session::new_silent(template::beat_and_melody());
+    s.set_mode(PlayMode::Song);
+    s.set_looping(false);
+    let end = s.play_end();
+    s.seek(end - 0.05);
+    wait_for(&mut s, "the seek", |s| s.position() > 0.0);
+    s.play();
+    // A busy machine: no tick until the engine has started and finished.
+    let start = std::time::Instant::now();
+    while s.engine.telemetry().ends.load(Ordering::Relaxed) == 0 {
+        assert!(start.elapsed().as_secs() < 5, "the song never ended");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    s.tick();
+    assert!(!s.is_playing());
+}
+
+#[test]
 fn a_song_that_reaches_its_end_is_no_longer_playing() {
     let mut s = Session::new_silent(template::beat_and_melody());
     s.set_mode(PlayMode::Song);
