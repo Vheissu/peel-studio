@@ -50,6 +50,9 @@ pub(crate) struct Expression {
     keys: [f32; 128],
     /// Bend and pressure need sending again (after a restart).
     pending: bool,
+    /// Bend or pressure has been sent, so a restart sends it again. Until
+    /// then the plugin's own values are left alone.
+    touched: bool,
     pub(crate) map: Mapping,
 }
 
@@ -62,7 +65,8 @@ impl Expression {
             range: 2.0,
             pressure: 0.0,
             keys: [0.0; 128],
-            pending: true,
+            pending: false,
+            touched: false,
             map,
         }
     }
@@ -70,7 +74,7 @@ impl Expression {
     /// Sends bend and pressure again with the next block, as after the
     /// plugin was restarted.
     pub(crate) fn replay(&mut self) {
-        self.pending = true;
+        self.pending = self.touched;
     }
 
     /// The parameter values channel bend and pressure come to.
@@ -109,6 +113,8 @@ impl Vst3Device {
     pub(super) fn note_on(&mut self, offset: u32, key: u8, velocity: f32, voice: u32) {
         let key = key.min(127);
         let id = note_id(voice);
+        // An id still sounding (which the engine never sends) or the slot
+        // taken from the oldest note when all are in use: that note ends.
         let x = &mut self.expression;
         let slot = x
             .voice(id)
@@ -118,6 +124,11 @@ impl Vst3Device {
                 x.next = (x.next + 1) % MAX_VOICES;
                 s
             });
+        let old = x.voices[slot];
+        if old.on {
+            self.push_note_off(offset, old.key, 0.0, old.id);
+        }
+        let x = &mut self.expression;
         x.voices[slot] = Voice {
             id,
             key,
@@ -188,18 +199,20 @@ impl Vst3Device {
         for v in x.voices.iter_mut() {
             v.explicit = false;
         }
-        x.pending = true;
+        x.pending = x.touched;
     }
 
-    fn bend_param(&self, offset: u32) {
+    fn bend_param(&mut self, offset: u32) {
         if let Some(id) = self.expression.map.bend {
+            self.expression.touched = true;
             self.in_changes
                 .add(id, offset as i32, self.expression.bend_norm());
         }
     }
 
-    fn pressure_param(&self, offset: u32) {
+    fn pressure_param(&mut self, offset: u32) {
         if let Some(id) = self.expression.map.pressure {
+            self.expression.touched = true;
             self.in_changes
                 .add(id, offset as i32, f64::from(self.expression.pressure));
         }
