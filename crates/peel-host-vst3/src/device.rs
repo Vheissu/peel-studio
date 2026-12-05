@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use peel_dsp::{
     Device, DeviceDescriptor, DeviceEvent, DeviceKind, EventKind, ParamId, ProcessContext,
@@ -14,6 +14,9 @@ use vst3::{ComPtr, ComWrapper, Interface};
 use crate::com::{ComponentHandler, EventList, MemoryStream, ParamChanges, host_context};
 use crate::descriptor::{self, DescriptorSpec, ParamSpec};
 use crate::error::Vst3Error;
+use crate::gui::{
+    Editor, PlugFrame, Vst3GuiSize, Vst3Window, platform_type, unpack_size, window_type,
+};
 use crate::info::Vst3PluginInfo;
 use crate::module::Module;
 use crate::uid::tuid_of;
@@ -74,6 +77,8 @@ pub(crate) struct Shared {
     restart: AtomicI32,
     /// The controller changed a value itself since the last idle.
     edited: AtomicBool,
+    /// The size the editor last asked for, packed; 0 when none.
+    pub(crate) gui_resize: AtomicU64,
 }
 
 impl Shared {
@@ -109,6 +114,10 @@ struct Instance {
     /// Held for every main-thread call into the plugin.
     main: Mutex<()>,
     active: AtomicBool,
+    /// The open editor. Taken before `main` when both are held.
+    editor: Mutex<Option<Editor>>,
+    /// Whether the controller has an editor for this platform, asked once.
+    has_editor: OnceLock<bool>,
     // Dropped last: the objects above live in it.
     _module: Arc<Module>,
 }
@@ -186,6 +195,15 @@ impl Instance {
 
 impl Drop for Instance {
     fn drop(&mut self) {
+        // The editor goes before anything it could reach.
+        if let Some(editor) = self
+            .editor
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            editor.close();
+        }
         self.stop();
         unsafe {
             if let Some((a, b)) = &self.points {
@@ -402,6 +420,7 @@ impl Vst3Device {
             to_processor: AtomicBool::new(false),
             restart: AtomicI32::new(0),
             edited: AtomicBool::new(false),
+            gui_resize: AtomicU64::new(0),
         });
         let handler = ComWrapper::new(ComponentHandler {
             shared: shared.clone(),
@@ -437,6 +456,8 @@ impl Vst3Device {
             _host: host,
             main: Mutex::new(()),
             active: AtomicBool::new(false),
+            editor: Mutex::new(None),
+            has_editor: OnceLock::new(),
             _module: module,
         });
         let (in_channels, out_channels) = arrange(&inst);
@@ -932,6 +953,9 @@ pub struct Vst3Idle {
     /// It has changes to save.
     pub state_dirty: bool,
     pub latency_changed: bool,
+    /// The editor asked for its window to be this size (in the units of
+    /// [`Vst3GuiSize`]) and has taken it; resize the window to match.
+    pub gui_resize: Option<(u32, u32)>,
 }
 
 /// The main-thread side of a [`Vst3Device`]: its controller, state and
@@ -995,6 +1019,7 @@ impl Vst3Handle {
             out.params_changed = true;
             out.state_dirty = true;
         }
+        out.gui_resize = unpack_size(self.shared.gui_resize.swap(0, Ordering::AcqRel));
         out
     }
 
@@ -1020,6 +1045,111 @@ impl Vst3Handle {
         self.inst.load_state(data)?;
         self.refresh();
         Ok(())
+    }
+
+    fn editor(&self) -> MutexGuard<'_, Option<Editor>> {
+        self.inst
+            .editor
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether the plugin has an editor that can embed here. Asked of it
+    /// once, by creating a view and letting it go.
+    pub fn has_editor(&self) -> bool {
+        *self.inst.has_editor.get_or_init(|| {
+            let Some(kind) = platform_type() else {
+                return false;
+            };
+            let _main = self.inst.lock();
+            let view = unsafe { self.inst.controller.createView(ViewType::kEditor) };
+            match unsafe { ComPtr::from_raw(view) } {
+                Some(view) => unsafe { view.isPlatformTypeSupported(kind.as_ptr()) == kResultTrue },
+                None => false,
+            }
+        })
+    }
+
+    /// Opens the plugin's editor in `parent`. `scale` is the display's
+    /// pixels per point, which the editor is told on Windows.
+    pub fn open_editor(&self, parent: Vst3Window, scale: f64) -> Result<Vst3GuiSize, Vst3Error> {
+        let fail = |what: &str| Vst3Error::Plugin {
+            name: self.inst.name.clone(),
+            what: what.to_string(),
+        };
+        let mut editor = self.editor();
+        if editor.is_some() {
+            return Err(fail("its window is already open"));
+        }
+        let (kind, native) = window_type(parent);
+        let _main = self.inst.lock();
+        let view = unsafe { self.inst.controller.createView(ViewType::kEditor) };
+        let view = unsafe { ComPtr::<IPlugView>::from_raw(view) }
+            .ok_or_else(|| fail("it has no window"))?;
+        unsafe {
+            if view.isPlatformTypeSupported(kind.as_ptr()) != kResultTrue {
+                return Err(fail("its window cannot embed here"));
+            }
+            let frame = ComWrapper::new(PlugFrame {
+                shared: self.shared.clone(),
+            });
+            let frame_ptr = frame.as_com_ref::<IPlugFrame>().expect("a frame").as_ptr();
+            view.setFrame(frame_ptr);
+            if !cfg!(target_os = "macos")
+                && let Some(scaled) = view.cast::<IPlugViewContentScaleSupport>()
+            {
+                scaled.setContentScaleFactor(scale as f32);
+            }
+            if view.attached(native, kind.as_ptr()) != kResultOk {
+                view.setFrame(std::ptr::null_mut());
+                return Err(fail("it could not attach to the window"));
+            }
+            let open = Editor {
+                view,
+                _frame: frame,
+            };
+            let Some((width, height)) = open.size() else {
+                open.close();
+                return Err(fail("it did not give its window a size"));
+            };
+            let resizable = open.resizable();
+            // A size asked for while attaching is the one just read.
+            self.shared.gui_resize.store(0, Ordering::Release);
+            *editor = Some(open);
+            Ok(Vst3GuiSize {
+                width,
+                height,
+                resizable,
+            })
+        }
+    }
+
+    /// Closes the editor, if open. Call this before its window goes.
+    pub fn close_editor(&self) {
+        let mut editor = self.editor();
+        if let Some(open) = editor.take() {
+            let _main = self.inst.lock();
+            open.close();
+        }
+    }
+
+    pub fn editor_is_open(&self) -> bool {
+        self.editor().is_some()
+    }
+
+    /// Fits the editor to `width` × `height` as far as it allows and
+    /// returns the size it took, or `None` when it cannot be resized.
+    pub fn set_editor_size(&self, width: u32, height: u32) -> Option<(u32, u32)> {
+        let editor = self.editor();
+        let _main = self.inst.lock();
+        editor.as_ref()?.set_size(width, height)
+    }
+
+    /// The editor's current size, while open.
+    pub fn editor_size(&self) -> Option<(u32, u32)> {
+        let editor = self.editor();
+        let _main = self.inst.lock();
+        editor.as_ref()?.size()
     }
 
     /// Identifies the instance, so two handles can be told apart.

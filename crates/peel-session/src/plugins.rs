@@ -16,8 +16,11 @@ use std::time::Duration;
 use base64::Engine as _;
 use peel_document::{DeviceInstance, Id};
 use peel_dsp::Device;
-use peel_host_clap::{ClapDevice, ClapHandle, ClapPluginInfo, ClapRole, ScanCache, ScanFailure};
-use peel_host_vst3::{Vst3Device, Vst3Handle, Vst3PluginInfo};
+use peel_host_clap::{
+    ClapDevice, ClapGuiSize, ClapGuiSupport, ClapHandle, ClapPluginInfo, ClapRole, ClapWindow,
+    ScanCache, ScanFailure,
+};
+use peel_host_vst3::{Vst3Device, Vst3Handle, Vst3PluginInfo, Vst3Window};
 
 /// What one background scan found.
 struct ScanOutcome {
@@ -259,14 +262,6 @@ pub enum PluginHandle {
 }
 
 impl PluginHandle {
-    /// The CLAP instance, for its window.
-    pub fn clap(&self) -> Option<&ClapHandle> {
-        match self {
-            PluginHandle::Clap(h) => Some(h),
-            PluginHandle::Vst3(_) => None,
-        }
-    }
-
     pub fn descriptor(&self) -> &'static peel_dsp::DeviceDescriptor {
         match self {
             PluginHandle::Clap(h) => h.descriptor(),
@@ -306,9 +301,87 @@ impl PluginHandle {
                     params_changed: r.params_changed,
                     state_dirty: r.state_dirty,
                     latency_changed: r.latency_changed,
+                    gui_resize: r.gui_resize,
                     ..Default::default()
                 }
             }
+        }
+    }
+
+    /// Identifies the instance, so a new one at a freed address is never
+    /// taken for an old one (together with the descriptor).
+    pub fn instance_key(&self) -> usize {
+        match self {
+            PluginHandle::Clap(h) => h.instance_key(),
+            PluginHandle::Vst3(h) => h.instance_key(),
+        }
+    }
+
+    /// How the plugin can show its own window here. VST3 editors only
+    /// embed, and only on macOS and Windows.
+    pub fn window_support(&self) -> ClapGuiSupport {
+        match self {
+            PluginHandle::Clap(h) => h.gui_support(),
+            PluginHandle::Vst3(h) => ClapGuiSupport {
+                embedded: h.has_editor(),
+                floating: false,
+            },
+        }
+    }
+
+    /// Opens the plugin's window: embedded in `parent`, or floating when
+    /// `parent` is `None` (CLAP only).
+    pub fn open_window(
+        &self,
+        parent: Option<ClapWindow>,
+        scale: f64,
+        title: &str,
+    ) -> Result<ClapGuiSize, String> {
+        match self {
+            PluginHandle::Clap(h) => h.open_gui(parent, scale, title).map_err(|e| e.to_string()),
+            PluginHandle::Vst3(h) => {
+                let parent = match parent {
+                    Some(ClapWindow::Cocoa(v)) => Vst3Window::Cocoa(v),
+                    Some(ClapWindow::Win32(v)) => Vst3Window::Win32(v),
+                    Some(ClapWindow::X11(_)) => {
+                        return Err("VST3 windows are not supported on Linux yet".into());
+                    }
+                    None => return Err("it cannot open a window of its own".into()),
+                };
+                let size = h.open_editor(parent, scale).map_err(|e| e.to_string())?;
+                Ok(ClapGuiSize {
+                    width: size.width,
+                    height: size.height,
+                    resizable: size.resizable,
+                    floating: false,
+                })
+            }
+        }
+    }
+
+    /// Closes the plugin's window, if open. Call this before the parent
+    /// window goes.
+    pub fn close_window(&self) {
+        match self {
+            PluginHandle::Clap(h) => h.close_gui(),
+            PluginHandle::Vst3(h) => h.close_editor(),
+        }
+    }
+
+    /// Fits an embedded window to `width` × `height` as far as the plugin
+    /// allows; the size it took, or `None` when it cannot be resized.
+    pub fn set_window_size(&self, width: u32, height: u32) -> Option<(u32, u32)> {
+        match self {
+            PluginHandle::Clap(h) => h.set_gui_size(width, height),
+            PluginHandle::Vst3(h) => h.set_editor_size(width, height),
+        }
+    }
+
+    /// The window's current size, while open.
+    pub fn window_size(&self) -> Option<(u32, u32)> {
+        match self {
+            PluginHandle::Clap(h) => h.gui_size(),
+            PluginHandle::Vst3(h) => h.editor_size(),
         }
     }
 

@@ -227,3 +227,45 @@ fn a_vst3_instrument_plays_its_channel_in_exports() {
     assert!(rms(&none) < 1e-4, "{}", rms(&none));
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+#[cfg(any(target_os = "macos", windows))]
+fn a_vst3_editor_opens_and_its_resizes_reach_the_window() {
+    use peel_host_clap::ClapWindow;
+    let (mut s, dev) = session_with_gain(0.5);
+    let handle = s.plugin_handle(dev).expect("loaded").clone();
+    let support = handle.window_support();
+    assert!(support.embedded && !support.floating);
+    assert!(
+        handle.open_window(None, 1.0, "Gain").is_err(),
+        "VST3 editors only embed"
+    );
+    let view = std::ptr::NonNull::<u8>::dangling().as_ptr().cast();
+    let parent = if cfg!(windows) {
+        ClapWindow::Win32(view)
+    } else {
+        ClapWindow::Cocoa(view)
+    };
+    let size = handle.open_window(Some(parent), 1.0, "Gain").expect("open");
+    assert_eq!((size.width, size.height, size.floating), (420, 320, false));
+    // The editor resizes itself (the test plugin does at a gain of 0.625).
+    s.set_param(dev, "0", 0.625, 1);
+    s.doc.end_gesture();
+    s.play();
+    let mut events = Vec::new();
+    let start = Instant::now();
+    while events.is_empty() && start.elapsed() < Duration::from_secs(10) {
+        s.tick();
+        events.extend(s.take_plugin_window_events());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    s.stop();
+    assert!(
+        events
+            .iter()
+            .any(|(d, e)| *d == dev && *e == peel_session::PluginWindowEvent::Resize(600, 400)),
+        "{events:?}"
+    );
+    handle.close_window();
+    assert_eq!(handle.window_size(), None);
+}

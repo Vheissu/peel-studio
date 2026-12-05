@@ -606,11 +606,6 @@ impl Session {
         self.plugins.handle(device)
     }
 
-    /// The live CLAP instance for device `id`, for its window.
-    pub fn clap_handle(&self, device: Id) -> Option<&peel_host_clap::ClapHandle> {
-        self.plugins.handle(device)?.clap()
-    }
-
     /// What plugins asked of their windows since the last call.
     pub fn take_plugin_window_events(&mut self) -> Vec<(Id, PluginWindowEvent)> {
         self.plugins.take_gui_events()

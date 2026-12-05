@@ -166,3 +166,49 @@ fn all_notes_off_lets_go_of_every_held_key() {
     let (l, _) = run(&mut dev, &[all_off], 0.0);
     assert!(l.iter().all(|v| *v == 0.0), "a note kept playing");
 }
+
+/// A stand-in for a native view: the test plugin never draws into it.
+fn fake_window() -> peel_host_vst3::Vst3Window {
+    let p = std::ptr::NonNull::<u8>::dangling().as_ptr().cast();
+    if cfg!(windows) {
+        peel_host_vst3::Vst3Window::Win32(p)
+    } else {
+        peel_host_vst3::Vst3Window::Cocoa(p)
+    }
+}
+
+#[test]
+#[cfg(any(target_os = "macos", windows))]
+fn an_editor_opens_resizes_and_closes_before_its_plugin() {
+    let sine = Vst3Device::load(info("Peel Test Sine"), SR, BLOCK).expect("load");
+    assert!(!sine.handle().has_editor(), "the sine has no editor");
+
+    let mut dev = Vst3Device::load(info("Peel Test Gain"), SR, BLOCK).expect("load");
+    let handle = dev.handle();
+    assert!(handle.has_editor());
+    assert!(!handle.editor_is_open());
+    let size = handle.open_editor(fake_window(), 2.0).expect("open");
+    // The size it asked for while attaching, not the one it had before.
+    assert_eq!((size.width, size.height, size.resizable), (420, 320, true));
+    assert_eq!(handle.idle().gui_resize, None, "already taken");
+    assert!(handle.open_editor(fake_window(), 2.0).is_err(), "open once");
+
+    // The user drags the window: the editor keeps within its limits.
+    assert_eq!(handle.set_editor_size(1000, 100), Some((800, 150)));
+    assert_eq!(handle.editor_size(), Some((800, 150)));
+
+    // The editor resizes itself; the window is told on the next idle.
+    dev.set_param(0, 0.625);
+    assert_eq!(handle.idle().gui_resize, Some((600, 400)));
+    assert_eq!(handle.editor_size(), Some((600, 400)));
+    assert_eq!(handle.idle().gui_resize, None);
+
+    handle.close_editor();
+    assert!(!handle.editor_is_open());
+    assert_eq!(handle.editor_size(), None);
+    handle.open_editor(fake_window(), 1.0).expect("opens again");
+    // Dropping the plugin with its editor open closes the editor first; the
+    // test plugin aborts otherwise.
+    drop(handle);
+    drop(dev);
+}

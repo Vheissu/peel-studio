@@ -136,8 +136,9 @@ the button.
 
 VST3 instruments and effects expose their parameters (hidden and read-only
 ones are left out, and stepped ones become choices) and save their full
-state. Their own windows do not open yet. A change the plugin makes itself
-reaches its control and the project as for CLAP.
+state. **Open window** shows their own editor as for CLAP, on macOS and
+Windows (not yet on Linux); VST3 editors always embed. A change the plugin
+makes itself reaches its control and the project as for CLAP.
 
 ## Drums
 

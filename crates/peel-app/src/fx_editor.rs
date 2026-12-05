@@ -367,7 +367,7 @@ fn generic(
     if dev.type_id == "peel.fx.resonator" {
         resonator_notes(ui, &mut top, dev, desc);
     }
-    if dev.type_id.starts_with("clap:") {
+    if peel_session::PluginFormat::of(&dev.type_id).is_some() {
         crate::plugin_windows::header_button(ui, &mut top, dev.id, s, &mut ws.plugin_windows);
     }
     ui.text(top, desc.name, t.heading, t.text, Align::Start);

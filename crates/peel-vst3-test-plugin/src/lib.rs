@@ -14,6 +14,13 @@
 //! 0.875, makes the controller change the gain itself (to 0.125 or 0.375),
 //! as its window would.
 //!
+//! Peel Test Gain has an editor view that draws nothing. It asks to be
+//! 420 × 320 once attached (and 600 × 400 when the host sets the gain to
+//! 0.625 while it is open, as a plugin's own resize handle would), resizes within 200 × 150 to 800 × 600, and
+//! aborts the process if it is released while attached or its controller
+//! is terminated while it is open, so a host that tears down in the wrong
+//! order fails its tests.
+//!
 //! Setting `PEEL_VST3_TEST_CRASH` makes the factory abort, for testing
 //! scans in a child process.
 
@@ -29,7 +36,9 @@
 )]
 
 use std::cell::Cell;
+use std::ffi::CStr;
 use std::ffi::{CString, c_char, c_void};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::{ptr, slice};
 
@@ -498,6 +507,136 @@ struct Controller {
     connected: Cell<bool>,
     handler: Cell<Option<ComPtr<IComponentHandler>>>,
     params: bool,
+    /// Editor views attached now.
+    views: Rc<Cell<u32>>,
+    /// The attached editor and its frame.
+    open: Rc<Cell<Option<(ComPtr<IPlugFrame>, *mut IPlugView)>>>,
+}
+
+/// Asks the host, through the open editor's frame, to make it `w` × `h`.
+fn ask_resize(frame: &ComPtr<IPlugFrame>, view: *mut IPlugView, w: i32, h: i32) {
+    let mut r = ViewRect {
+        left: 0,
+        top: 0,
+        right: w,
+        bottom: h,
+    };
+    unsafe { frame.resizeView(view, &mut r) };
+}
+
+/// The editor: no drawing, just the size and teardown rules.
+struct TestView {
+    frame: Cell<Option<ComPtr<IPlugFrame>>>,
+    size: Cell<(i32, i32)>,
+    attached: Cell<bool>,
+    views: Rc<Cell<u32>>,
+    open: Rc<Cell<Option<(ComPtr<IPlugFrame>, *mut IPlugView)>>>,
+    /// Itself as the host sees it, for `resizeView`.
+    this: Cell<*mut IPlugView>,
+}
+
+impl Class for TestView {
+    type Interfaces = (IPlugView,);
+}
+
+impl Drop for TestView {
+    fn drop(&mut self) {
+        if self.attached.get() {
+            eprintln!("Peel Test Gain: the editor was released while attached");
+            std::process::abort();
+        }
+    }
+}
+
+fn platform_view(kind: FIDString) -> bool {
+    if kind.is_null() {
+        return false;
+    }
+    let kind = unsafe { CStr::from_ptr(kind) };
+    (cfg!(target_os = "macos") && kind == c"NSView") || (cfg!(windows) && kind == c"HWND")
+}
+
+impl IPlugViewTrait for TestView {
+    unsafe fn isPlatformTypeSupported(&self, kind: FIDString) -> tresult {
+        if platform_view(kind) {
+            kResultTrue
+        } else {
+            kResultFalse
+        }
+    }
+    unsafe fn attached(&self, parent: *mut c_void, kind: FIDString) -> tresult {
+        if parent.is_null() || !platform_view(kind) || self.attached.get() {
+            return kInvalidArgument;
+        }
+        self.attached.set(true);
+        self.views.set(self.views.get() + 1);
+        // Size itself once it has a window, as many editors do.
+        let frame = self.frame.take();
+        if let Some(f) = &frame {
+            ask_resize(f, self.this.get(), 420, 320);
+            self.open.set(Some((f.clone(), self.this.get())));
+        }
+        self.frame.set(frame);
+        kResultOk
+    }
+    unsafe fn removed(&self) -> tresult {
+        if !self.attached.replace(false) {
+            return kResultFalse;
+        }
+        self.views.set(self.views.get() - 1);
+        self.open.set(None);
+        kResultOk
+    }
+    unsafe fn onWheel(&self, _distance: f32) -> tresult {
+        kResultFalse
+    }
+    unsafe fn onKeyDown(&self, _key: char16, _code: int16, _modifiers: int16) -> tresult {
+        kResultFalse
+    }
+    unsafe fn onKeyUp(&self, _key: char16, _code: int16, _modifiers: int16) -> tresult {
+        kResultFalse
+    }
+    unsafe fn getSize(&self, size: *mut ViewRect) -> tresult {
+        let Some(size) = (unsafe { size.as_mut() }) else {
+            return kInvalidArgument;
+        };
+        let (w, h) = self.size.get();
+        *size = ViewRect {
+            left: 0,
+            top: 0,
+            right: w,
+            bottom: h,
+        };
+        kResultOk
+    }
+    unsafe fn onSize(&self, size: *mut ViewRect) -> tresult {
+        let Some(r) = (unsafe { size.as_ref() }) else {
+            return kInvalidArgument;
+        };
+        self.size.set((r.right - r.left, r.bottom - r.top));
+        kResultOk
+    }
+    unsafe fn onFocus(&self, _state: TBool) -> tresult {
+        kResultOk
+    }
+    unsafe fn setFrame(&self, frame: *mut IPlugFrame) -> tresult {
+        self.frame
+            .set(unsafe { ComRef::from_raw(frame) }.map(|f| f.to_com_ptr()));
+        kResultOk
+    }
+    unsafe fn canResize(&self) -> tresult {
+        kResultTrue
+    }
+    unsafe fn checkSizeConstraint(&self, rect: *mut ViewRect) -> tresult {
+        let Some(r) = (unsafe { rect.as_mut() }) else {
+            return kInvalidArgument;
+        };
+        let w = (r.right - r.left).clamp(200, 800);
+        let h = (r.bottom - r.top).clamp(150, 600);
+        r.right = r.left + w;
+        r.bottom = r.top + h;
+        kResultOk
+    }
 }
 
 impl Controller {
@@ -525,6 +664,10 @@ impl IPluginBaseTrait for Controller {
         kResultOk
     }
     unsafe fn terminate(&self) -> tresult {
+        if self.views.get() > 0 {
+            eprintln!("Peel Test Gain: the controller was terminated with its editor open");
+            std::process::abort();
+        }
         self.handler.set(None);
         kResultOk
     }
@@ -634,6 +777,13 @@ impl IEditControllerTrait for Controller {
             unsafe { self.edit(0.375) };
             return kResultOk;
         }
+        if id == GAIN && value == 0.625 {
+            let open = self.open.take();
+            if let Some((frame, view)) = &open {
+                ask_resize(frame, *view, 600, 400);
+            }
+            self.open.set(open);
+        }
         match id {
             GAIN => self.gain.set(value),
             HIDDEN => self.hidden.set(value),
@@ -646,8 +796,22 @@ impl IEditControllerTrait for Controller {
             .set(unsafe { ComRef::from_raw(handler) }.map(|h| h.to_com_ptr()));
         kResultOk
     }
-    unsafe fn createView(&self, _name: *const c_char) -> *mut IPlugView {
-        ptr::null_mut()
+    unsafe fn createView(&self, name: *const c_char) -> *mut IPlugView {
+        let editor = !name.is_null() && unsafe { CStr::from_ptr(name) } == c"editor";
+        if !self.params || !editor {
+            return ptr::null_mut();
+        }
+        let view = ComWrapper::new(TestView {
+            frame: Cell::new(None),
+            size: Cell::new((300, 200)),
+            attached: Cell::new(false),
+            views: self.views.clone(),
+            open: self.open.clone(),
+            this: Cell::new(ptr::null_mut()),
+        });
+        let ptr = view.to_com_ptr::<IPlugView>().expect("a view");
+        view.this.set(ptr.as_ptr());
+        ptr.into_raw()
     }
 }
 
@@ -721,6 +885,8 @@ impl IPluginFactoryTrait for Factory {
             connected: Cell::new(false),
             handler: Cell::new(None),
             params,
+            views: Rc::new(Cell::new(0)),
+            open: Rc::new(Cell::new(None)),
         };
         let instance = match cid {
             GAIN_PROCESSOR => ComWrapper::new(GainProcessor {

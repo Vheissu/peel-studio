@@ -8,8 +8,8 @@
 use peel_document::Id;
 use std::collections::HashMap;
 
-use peel_host_clap::{ClapGuiSupport, ClapHandle, ClapWindow};
-use peel_session::{PluginWindowEvent, Session};
+use peel_host_clap::{ClapGuiSupport, ClapWindow};
+use peel_session::{PluginHandle, PluginWindowEvent, Session};
 use peel_ui::{ChildEvent, ChildSize, NativeView, WindowControl};
 
 /// The size a window opens at before the plugin says its own.
@@ -31,7 +31,7 @@ const WAIT_FRAMES: u32 = 60;
 
 struct Entry {
     device: Id,
-    handle: ClapHandle,
+    handle: PluginHandle,
     title: String,
     state: State,
 }
@@ -54,7 +54,7 @@ fn key(device: Id) -> u64 {
 }
 
 /// The size of a plugin window in toolkit units: points on macOS, where
-/// CLAP sizes are points, physical pixels elsewhere.
+/// CLAP and VST3 sizes are points, physical pixels elsewhere.
 fn child_size(w: u32, h: u32) -> ChildSize {
     ChildSize {
         width: f64::from(w),
@@ -81,7 +81,7 @@ impl PluginWindows {
     }
 
     /// How `handle`'s plugin can show its window, asked of it once.
-    pub fn support_of(&mut self, handle: &ClapHandle) -> ClapGuiSupport {
+    pub fn support_of(&mut self, handle: &PluginHandle) -> ClapGuiSupport {
         if self.support.len() > 256 {
             self.support.clear();
         }
@@ -91,7 +91,7 @@ impl PluginWindows {
                 handle.instance_key(),
                 std::ptr::from_ref(handle.descriptor()) as usize,
             ))
-            .or_insert_with(|| handle.gui_support())
+            .or_insert_with(|| handle.window_support())
     }
 
     /// Some window is open or on its way.
@@ -112,7 +112,7 @@ impl PluginWindows {
             .open
             .iter()
             .filter(|e| {
-                s.clap_handle(e.device).map(ClapHandle::instance_key)
+                s.plugin_handle(e.device).map(PluginHandle::instance_key)
                     != Some(e.handle.instance_key())
             })
             .map(|e| e.device)
@@ -188,7 +188,10 @@ impl PluginWindows {
                 continue;
             };
             let e = &mut self.open[i];
-            match e.handle.open_gui(Some(clap_window(view)), scale, &e.title) {
+            match e
+                .handle
+                .open_window(Some(clap_window(view)), scale, &e.title)
+            {
                 Ok(size) => {
                     log::info!(
                         "opened the window of {}: {} x {}{}",
@@ -222,11 +225,11 @@ impl PluginWindows {
             win.show_child(key(device));
             return;
         }
-        let Some(handle) = s.clap_handle(device).cloned() else {
+        let Some(handle) = s.plugin_handle(device).cloned() else {
             s.notify("The plugin is not loaded, so it has no window", true);
             return;
         };
-        let title = handle.info().name.clone();
+        let title = handle.name().to_string();
         let support = self.support_of(&handle);
         if support.embedded {
             win.open_child(
@@ -246,7 +249,7 @@ impl PluginWindows {
                 state: State::Waiting(0),
             });
         } else if support.floating {
-            match handle.open_gui(None, 1.0, &title) {
+            match handle.open_window(None, 1.0, &title) {
                 Ok(_) => self.open.push(Entry {
                     device,
                     handle,
@@ -269,7 +272,7 @@ impl PluginWindows {
         let State::Embedded { resizable, scale } = e.state else {
             return;
         };
-        // CLAP sizes are points on macOS.
+        // Plugin sizes are points on macOS.
         let (pw, ph) = if cfg!(target_os = "macos") {
             (
                 (f64::from(w) / scale).round() as u32,
@@ -279,11 +282,11 @@ impl PluginWindows {
             (w, h)
         };
         let took = if resizable {
-            e.handle.set_gui_size(pw, ph)
+            e.handle.set_window_size(pw, ph)
         } else {
             None
         };
-        match took.or_else(|| e.handle.gui_size()) {
+        match took.or_else(|| e.handle.window_size()) {
             Some((tw, th)) if tw.abs_diff(pw) > 1 || th.abs_diff(ph) > 1 => {
                 win.resize_child(k, child_size(tw, th));
             }
@@ -309,7 +312,7 @@ impl Drop for Entry {
     // However the entry goes, the editor closes before its window and its
     // plugin can.
     fn drop(&mut self) {
-        self.handle.close_gui();
+        self.handle.close_window();
     }
 }
 
@@ -323,16 +326,7 @@ pub fn header_button(
     windows: &mut PluginWindows,
 ) {
     let t = ui.theme.clone();
-    let Some(handle) = s.clap_handle(device) else {
-        if s.plugin_handle(device).is_some() {
-            ui.text(
-                top.cut_right(220.0),
-                "VST3 windows are not supported yet",
-                t.caption,
-                t.text_faint,
-                peel_ui::Align::End,
-            );
-        }
+    let Some(handle) = s.plugin_handle(device) else {
         return;
     };
     if !windows.support_of(handle).any() {
@@ -370,7 +364,7 @@ pub fn header_icon(
     windows: &mut PluginWindows,
 ) {
     if !s
-        .clap_handle(device)
+        .plugin_handle(device)
         .is_some_and(|h| windows.support_of(h).any())
     {
         return;
