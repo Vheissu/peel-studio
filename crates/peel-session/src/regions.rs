@@ -345,83 +345,63 @@ impl Session {
         if paths.len() < 2 {
             return Err("Choose two or more audio files".into());
         }
-        if self.instrument_wait.is_some() {
-            return Err("Still finding the last regions' pitches".into());
+        if self.instrument_busy() {
+            return Err("Still making the last instrument".into());
         }
-        let mut bufs = Vec::new();
-        for path in paths {
-            let b = peel_media::decode_file(path)
-                .map_err(|e| format!("Could not read {}: {e}", path.display()))?;
-            let name = path
-                .file_stem()
-                .map_or_else(|| "Note".into(), |s| s.to_string_lossy().into_owned());
-            bufs.push((name, b));
-        }
-        let rate = bufs[0].1.sample_rate;
-        let chans = bufs
-            .iter()
-            .map(|(_, b)| b.channels.len())
-            .max()
-            .unwrap_or(1)
-            .max(1);
-        let gap = (f64::from(rate) * JOIN_GAP_S) as usize;
-        let mut out: Vec<Vec<f32>> = vec![Vec::new(); chans];
-        let mut regions = Vec::new();
-        for (name, b) in &bufs {
-            let b = if b.sample_rate == rate {
-                b.clone()
-            } else {
-                peel_media::resample(b, rate)
-            };
-            let start = out[0].len();
-            for (c, ch) in out.iter_mut().enumerate() {
-                // A mono file plays on every channel.
-                let src = &b.channels[c.min(b.channels.len() - 1)];
-                ch.extend_from_slice(src);
-                ch.extend(std::iter::repeat_n(0.0, gap));
-            }
-            let end = start + b.frames();
-            regions.push((name.clone(), start, end));
-        }
+        // Decoding, joining and importing a whole sample set takes a while:
+        // it runs off the UI thread, and `tick` carries on when it lands.
+        let paths = paths.to_vec();
         let dir = self.recordings_dir();
-        std::fs::create_dir_all(&dir)
-            .map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
-        let path = free_path(&dir, &bufs[0].0, "instrument");
-        let refs: Vec<&[f32]> = out.iter().map(Vec::as_slice).collect();
-        let r = rate.round() as u32;
-        peel_media::write_wav(&path, &refs, r, WavFormat::FLOAT32)
-            .map_err(|e| format!("Could not write {}: {e}", path.display()))?;
-        let written = Written {
-            name: format!("{} instrument", bufs[0].0),
-            path: path.clone(),
-            sample_rate: r,
-            channels: chans as u16,
-            frames: out[0].len() as u64,
-        };
-        let mut asset = self
-            .region_asset(&written)
-            .ok_or("Could not add the joined file")?;
-        let secs = |f: usize| f as f64 / f64::from(rate);
-        asset.markers = regions
-            .iter()
-            .map(|(name, a, b)| peel_document::AudioMarker {
-                id: Id::new(),
-                name: name.clone(),
-                start: secs(*a),
-                end: Some(secs(*b)),
-                pitch: None,
+        let project_path = self.path.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("peel-join".into())
+            .spawn(move || {
+                let _ = tx.send(join_files(&paths, &dir, project_path.as_deref()));
             })
-            .collect();
+            .map_err(|e| format!("Could not start joining: {e}"))?;
+        self.join_job = Some((rx, self.project().id));
+        Ok(None)
+    }
+
+    pub(crate) fn poll_join_job(&mut self) {
+        let Some((rx, project)) = &self.join_job else {
+            return;
+        };
+        let project = *project;
+        let got = match rx.try_recv() {
+            Ok(r) => r,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Err("Joining the files stopped unexpectedly".into())
+            }
+        };
+        self.join_job = None;
+        let asset = match got {
+            Ok(a) => a,
+            Err(e) => return self.notify(e, true),
+        };
+        if project != self.project().id {
+            // Another project opened meanwhile: the file is not this one's.
+            if !asset.managed {
+                let _ = std::fs::remove_file(&asset.path);
+            }
+            return;
+        }
         let id = asset.id;
         let file = self.asset_path(&asset);
         self.doc.edit("Join files", |p| p.assets.push(asset));
         self.samples.request(id, file, self.engine.sample_rate());
-        self.asset_to_instrument(id, true)
+        match self.asset_to_instrument(id, true) {
+            Ok(Some(ch)) => self.new_instrument = Some(ch),
+            Ok(None) => {}
+            Err(e) => self.notify(e, true),
+        }
     }
 
     /// True while regions wait for their pitches to become an instrument.
     pub fn instrument_busy(&self) -> bool {
-        self.instrument_wait.is_some()
+        self.instrument_wait.is_some() || self.join_job.is_some()
     }
 
     /// The Sampler added when pitches arrived after the command, once.
@@ -896,34 +876,109 @@ impl Session {
     /// The asset for a region file: managed when the project is saved (the
     /// working file is then removed), otherwise the file where it is.
     fn region_asset(&self, w: &Written) -> Option<AudioAsset> {
-        let name = format!("{}.wav", safe_name(&w.name));
-        if let Some(project) = &self.path {
-            let probe = peel_project::AudioProbe {
-                sample_rate: w.sample_rate,
-                channels: w.channels,
-                frames: w.frames,
-            };
-            if let Ok(mut asset) =
-                peel_project::import_asset_with(project, &w.path, |_| Some(probe))
-            {
-                let _ = std::fs::remove_file(&w.path);
-                asset.name = name;
-                return Some(asset);
-            }
-        }
-        let bytes = std::fs::read(&w.path).ok()?;
-        Some(AudioAsset {
-            id: Id::new(),
-            hash: blake3::hash(&bytes).to_hex().to_string(),
-            name,
-            path: w.path.to_string_lossy().into_owned(),
-            managed: false,
+        written_asset(self.path.as_deref(), w)
+    }
+}
+
+/// Makes an asset of a written file: imported into a saved project (the
+/// working file removed), or referenced where it is.
+fn written_asset(project: Option<&Path>, w: &Written) -> Option<AudioAsset> {
+    let name = format!("{}.wav", safe_name(&w.name));
+    if let Some(project) = project {
+        let probe = peel_project::AudioProbe {
             sample_rate: w.sample_rate,
             channels: w.channels,
             frames: w.frames,
-            markers: Vec::new(),
-        })
+        };
+        if let Ok(mut asset) = peel_project::import_asset_with(project, &w.path, |_| Some(probe)) {
+            let _ = std::fs::remove_file(&w.path);
+            asset.name = name;
+            return Some(asset);
+        }
     }
+    let bytes = std::fs::read(&w.path).ok()?;
+    Some(AudioAsset {
+        id: Id::new(),
+        hash: blake3::hash(&bytes).to_hex().to_string(),
+        name,
+        path: w.path.to_string_lossy().into_owned(),
+        managed: false,
+        sample_rate: w.sample_rate,
+        channels: w.channels,
+        frames: w.frames,
+        markers: Vec::new(),
+    })
+}
+
+/// Joins audio files, a quarter second apart, into one WAV in `dir` (at the
+/// first file's rate; a mono file plays on every channel) with a region per
+/// file named after it, as an asset ready to add.
+fn join_files(paths: &[PathBuf], dir: &Path, project: Option<&Path>) -> Result<AudioAsset, String> {
+    let mut bufs = Vec::new();
+    for path in paths {
+        let b = peel_media::decode_file(path)
+            .map_err(|e| format!("Could not read {}: {e}", path.display()))?;
+        let name = path
+            .file_stem()
+            .map_or_else(|| "Note".into(), |s| s.to_string_lossy().into_owned());
+        bufs.push((name, b));
+    }
+    let rate = bufs[0].1.sample_rate;
+    let chans = bufs
+        .iter()
+        .map(|(_, b)| b.channels.len())
+        .max()
+        .unwrap_or(1)
+        .max(1);
+    let gap = (f64::from(rate) * JOIN_GAP_S) as usize;
+    let mut out: Vec<Vec<f32>> = vec![Vec::new(); chans];
+    let mut regions = Vec::new();
+    for (name, b) in &bufs {
+        let resampled;
+        let b = if b.sample_rate == rate {
+            b
+        } else {
+            resampled = peel_media::resample(b, rate);
+            &resampled
+        };
+        let start = out[0].len();
+        for (c, ch) in out.iter_mut().enumerate() {
+            let src = &b.channels[c.min(b.channels.len() - 1)];
+            ch.extend_from_slice(src);
+            ch.extend(std::iter::repeat_n(0.0, gap));
+        }
+        regions.push((name.clone(), start, start + b.frames()));
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
+    let path = free_path(dir, &bufs[0].0, "instrument");
+    let refs: Vec<&[f32]> = out.iter().map(Vec::as_slice).collect();
+    let r = rate.round() as u32;
+    // 24-bit: lossless for the usual 16- and 24-bit sample sets, and a
+    // quarter smaller than float for a whole set.
+    if let Err(e) = peel_media::write_wav(&path, &refs, r, WavFormat::PCM24) {
+        let _ = std::fs::remove_file(&path);
+        return Err(format!("Could not write {}: {e}", path.display()));
+    }
+    let written = Written {
+        name: format!("{} instrument", bufs[0].0),
+        path: path.clone(),
+        sample_rate: r,
+        channels: chans as u16,
+        frames: out[0].len() as u64,
+    };
+    let mut asset = written_asset(project, &written).ok_or("Could not add the joined file")?;
+    let secs = |f: usize| f as f64 / f64::from(rate);
+    asset.markers = regions
+        .into_iter()
+        .map(|(name, a, b)| peel_document::AudioMarker {
+            id: Id::new(),
+            name,
+            start: secs(a),
+            end: Some(secs(b)),
+            pitch: None,
+        })
+        .collect();
+    Ok(asset)
 }
 
 #[cfg(test)]

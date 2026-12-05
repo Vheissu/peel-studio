@@ -3,6 +3,18 @@ use peel_session::template;
 
 fn setup() -> (Session, Recorder, Id, Id) {
     let mut s = Session::new_silent(template::beat_and_melody());
+    // The engine thread reports the project's compensation latency (the
+    // template's lookahead) a moment after starting. The helpers add the
+    // latency the recorder later subtracts, so both must read the same
+    // value: wait for it rather than race it.
+    let t0 = std::time::Instant::now();
+    while s.compensation_latency_samples() == 0 {
+        assert!(
+            t0.elapsed().as_secs() < 10,
+            "the engine never reported its latency"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
     let pid = s.selected_pattern();
     let channel = s
         .project()

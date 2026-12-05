@@ -2179,3 +2179,30 @@ fn joined_drum_hits_become_a_kit_on_keys_from_c2() {
     assert!(marks.iter().all(|m| m.pitch.is_none()));
     assert_eq!(s.doc.undo_label(), Some("Files to instrument"));
 }
+
+#[test]
+fn joining_runs_in_the_background_and_drops_a_late_result() {
+    let dir = Scratch::new();
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/strings/recorded");
+    let paths = [
+        src.join("guitar-sustain-52-1-1.wav"),
+        src.join("guitar-sustain-52-1-2.wav"),
+    ];
+    let mut s = session();
+    let rec = dir.path("rec");
+    s.set_recordings_dir(Some(rec.clone()));
+    let t = Instant::now();
+    assert_eq!(s.files_to_instrument(&paths).unwrap(), None);
+    assert!(t.elapsed() < Duration::from_millis(100), "returns at once");
+    assert!(s.instrument_busy());
+    assert!(s.files_to_instrument(&paths).is_err(), "one at a time");
+    // Another project opens before the join lands: nothing is added and
+    // the joined file is removed.
+    s.replace_project(crate::template::beat_and_melody());
+    let assets = s.project().assets.len();
+    wait(&mut s, "join", |s| !s.instrument_busy());
+    assert_eq!(s.project().assets.len(), assets);
+    assert!(s.take_new_instrument().is_none());
+    let left = std::fs::read_dir(&rec).map_or(0, |d| d.count());
+    assert_eq!(left, 0, "the late file is removed");
+}

@@ -248,6 +248,8 @@ pub struct Session {
     /// Audio copied in the audio editor, for pasting.
     audio_clipboard: Option<Arc<SampleBuffer>>,
     region_job: Option<regions::RegionJob>,
+    /// Files being joined into one instrument, for the project that asked.
+    join_job: Option<(std::sync::mpsc::Receiver<Result<AudioAsset, String>>, Id)>,
     /// A clip whose regions become an instrument once its pitch analysis
     /// is ready.
     /// Regions waiting for their pitches to become an instrument: the
@@ -367,6 +369,7 @@ impl Session {
             sample_edit: None,
             audio_clipboard: None,
             region_job: None,
+            join_job: None,
             instrument_wait: None,
             new_instrument: None,
             levels: LevelCache::default(),
@@ -423,6 +426,7 @@ impl Session {
         self.poll_region_job();
         self.poll_stretches();
         self.poll_analyses();
+        self.poll_join_job();
         self.poll_instrument_wait();
         self.replan_changed_lanes();
         self.extend_performance();

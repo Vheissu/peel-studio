@@ -607,7 +607,7 @@ pub fn draw(ui: &mut Ui, r: Rect, tools: Rect, s: &mut Session, ws: &mut Workspa
                 let paths = std::mem::take(&mut ws.rack_drop);
                 match s.files_to_instrument(&paths) {
                     Ok(Some(id)) => select(ws, id),
-                    Ok(None) => s.notify("Finding the notes' pitches…", false),
+                    Ok(None) => s.notify("Joining the files and finding their pitches…", false),
                     Err(e) => s.notify(e, true),
                 }
             }
