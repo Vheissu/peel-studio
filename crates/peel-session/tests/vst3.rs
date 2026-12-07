@@ -329,3 +329,78 @@ fn recorded_note_pitch_reaches_a_vst3_instrument_in_exports() {
     );
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn an_unmapped_controller_plays_the_instrument_and_a_mapped_one_does_not() {
+    use peel_midi_io::MidiEvent;
+    use peel_session::{MidiControlTarget, MidiMapping};
+    let mut project = template::beat_and_melody();
+    let mut piano = None;
+    let mut other = None;
+    for ch in &mut project.channels {
+        if ch.name == "Piano" {
+            ch.device = DeviceInstance::new(fixture::info("Peel Test Sine").type_id(), 1);
+            piano = Some(ch.id);
+        } else {
+            other.get_or_insert(ch.id);
+        }
+    }
+    let (piano, other) = (piano.unwrap(), other.unwrap());
+    // Levels through the mixer as they are, without the template's effects.
+    for track in &mut project.mixer.tracks {
+        track.inserts.clear();
+    }
+    let mut s = Session::new_silent(project);
+    s.set_vst3_plugins(fixture::infos().to_vec());
+    s.tick();
+    assert!(s.missing_devices().is_empty(), "{:?}", s.missing_devices());
+    let master = s.project().mixer.tracks[0].id;
+    s.set_live_target(Some(piano));
+    // The peak at the master once the last change has settled.
+    let level = |s: &mut Session| {
+        for _ in 0..2 {
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_millis(150) {
+                s.tick();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            s.take_track_meter(master);
+        }
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(150) {
+            s.tick();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        s.take_track_meter(master).0
+    };
+    s.handle_midi_event(MidiEvent::NoteOn {
+        channel: 0,
+        key: 69,
+        velocity: 127,
+    });
+    let held = level(&mut s);
+    assert!(held > 0.05, "the note sounds: {held}");
+    // The mod wheel, mapped to nothing here, reaches the plugin.
+    s.handle_midi_event(MidiEvent::ModWheel {
+        channel: 0,
+        value: 127,
+    });
+    let wheel = level(&mut s);
+    assert!((wheel / held - 0.5).abs() < 0.05, "{held} then {wheel}");
+    // Mapped, it moves its target instead and the plugin keeps the wheel up.
+    s.add_midi_control_mapping(MidiMapping {
+        controller: 1,
+        channel: None,
+        target: MidiControlTarget::ChannelGain { channel: other },
+        min: -60.0,
+        max: 12.0,
+    })
+    .unwrap();
+    s.handle_midi_event(MidiEvent::ControlChange {
+        channel: 0,
+        controller: 1,
+        value: 0,
+    });
+    let mapped = level(&mut s);
+    assert!((mapped / wheel - 1.0).abs() < 0.05, "{wheel} then {mapped}");
+}

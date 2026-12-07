@@ -179,22 +179,34 @@ impl MidiBridge {
                 }
             }
         }
-        // Controller traffic never takes the live-input mutex. A flood can
-        // only replace one value per channel/CC in the fixed mailbox.
-        match *event {
+        // Learned controller traffic never takes the live-input mutex. A
+        // flood can only replace one value per channel/CC in the fixed
+        // mailbox. Controllers nothing is mapped to play the instrument.
+        let controller = match *event {
             MidiEvent::ControlChange {
                 channel,
                 controller,
                 value,
-            } if !matches!(controller, 64 | 120 | 123) => {
-                self.controls.push(channel, controller, value);
+            } if !matches!(controller, 64 | 120 | 123) => Some((channel, controller, value)),
+            MidiEvent::ModWheel { channel, value } => Some((channel, 1, value)),
+            _ => None,
+        };
+        if let Some((channel, number, value)) = controller {
+            if !self.controls.plays_instrument(channel, number) {
+                self.controls.push(channel, number, value);
                 return;
             }
-            MidiEvent::ModWheel { channel, value } => {
-                self.controls.push(channel, 1, value);
-                return;
+            let guard = self.live.lock().unwrap_or_else(PoisonError::into_inner);
+            if self.controls.accepts(channel)
+                && !(hardware && !self.hardware_enabled.load(Ordering::Acquire))
+                && let Some(live) = guard.as_ref()
+            {
+                live.expression(peel_dsp::EventKind::Controller {
+                    number,
+                    value: f32::from(value.min(127)) / 127.0,
+                });
             }
-            _ => {}
+            return;
         }
         let guard = self.live.lock().unwrap_or_else(PoisonError::into_inner);
         // Recheck while holding the live lock: changing the channel filter

@@ -438,7 +438,7 @@ impl Vst3Device {
         };
         let mapping = read_mapping(&controller);
         let mut ids: Vec<ParamID> = specs.iter().map(|p| p.id).collect();
-        for id in [mapping.bend, mapping.pressure].into_iter().flatten() {
+        for id in mapping.params() {
             if !ids.contains(&id) {
                 ids.push(id);
             }
@@ -794,7 +794,7 @@ fn arrange(inst: &Instance) -> (Vec<usize>, Vec<usize>) {
 /// The controller's parameters worth offering: not hidden, not read-only,
 /// and not program changes, which would load a program over the state a
 /// project restores when the saved values are sent again.
-/// The parameters MIDI pitch bend and aftertouch come to, and the note
+/// The parameters MIDI pitch bend, aftertouch and controllers come to, and the note
 /// expressions the plugin takes, on its first event bus and channel.
 fn read_mapping(controller: &ComPtr<IEditController>) -> Mapping {
     let mut map = Mapping::default();
@@ -807,6 +807,9 @@ fn read_mapping(controller: &ComPtr<IEditController>) -> Mapping {
         };
         map.bend = assigned(ControllerNumbers_::kPitchBend as u32);
         map.pressure = assigned(ControllerNumbers_::kAfterTouch as u32);
+        for (number, slot) in map.controllers.iter_mut().enumerate() {
+            *slot = assigned(number as u32);
+        }
     }
     if let Some(notes) = controller.cast::<INoteExpressionController>() {
         let count = unsafe { notes.getNoteExpressionCount(0, 0) }.clamp(0, 1024);

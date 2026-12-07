@@ -371,6 +371,7 @@ impl ClapDevice {
             .min(chunk_len.saturating_sub(1));
         let time = rel as u32;
         let accepted = match e.kind {
+            EventKind::Controller { number, value } => self.push_controller(time, number, value),
             EventKind::ClearVoiceExpression { voice } => self.clear_scoped(time, voice),
             EventKind::VoiceExpression {
                 voice,
@@ -553,6 +554,19 @@ impl ClapDevice {
             }
             self.shared.dropped_events.fetch_add(1, Ordering::Relaxed);
         }
+    }
+
+    /// A MIDI CC, for plugins whose note port takes MIDI; CLAP note events
+    /// have no controllers, so others ignore it.
+    fn push_controller(&mut self, time: u32, number: u8, value: f32) -> bool {
+        let midi = self.shared.note_in.first().is_some_and(|port| {
+            port.supported_dialects & (CLAP_NOTE_DIALECT_MIDI | CLAP_NOTE_DIALECT_MIDI_MPE) != 0
+        });
+        if !midi || number > 119 || !value.is_finite() {
+            return true;
+        }
+        let v = (value.clamp(0.0, 1.0) * 127.0).round() as u8;
+        self.events.push_midi(time, 0, [0xb0, number, v], false)
     }
 
     fn push_expression(&mut self, time: u32, kind: EventKind) -> bool {

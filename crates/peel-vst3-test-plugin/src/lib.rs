@@ -12,7 +12,8 @@
 //!   parameter (±2 semitones) and aftertouch to another; it takes tuning
 //!   note expression and polyphonic pressure for the note sounding.
 //!   Pressure lowers the level: 0.5 × (1 − pressure / 2), the larger of
-//!   channel and note pressure.
+//!   channel and note pressure. The mod wheel (CC 1) is mapped to a third
+//!   hidden parameter that lowers it again: × (1 − wheel / 2).
 //!
 //! A controller state of the single byte 7, or the host setting the gain to
 //! 0.875, makes the controller change the gain itself (to 0.125 or 0.375),
@@ -113,6 +114,7 @@ const HIDDEN: ParamID = 1;
 /// The sine's hidden parameters MIDI pitch bend and aftertouch map to.
 const BEND: ParamID = 2;
 const PRESSURE: ParamID = 3;
+const WHEEL: ParamID = 4;
 
 /// Bus layout and the plumbing both processors share.
 struct Buses {
@@ -373,6 +375,7 @@ struct SineProcessor {
     /// The sounding note's tuning in semitones and pressure.
     tuning: Cell<f64>,
     poly: Cell<f64>,
+    wheel: Cell<f64>,
 }
 
 impl Class for SineProcessor {
@@ -483,6 +486,7 @@ impl IAudioProcessorTrait for SineProcessor {
                 match unsafe { q.getParameterId() } {
                     BEND => self.bend.set(value),
                     PRESSURE => self.pressure.set(value),
+                    WHEEL => self.wheel.set(value),
                     _ => {}
                 }
             }
@@ -542,7 +546,11 @@ impl IAudioProcessorTrait for SineProcessor {
                     let ph = self.phase.get() + hz / self.rate.get().max(1.0);
                     self.phase.set(ph.fract());
                     let pressure = self.pressure.get().max(self.poly.get());
-                    (ph * std::f64::consts::TAU).sin() as f32 * 0.5 * (1.0 - 0.5 * pressure as f32)
+                    let wheel = 1.0 - 0.5 * self.wheel.get() as f32;
+                    (ph * std::f64::consts::TAU).sin() as f32
+                        * 0.5
+                        * (1.0 - 0.5 * pressure as f32)
+                        * wheel
                 }
                 None => 0.0,
             };
@@ -735,6 +743,7 @@ impl IMidiMappingTrait for Controller {
         let param = match number as u32 {
             n if n == ControllerNumbers_::kPitchBend as u32 => BEND,
             n if n == ControllerNumbers_::kAfterTouch as u32 => PRESSURE,
+            1 => WHEEL,
             _ => return kResultFalse,
         };
         unsafe { *id = param };
@@ -1041,6 +1050,7 @@ impl IPluginFactoryTrait for Factory {
                 pressure: Cell::new(0.0),
                 tuning: Cell::new(0.0),
                 poly: Cell::new(0.0),
+                wheel: Cell::new(0.0),
             })
             .to_com_ptr::<FUnknown>(),
             GAIN_CONTROLLER => ComWrapper::new(controller(true)).to_com_ptr::<FUnknown>(),

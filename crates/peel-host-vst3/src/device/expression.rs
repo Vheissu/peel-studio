@@ -6,6 +6,8 @@
 //!   `IMidiMapping` assigns to MIDI pitch bend and aftertouch, as wheel
 //!   positions: the plugin applies its own bend range, so the host's range
 //!   only scales semitones to a wheel position.
+//! - Other MIDI controllers (mod wheel, expression, ...) go to the
+//!   parameters the plugin assigns to them.
 //! - Polyphonic pressure is a `PolyPressureEvent`.
 //! - A voice's own expression is note expression: tuning (less any channel
 //!   bend, which the plugin adds) and brightness when the plugin lists
@@ -31,13 +33,40 @@ pub(crate) struct Voice {
     pitch: f32,
 }
 
+/// MIDI controllers 0..=119 can be assigned; the rest are mode messages.
+pub(crate) const CONTROLLERS: usize = 120;
+
 /// What the plugin takes performance input through, read once at load.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Mapping {
     pub(crate) bend: Option<ParamID>,
     pub(crate) pressure: Option<ParamID>,
+    /// The parameter each MIDI controller number is assigned to.
+    pub(crate) controllers: [Option<ParamID>; CONTROLLERS],
     pub(crate) tuning: bool,
     pub(crate) brightness: bool,
+}
+
+impl Default for Mapping {
+    fn default() -> Mapping {
+        Mapping {
+            bend: None,
+            pressure: None,
+            controllers: [None; CONTROLLERS],
+            tuning: false,
+            brightness: false,
+        }
+    }
+}
+
+impl Mapping {
+    /// Every parameter performance input may change.
+    pub(crate) fn params(&self) -> impl Iterator<Item = ParamID> + '_ {
+        [self.bend, self.pressure]
+            .into_iter()
+            .chain(self.controllers.iter().copied())
+            .flatten()
+    }
 }
 
 pub(crate) struct Expression {
@@ -290,6 +319,12 @@ impl Vst3Device {
                 self.expression.pressure = value.clamp(0.0, 1.0);
                 self.pressure_param(offset);
             }
+            EventKind::Controller { number, value } if value.is_finite() => {
+                if let Some(&Some(id)) = self.expression.map.controllers.get(usize::from(number)) {
+                    self.in_changes
+                        .add(id, offset as i32, f64::from(value.clamp(0.0, 1.0)));
+                }
+            }
             EventKind::PolyPressure { key, value } if key < 128 && value.is_finite() => {
                 let value = value.clamp(0.0, 1.0);
                 self.expression.keys[usize::from(key)] = value;
@@ -374,6 +409,7 @@ impl Vst3Device {
             | EventKind::PitchBendRange { .. }
             | EventKind::ChannelPressure { .. }
             | EventKind::PolyPressure { .. }
+            | EventKind::Controller { .. }
             | EventKind::VoiceExpression { .. } => {}
             _ => return false,
         }

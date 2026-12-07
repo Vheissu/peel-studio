@@ -134,7 +134,8 @@ impl<S: Synth> Instrument<S> {
             EventKind::Param { id, value } => self.apply(id, value),
             EventKind::PitchBend { semitones } => self.synth.expression().set_bend(semitones),
             // Bend events already carry actual semitones.
-            EventKind::PitchBendRange { .. } => {}
+            // Built-in instruments take no MIDI controllers.
+            EventKind::PitchBendRange { .. } | EventKind::Controller { .. } => {}
             EventKind::ChannelPressure { value } => self.synth.expression().set_channel(value),
             EventKind::PolyPressure { key, value } => {
                 self.synth.expression().set_poly(key, value);

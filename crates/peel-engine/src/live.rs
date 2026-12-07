@@ -507,6 +507,12 @@ impl LiveInput {
                         timbre: timbre.clamp(0.0, 1.0),
                     }
                 }
+                EventKind::Controller { number, value } if number < 120 && value.is_finite() => {
+                    EventKind::Controller {
+                        number,
+                        value: value.clamp(0.0, 1.0),
+                    }
+                }
                 EventKind::ClearVoiceExpression { .. } | EventKind::ResetExpression => kind,
                 _ => return false,
             };
@@ -742,6 +748,7 @@ impl LiveState {
                         EventKind::VoiceExpression { .. }
                             | EventKind::ClearVoiceExpression { .. }
                             | EventKind::PitchBendRange { .. }
+                            | EventKind::Controller { .. }
                     )
             });
         }
@@ -1003,6 +1010,7 @@ fn expression_key(kind: EventKind) -> (u8, u32) {
         EventKind::VoiceExpression { voice, .. } | EventKind::ClearVoiceExpression { voice } => {
             (5, voice)
         }
+        EventKind::Controller { number, .. } => (6, u32::from(number)),
         _ => (255, 0),
     }
 }

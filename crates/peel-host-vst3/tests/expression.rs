@@ -187,3 +187,18 @@ fn note_offs_carry_the_notes_id() {
     let (_, peak) = measure(&mut dev, &[at(0, EventKind::AllNotesOff)]);
     assert_eq!(peak, 0.0);
 }
+
+#[test]
+fn a_controller_reaches_the_parameter_the_plugin_assigns_it() {
+    let mut dev = sine();
+    let (_, peak) = measure(&mut dev, &[on(69, 1)]);
+    near(peak, 0.5, "the wheel at rest");
+    let wheel = |number, value| at(0, EventKind::Controller { number, value });
+    let (_, peak) = measure(&mut dev, &[wheel(1, 1.0)]);
+    near(peak, 0.25, "the wheel up");
+    // Controllers the plugin does not assign change nothing.
+    let (_, peak) = measure(&mut dev, &[wheel(2, 0.0), wheel(74, 0.0)]);
+    near(peak, 0.25, "other controllers");
+    let (_, peak) = measure(&mut dev, &[wheel(1, 0.0)]);
+    near(peak, 0.5, "the wheel back down");
+}

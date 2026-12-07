@@ -324,6 +324,12 @@ Pattern recording captures pitch, pressure and timbre for each note.
 A channel-specific controller binding overrides an omni binding on that
 channel while preserving the omni binding for other channels.
 
+Controllers that are not bound (the mod wheel, expression pedal, any knob
+nothing is learned to) play the selected instrument instead. CLAP plugins
+that take MIDI receive them as MIDI; VST3 plugins receive them through the
+parameters they assign to each controller. Built-in instruments ignore
+them, and they are not recorded into patterns yet.
+
 Bindings are machine preferences and reference project object IDs.
 Relearn or remove a binding if its target no longer exists. Controller
 moves are grouped into undo gestures rather than adding one undo step

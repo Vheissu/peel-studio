@@ -1,6 +1,6 @@
 //! MIDI controller settings and a bounded callback-to-control-thread mailbox.
 
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use peel_document::Id;
@@ -58,6 +58,9 @@ pub enum MidiLearnStatus {
 pub(super) struct ControlMailbox {
     filter: AtomicU8,
     values: [AtomicU16; CHANNELS * CONTROLLERS],
+    /// Channel/CC pairs a mapping uses, one bit each. The others play the
+    /// instrument.
+    bound: [AtomicU64; CHANNELS * CONTROLLERS / 64],
     learning: AtomicBool,
     learned: AtomicU32,
 }
@@ -67,6 +70,7 @@ impl Default for ControlMailbox {
         Self {
             filter: AtomicU8::new(OMNI),
             values: [const { AtomicU16::new(0) }; CHANNELS * CONTROLLERS],
+            bound: [const { AtomicU64::new(0) }; CHANNELS * CONTROLLERS / 64],
             learning: AtomicBool::new(false),
             learned: AtomicU32::new(0),
         }
@@ -92,6 +96,38 @@ impl ControlMailbox {
         }
         self.values[usize::from(channel) * CONTROLLERS + usize::from(controller)]
             .store(u16::from(value) + 1, Ordering::Release);
+    }
+
+    /// Whether a controller message goes to the instrument being played
+    /// instead of a mapping: not learned, not being learned, and not one
+    /// with a role of its own (sustain, mode messages, RPN and NRPN).
+    pub(super) fn plays_instrument(&self, channel: u8, controller: u8) -> bool {
+        controller < 120
+            && !matches!(controller, 6 | 38 | 64 | 98..=101)
+            && usize::from(channel) < CHANNELS
+            && !self.learning.load(Ordering::Relaxed)
+            && {
+                let bit = usize::from(channel) * CONTROLLERS + usize::from(controller);
+                self.bound[bit / 64].load(Ordering::Relaxed) & (1 << (bit % 64)) == 0
+            }
+    }
+
+    fn set_bound(&self, mappings: &[MidiMapping]) {
+        let mut words = [0u64; CHANNELS * CONTROLLERS / 64];
+        for m in mappings
+            .iter()
+            .filter(|m| usize::from(m.controller) < CONTROLLERS)
+        {
+            for channel in 0..CHANNELS as u8 {
+                if m.channel.is_none_or(|c| c == channel) {
+                    let bit = usize::from(channel) * CONTROLLERS + usize::from(m.controller);
+                    words[bit / 64] |= 1 << (bit % 64);
+                }
+            }
+        }
+        for (word, value) in self.bound.iter().zip(words) {
+            word.store(value, Ordering::Relaxed);
+        }
     }
 
     fn clear(&self) {
@@ -187,6 +223,10 @@ impl Session {
         self.io.controls.mappings = mappings;
         self.io.controls.error = None;
         self.io.bridge.controls.clear();
+        self.io
+            .bridge
+            .controls
+            .set_bound(&self.io.controls.mappings);
         Ok(())
     }
 
@@ -206,6 +246,10 @@ impl Session {
         self.io.controls.mappings.retain(|m| !same_source(m));
         self.io.controls.mappings.push(mapping);
         self.io.controls.error = None;
+        self.io
+            .bridge
+            .controls
+            .set_bound(&self.io.controls.mappings);
         Ok(())
     }
 
@@ -215,6 +259,10 @@ impl Session {
         }
         self.io.controls.mappings.remove(index);
         self.io.controls.error = None;
+        self.io
+            .bridge
+            .controls
+            .set_bound(&self.io.controls.mappings);
         true
     }
 

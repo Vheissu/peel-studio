@@ -769,3 +769,58 @@ fn lift_velocity_is_forwarded_to_native_and_midi_mpe_plugins() {
     );
     assert_eq!(midi.events.midi_at(0).unwrap().data, [0x81, 60, 91]);
 }
+
+#[test]
+fn controllers_reach_midi_plugins_and_not_native_ones() {
+    let mut dev = device(fixture::MIDI_SINE);
+    push(
+        &mut dev,
+        5,
+        EventKind::Controller {
+            number: 1,
+            value: 1.0,
+        },
+    );
+    push(
+        &mut dev,
+        6,
+        EventKind::Controller {
+            number: 11,
+            value: 0.5,
+        },
+    );
+    let event = dev.events.midi_at(0).unwrap();
+    assert_eq!((event.header.time, event.data), (5, [0xb0, 1, 127]));
+    let event = dev.events.midi_at(1).unwrap();
+    assert_eq!((event.header.time, event.data), (6, [0xb0, 11, 64]));
+    // Out of range or not a number: nothing is sent.
+    dev.events.clear();
+    push(
+        &mut dev,
+        0,
+        EventKind::Controller {
+            number: 120,
+            value: 1.0,
+        },
+    );
+    push(
+        &mut dev,
+        0,
+        EventKind::Controller {
+            number: 1,
+            value: f32::NAN,
+        },
+    );
+    assert!(dev.events.midi_at(0).is_none());
+    // CLAP note events have no controllers.
+    let mut native = device(fixture::SINE);
+    push(
+        &mut native,
+        0,
+        EventKind::Controller {
+            number: 1,
+            value: 1.0,
+        },
+    );
+    assert!(native.events.midi_at(0).is_none());
+}

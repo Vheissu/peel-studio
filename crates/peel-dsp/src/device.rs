@@ -98,6 +98,10 @@ pub enum EventKind {
     ClearVoiceExpression { voice: u32 },
     /// Clear transient pitch and pressure without ending sequence voices.
     ResetExpression,
+    /// A MIDI controller (CC `number`, 0..=119) at `value` 0..=1, for
+    /// instruments that take them (plugins). Sustain, mode messages and
+    /// the RPN controllers never arrive this way.
+    Controller { number: u8, value: f32 },
     /// Release every sounding voice normally (tails continue).
     AllNotesOff,
     /// Silence immediately and clear tails (panic).
