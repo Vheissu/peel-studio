@@ -475,6 +475,7 @@ impl Control {
                 let bytes = std::fs::read(absolute(&path)?).map_err(err)?;
                 let midi = peel_midi::import_smf(&bytes, &Default::default()).map_err(err)?;
                 let warnings = midi.report.warnings.clone();
+                let controller_moves = midi.report.controller_moves;
                 let mut p = s.project().clone();
                 let options = peel_midi::MergeOptions {
                     adopt_tempo,
@@ -483,7 +484,9 @@ impl Control {
                 midi.merge_with_new_mixer_tracks(&mut p, &options)
                     .map_err(err)?;
                 commit(s, "Import MIDI", p)?;
-                Ok(json!({"revision": s.doc.revision(), "warnings": warnings}))
+                Ok(
+                    json!({"revision": s.doc.revision(), "warnings": warnings, "controller_moves": controller_moves}),
+                )
             }
             Action::ExportMidi { path, pattern } => {
                 let path = absolute(&path)?;
@@ -495,7 +498,7 @@ impl Control {
                 .map_err(err)?;
                 std::fs::write(&path, export.bytes).map_err(err)?;
                 Ok(
-                    json!({"path": path, "warnings": export.report.warnings, "notes": export.report.notes}),
+                    json!({"path": path, "warnings": export.report.warnings, "notes": export.report.notes, "controller_moves": export.report.controller_moves}),
                 )
             }
             Action::ExportAudio {

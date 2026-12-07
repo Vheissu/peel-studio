@@ -497,6 +497,15 @@ Lower or Upper zones, with member controls kept separate and manager
 controls combined across the zone. Imported curves can be edited in the
 Piano Roll and played without an MPE controller.
 
+Other control changes (the mod wheel, volume, pan, expression and so on)
+become controller moves on the channel playing that MIDI channel, in the
+pattern holding its notes; the pattern grows if a move comes after its
+last note. Changes on a channel with no notes are listed in the report, as
+are bank select, data entry and RPN/NRPN controllers, and the pedal unless
+it extends notes. Export writes each pattern's moves back as control
+changes on the instrument's channel, the zone's manager channel for MPE,
+including the value in force where a clip starts.
+
 The import API's `SustainPolicy::ExtendNotes` extends note gates through
 the pedal release. The default policy reports pedal events without
 changing note lengths.

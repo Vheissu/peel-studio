@@ -19,9 +19,9 @@ use std::fmt;
 
 use midly::{Format, MetaMessage, MidiMessage, Timing, TrackEvent, TrackEventKind};
 use peel_document::{
-    Arrangement, Channel, Clip, ClipContent, DEFAULT_ROOT_KEY, DeviceInstance, Id, Marker,
-    MixerTrack, Note, PALETTE, Pattern, Project, TempoSegment, Time, TimeSignature, Track,
-    validate,
+    Arrangement, Channel, Clip, ClipContent, ControllerLane, ControllerPoint, DEFAULT_ROOT_KEY,
+    DeviceInstance, Id, MAX_CONTROLLER_POINTS, Marker, MixerTrack, Note, PALETTE, Pattern, Project,
+    TempoSegment, Time, TimeSignature, Track, storable_controller, validate,
 };
 
 use crate::error::{MidiError, Result};
@@ -232,6 +232,8 @@ pub struct ImportReport {
     pub ticks_per_quarter: Option<u16>,
     pub duration: Time,
     pub total_notes: usize,
+    /// Control changes imported as pattern controller moves.
+    pub controller_moves: usize,
     pub tracks: Vec<TrackReport>,
     pub tempo_changes: usize,
     pub time_signatures: Vec<(Time, TimeSignature)>,
@@ -296,6 +298,9 @@ impl fmt::Display for ImportReport {
                     }
                 )?;
             }
+        }
+        if self.controller_moves > 0 {
+            writeln!(f, "{} controller moves", self.controller_moves)?;
         }
         writeln!(f, "{} tempo changes", self.tempo_changes)?;
         for (pos, ts) in &self.time_signatures {
@@ -385,7 +390,20 @@ struct TrackScan {
     end_tick: u64,
     notes: Vec<RawNote>,
     expression_events: Vec<expression::Control>,
+    controllers: Vec<RawMove>,
 }
+
+/// A control change that becomes a pattern controller move.
+struct RawMove {
+    tick: u64,
+    port: u8,
+    chan: u8,
+    number: u8,
+    value: u8,
+}
+
+/// Most control changes one file may turn into controller moves.
+const MAX_CONTROLLER_MOVES: usize = 1_000_000;
 
 #[derive(Default)]
 struct Collected {
@@ -401,6 +419,7 @@ struct Collected {
     warnings: Vec<String>,
     total_notes: usize,
     expression_events: usize,
+    controller_moves: usize,
 }
 
 impl Collected {
@@ -624,6 +643,20 @@ fn scan_track(
                         }
                         if expression::is_controller(cc, opts.sustain) {
                             expression::collect(&mut scan, ctx, tick, st.port, chan, message)?;
+                        } else if storable_controller(cc) && !matches!(cc, 0 | 32) {
+                            ctx.controller_moves += 1;
+                            if ctx.controller_moves > MAX_CONTROLLER_MOVES {
+                                return Err(MidiError::TooLarge(format!(
+                                    "more than {MAX_CONTROLLER_MOVES} controller changes"
+                                )));
+                            }
+                            scan.controllers.push(RawMove {
+                                tick,
+                                port: st.port,
+                                chan,
+                                number: cc,
+                                value,
+                            });
                         } else {
                             ctx.skip(controller_name(cc));
                         }
@@ -1199,6 +1232,98 @@ impl Builder<'_> {
             }
         }
 
+        // Controller moves join the channel playing on their MIDI channel,
+        // in the pattern holding that channel's first notes.
+        let mut pattern_of: BTreeMap<GroupKey, PatKey> = BTreeMap::new();
+        for (pkey, notes) in &buckets {
+            for (ti, n) in notes {
+                pattern_of.entry(group_of(*ti, n)).or_insert(*pkey);
+            }
+        }
+        let mut lanes: BTreeMap<PatKey, BTreeMap<(Id, u8), Vec<ControllerPoint>>> = BTreeMap::new();
+        let mut controller_moves = 0usize;
+        let mut truncated_lanes = 0usize;
+        for (ti, scan) in scans.iter().enumerate() {
+            for mv in &scan.controllers {
+                let track = if self.format == SmfFormat::Type2 {
+                    ti
+                } else {
+                    zone_tracks.get(&(mv.port, mv.chan)).copied().unwrap_or(ti)
+                };
+                let own = GroupKey::Melodic {
+                    track,
+                    port: mv.port,
+                    chan: mv.chan,
+                };
+                let group = if channel_of.contains_key(&own) {
+                    Some(own)
+                } else if self.format == SmfFormat::Type2 {
+                    None
+                } else {
+                    // Type 1 tracks share their port's channels.
+                    channel_of.keys().copied().find(|k| {
+                        matches!(k, GroupKey::Melodic { port, chan, .. }
+                            if *port == mv.port && *chan == mv.chan)
+                    })
+                };
+                let Some(group) = group else {
+                    ctx.skip(format!(
+                        "{} (no notes on its channel)",
+                        controller_name(mv.number)
+                    ));
+                    continue;
+                };
+                let points = lanes
+                    .entry(pattern_of[&group])
+                    .or_default()
+                    .entry((channel_of[&group], mv.number))
+                    .or_default();
+                let point = ControllerPoint {
+                    position: self.clock.time(mv.tick)?,
+                    value: f32::from(mv.value) / 127.0,
+                };
+                points.push(point);
+            }
+        }
+        // Order each lane, let the last change at an instant win and drop
+        // changes that repeat the value in force.
+        let mut lanes: BTreeMap<PatKey, Vec<ControllerLane>> = lanes
+            .into_iter()
+            .map(|(pkey, by_lane)| {
+                let lanes = by_lane
+                    .into_iter()
+                    .map(|((channel, number), mut raw)| {
+                        raw.sort_by_key(|p| p.position);
+                        let mut points: Vec<ControllerPoint> = Vec::with_capacity(raw.len());
+                        for p in raw {
+                            if points.last().is_some_and(|l| l.position == p.position) {
+                                points.pop();
+                            }
+                            if points.last().is_none_or(|l| l.value != p.value) {
+                                points.push(p);
+                            }
+                        }
+                        if points.len() > MAX_CONTROLLER_POINTS {
+                            points.truncate(MAX_CONTROLLER_POINTS);
+                            truncated_lanes += 1;
+                        }
+                        controller_moves += points.len();
+                        ControllerLane {
+                            channel,
+                            number,
+                            points,
+                        }
+                    })
+                    .collect();
+                (pkey, lanes)
+            })
+            .collect();
+        if truncated_lanes > 0 {
+            ctx.warnings.push(format!(
+                "{truncated_lanes} controller lanes kept only their first {MAX_CONTROLLER_POINTS} changes"
+            ));
+        }
+
         let mut patterns: Vec<Pattern> = Vec::new();
         for (pkey, notes) in &buckets {
             let mut name = match pkey {
@@ -1247,8 +1372,22 @@ impl Builder<'_> {
                 }
                 out_notes.push(note);
             }
+            let controllers = lanes.remove(pkey).unwrap_or_default();
             let bars = content_end.ceil_to(self.bar);
-            let length = if bars.is_positive() { bars } else { self.bar };
+            let mut length = if bars.is_positive() { bars } else { self.bar };
+            // A move only plays before the pattern's end.
+            if let Some(last) = controllers
+                .iter()
+                .filter_map(|l| l.points.last())
+                .map(|p| p.position)
+                .max()
+                && last >= length
+            {
+                length = last.ceil_to(self.bar);
+                if length <= last {
+                    length += self.bar;
+                }
+            }
             let mut pattern = Pattern {
                 id: Id::new(),
                 name,
@@ -1256,7 +1395,7 @@ impl Builder<'_> {
                 length,
                 notes: out_notes,
                 expression: out_expression,
-                controllers: Vec::new(),
+                controllers,
             };
             pattern.sort_notes();
             patterns.push(pattern);
@@ -1326,6 +1465,7 @@ impl Builder<'_> {
                 ticks_per_quarter: None,
                 duration: Time::ZERO,
                 total_notes: 0,
+                controller_moves,
                 tracks,
                 tempo_changes: 0,
                 time_signatures: Vec::new(),

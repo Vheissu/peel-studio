@@ -26,6 +26,7 @@ pub fn import(session: &mut Session, path: &Path) -> bool {
         }
     };
     let notes = imported.report.total_notes;
+    let moves = imported.report.controller_moves;
     let skipped: u64 = imported.report.unsupported.iter().map(|u| u.count).sum();
     let mut project = template::empty();
     project.patterns.clear();
@@ -49,6 +50,11 @@ pub fn import(session: &mut Session, path: &Path) -> bool {
     } else {
         String::new()
     };
-    session.notify(format!("Imported {notes} notes from {name}{extra}"), false);
+    let what = if moves > 0 {
+        format!("{notes} notes and {moves} controller moves")
+    } else {
+        format!("{notes} notes")
+    };
+    session.notify(format!("Imported {what} from {name}{extra}"), false);
     true
 }

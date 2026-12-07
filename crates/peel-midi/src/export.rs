@@ -104,6 +104,8 @@ pub struct ExportReport {
     pub mpe_notes: usize,
     /// Pitch snapshots limited to the MIDI MPE range of +/-96 semitones.
     pub pitch_values_clamped: usize,
+    /// Controller moves written as MIDI control changes.
+    pub controller_moves: usize,
     pub warnings: Vec<String>,
 }
 
@@ -123,6 +125,14 @@ struct FlatNote {
     has_pan: bool,
     fine: f32,
     expression: Option<NoteExpression>,
+}
+
+/// One controller move at an absolute position.
+struct FlatMove {
+    channel: Id,
+    number: u8,
+    at: Time,
+    value: f32,
 }
 
 fn overflow<E>(_: E) -> MidiError {
@@ -148,6 +158,7 @@ struct Flattener<'a> {
     seed: Option<u64>,
     report: ExportReport,
     notes: Vec<FlatNote>,
+    moves: Vec<FlatMove>,
 }
 
 impl<'a> Flattener<'a> {
@@ -163,6 +174,37 @@ impl<'a> Flattener<'a> {
             seed,
             report: ExportReport::default(),
             notes: Vec::new(),
+            moves: Vec::new(),
+        }
+    }
+
+    /// Adds the controller moves a clip of `pattern` plays, unless their
+    /// channel is muted.
+    fn push_controllers(
+        &mut self,
+        pattern: &peel_document::Pattern,
+        start: Time,
+        offset: Time,
+        length: Time,
+    ) {
+        for lane in &pattern.controllers {
+            if !peel_document::storable_controller(lane.number) {
+                continue;
+            }
+            let Some(channel) = self.project.channel(lane.channel) else {
+                continue;
+            };
+            if self.opts.respect_mute && channel.muted {
+                continue;
+            }
+            for (at, value) in lane.clip_moves(pattern.length, start, offset, length) {
+                self.moves.push(FlatMove {
+                    channel: lane.channel,
+                    number: lane.number,
+                    at,
+                    value,
+                });
+            }
         }
     }
 
@@ -229,6 +271,7 @@ pub fn export_pattern(project: &Project, pattern: Id, opts: &ExportOptions) -> R
         );
     }
     let end = source.length;
+    fl.push_controllers(source, Time::ZERO, Time::ZERO, end);
     build(project, opts, fl, end)
 }
 
@@ -265,6 +308,7 @@ pub fn export_arrangement(project: &Project, opts: &ExportOptions) -> Result<Mid
             continue;
         }
         let clip_end = clip.start.checked_add(clip.length).map_err(overflow)?;
+        fl.push_controllers(pattern, clip.start, clip.offset, clip.length);
         // First loop iteration that can still be audible.
         let first = clip
             .offset
@@ -404,7 +448,10 @@ fn build(
     }
     let ppq = opts.ppq;
     let Flattener {
-        mut report, notes, ..
+        mut report,
+        notes,
+        moves,
+        ..
     } = fl;
     let mut rounding = Rounding {
         rounded: 0,
@@ -426,7 +473,11 @@ fn build(
     let included: Vec<_> = project
         .channels
         .iter()
-        .filter(|ch| opts.include_empty_channels || notes.iter().any(|n| n.channel == ch.id))
+        .filter(|ch| {
+            opts.include_empty_channels
+                || notes.iter().any(|n| n.channel == ch.id)
+                || moves.iter().any(|m| m.channel == ch.id)
+        })
         .collect();
     if opts.format == ExportFormat::Type0 && !expressive.is_empty() && included.len() > 1 {
         return Err(MidiError::Export(
@@ -604,6 +655,21 @@ fn build(
             report.notes += 1;
             report.notes_with_pan += usize::from(n.has_pan);
             report.notes_with_fine_pitch += usize::from(n.fine != 0.0);
+        }
+        // Controller moves go to the instrument's own channel, which for
+        // MPE is the zone's manager channel and so reaches every note.
+        for mv in moves.iter().filter(|mv| mv.channel == *channel_id) {
+            let Some(tick) = to_ticks(mv.at, ppq, &mut rounding)? else {
+                continue;
+            };
+            // Before notes starting at the same tick, after ones ending there.
+            evs.push(Ev {
+                tick,
+                order: 3,
+                body: Body::Controller(*m, mv.number, control_byte(mv.value)),
+            });
+            last_tick = last_tick.max(tick);
+            report.controller_moves += 1;
         }
         tracks.push((None, evs));
     }

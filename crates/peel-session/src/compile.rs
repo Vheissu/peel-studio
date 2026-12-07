@@ -646,36 +646,11 @@ fn controller_lanes(
         if !peel_document::storable_controller(lane.number) {
             continue;
         }
-        let mut moves: Vec<(f64, f32)> = Vec::new();
-        // The value already in force at the clip's start.
-        let lead = offset.rem_euclid(l);
-        let held = lane.value_at(lead).or_else(|| {
-            // Carried round from the previous loop: the last move that
-            // plays, which ignores any past a shortened pattern's end.
-            (offset >= l)
-                .then(|| lane.points.iter().rev().find(|p| p.position < l))
-                .flatten()
-                .map(|p| p.value)
-        });
-        if let Some(v) = held {
-            moves.push((start.as_f64(), v));
-        }
-        let first_k = offset.checked_div(l).map(|q| q.floor_int()).unwrap_or(0);
-        let mut k = first_k.max(0);
-        loop {
-            let origin = start - offset + l.mul_int(k as i64);
-            if origin >= end || k > 1_000_000 {
-                break;
-            }
-            for p in lane.points.iter().filter(|p| p.position < l) {
-                let at = origin + p.position;
-                // A move at the start is already `held`.
-                if at > start && at < end {
-                    moves.push((at.as_f64(), p.value.clamp(0.0, 1.0)));
-                }
-            }
-            k += 1;
-        }
+        let moves: Vec<(f64, f32)> = lane
+            .clip_moves(l, start, offset, length)
+            .into_iter()
+            .map(|(at, v)| (at.as_f64(), v))
+            .collect();
         if moves.is_empty() {
             continue;
         }

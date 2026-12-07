@@ -10,7 +10,8 @@
 //! Pitch bend, channel and polyphonic aftertouch, and CC74 become saved
 //! note expression on import. MPE zone configuration and bend sensitivity
 //! determine how member and manager controls combine. Expressive exports
-//! use MPE to keep overlapping notes independent.
+//! use MPE to keep overlapping notes independent. Other controllers become
+//! pattern controller lanes on import and control changes on export.
 //!
 //! The crate knows nothing about concrete devices: device type ids come from
 //! [`ImportOptions`], and percussion detection on export from

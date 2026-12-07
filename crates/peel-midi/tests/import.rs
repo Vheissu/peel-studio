@@ -378,8 +378,10 @@ fn every_ignored_event_is_counted() {
     let bytes = smf(Format::SingleTrack, 96, vec![track]);
     let import = import_smf(&bytes, &ImportOptions::default()).unwrap();
     let r = &import.report;
-    assert_eq!(count(r, "Control Change 7 (Channel Volume)"), 2);
-    assert_eq!(count(r, "Control Change 10 (Pan)"), 1);
+    // Volume and pan became controller moves on the playing channel.
+    assert_eq!(count(r, "Control Change 7 (Channel Volume)"), 0);
+    assert_eq!(count(r, "Control Change 10 (Pan)"), 0);
+    assert_eq!(r.controller_moves, 3);
     assert_eq!(count(r, "Control Change 64 (Sustain Pedal)"), 1);
     assert_eq!(count(r, "Control Change 0 (Bank Select MSB)"), 1);
     assert_eq!(count(r, "Pitch Bend"), 0);

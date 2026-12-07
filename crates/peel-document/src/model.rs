@@ -190,6 +190,53 @@ impl ControllerLane {
         let i = self.points.partition_point(|p| p.position <= at);
         i.checked_sub(1).map(|i| self.points[i].value)
     }
+
+    /// The moves heard in a clip of a pattern `pattern_length` long that
+    /// starts at `start`, enters the pattern at `offset` and lasts `length`,
+    /// as absolute positions. The first entry is the value already in force
+    /// at `start`, if any; moves past a shortened pattern's end never play.
+    pub fn clip_moves(
+        &self,
+        pattern_length: Time,
+        start: Time,
+        offset: Time,
+        length: Time,
+    ) -> Vec<(Time, f32)> {
+        let l = pattern_length;
+        let mut moves = Vec::new();
+        if !l.is_positive() || !length.is_positive() {
+            return moves;
+        }
+        let end = start + length;
+        let lead = offset.rem_euclid(l);
+        let held = self.value_at(lead).or_else(|| {
+            // Carried round from the previous loop.
+            (offset >= l)
+                .then(|| self.points.iter().rev().find(|p| p.position < l))
+                .flatten()
+                .map(|p| p.value)
+        });
+        if let Some(v) = held {
+            moves.push((start, v.clamp(0.0, 1.0)));
+        }
+        let first = offset.checked_div(l).map(|q| q.floor_int()).unwrap_or(0);
+        let mut k = first.max(0);
+        loop {
+            let origin = start - offset + l.mul_int(k as i64);
+            if origin >= end || k > 1_000_000 {
+                break;
+            }
+            for p in self.points.iter().filter(|p| p.position < l) {
+                let at = origin + p.position;
+                // A move at the start is already the held value.
+                if at > start && at < end {
+                    moves.push((at, p.value.clamp(0.0, 1.0)));
+                }
+            }
+            k += 1;
+        }
+        moves
+    }
 }
 
 /// Maximum stored control points across the three curves of one note.
