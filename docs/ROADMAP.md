@@ -79,10 +79,11 @@ pitch bend, aftertouch and other MIDI controllers through the plugin's
 MIDI mapping, polyphonic pressure and per-note tuning, brightness and
 pressure; a mapping the plugin changes while loaded is not followed, and
 a controller mapped to a saved parameter does not update Peel's copy.
-Unbound live controllers reach CLAP (as MIDI) and VST3 plugins, but are
-not recorded into patterns. Still to come: VST3 windows on Linux,
-recorded controller automation for plugins, isolated plugin workers and
-Audio Units on macOS.
+Unbound live controllers reach CLAP (as MIDI) and VST3 plugins and are
+recorded into the pattern with the notes; the piano roll does not show
+them yet, MIDI files do not carry them, and a controller's position
+when a take starts is not known until it moves. Still to come: VST3
+windows on Linux, isolated plugin workers and Audio Units on macOS.
 
 ## Phase 4: the rest of the specification
 

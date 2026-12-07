@@ -328,7 +328,14 @@ Controllers that are not bound (the mod wheel, expression pedal, any knob
 nothing is learned to) play the selected instrument instead. CLAP plugins
 that take MIDI receive them as MIDI; VST3 plugins receive them through the
 parameters they assign to each controller. Built-in instruments ignore
-them, and they are not recorded into patterns yet. Data entry and RPN/NRPN
+them.
+
+Recording into a pattern keeps these moves with the notes, one lane per
+channel and controller, and plays them back from the pattern: each value
+holds until the next move, and a clip that starts part way through picks
+up the value in force there. A new pass replaces the moves it passes over
+and keeps the rest. A take that only moves controllers is kept too. Data
+entry and RPN/NRPN
 controllers (6, 38, 98-101), sustain and mode messages are never
 forwarded, and nothing is forwarded while Learn is waiting for a
 controller. A VST3 controller that the plugin maps to one of its saved

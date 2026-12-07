@@ -15,6 +15,9 @@ pub(super) struct Capture {
     pressure: f32,
     keys: [f32; 128],
     pedal: bool,
+    /// The last value captured for each controller of `controller_slot`.
+    controllers: [f32; 120],
+    controller_slot: u32,
 }
 impl Default for Capture {
     fn default() -> Self {
@@ -25,6 +28,8 @@ impl Default for Capture {
             pressure: 0.0,
             keys: [0.0; 128],
             pedal: false,
+            controllers: [f32::NAN; 120],
+            controller_slot: LIVE_TARGET_NONE,
         }
     }
 }
@@ -162,6 +167,7 @@ impl Tx {
         self.capture.pressure = 0.0;
         self.capture.keys.fill(0.0);
         self.capture.pedal = false;
+        self.capture.controllers.fill(f32::NAN);
     }
     fn capture_snapshot(&mut self, shared: &LiveShared, t: u64, key: u8) {
         if let Some(note) = self.capture.notes[usize::from(key)] {
@@ -193,6 +199,28 @@ impl Tx {
         slot: u32,
         kind: EventKind,
     ) {
+        if let EventKind::Controller { number, value } = kind {
+            // Every move is captured, held notes or not; repeats are not.
+            if self.capture.controller_slot != slot {
+                self.capture.controller_slot = slot;
+                self.capture.controllers.fill(f32::NAN);
+            }
+            let Some(last) = self.capture.controllers.get_mut(usize::from(number)) else {
+                return;
+            };
+            if *last != value {
+                *last = value;
+                self.performance(
+                    shared,
+                    t,
+                    slot,
+                    0,
+                    None,
+                    RecordedPerformanceKind::Controller { number, value },
+                );
+            }
+            return;
+        }
         if self.capture.slot != slot {
             self.capture.slot = slot;
             self.capture.bend = 0.0;

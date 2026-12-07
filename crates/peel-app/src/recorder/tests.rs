@@ -452,3 +452,108 @@ fn a_note_take_starts_when_the_count_in_ends() {
     assert!(r.take.is_some(), "the take starts with the music");
     s.stop();
 }
+
+fn wheel(s: &mut Session, r: &mut Recorder, ch: Id, beat: f64, value: f32) {
+    event(
+        s,
+        r,
+        ch,
+        0,
+        beat,
+        RecordedPerformanceKind::Controller { number: 1, value },
+    );
+}
+fn wheel_lane(s: &Session, pid: Id, ch: Id) -> Vec<(Time, f32)> {
+    s.project()
+        .pattern(pid)
+        .unwrap()
+        .controllers
+        .iter()
+        .find(|l| l.channel == ch && l.number == 1)
+        .map(|l| l.points.iter().map(|p| (p.position, p.value)).collect())
+        .unwrap_or_default()
+}
+fn beats(b: f64) -> Time {
+    Time::from_f64(b, 9_600)
+}
+
+#[test]
+fn controller_moves_are_recorded_with_the_notes_in_one_undo() {
+    let (mut s, mut r, pid, ch) = setup();
+    let before = s.project().clone();
+    wheel(&mut s, &mut r, ch, 0.5, 0.25);
+    on(&mut s, &mut r, ch, 1, 1.0);
+    wheel(&mut s, &mut r, ch, 1.5, 1.0);
+    off(&mut s, &mut r, ch, 1, 2.0);
+    r.finish(&mut s);
+    assert_eq!(
+        wheel_lane(&s, pid, ch),
+        vec![(beats(0.5), 0.25), (beats(1.5), 1.0)]
+    );
+    assert_eq!(s.project().pattern(pid).unwrap().notes_for(ch).count(), 1);
+    assert!(
+        peel_document::validate(s.project())
+            .iter()
+            .all(|i| !i.is_error())
+    );
+    s.doc.undo();
+    let mut undone = s.project().clone();
+    undone.revision = before.revision;
+    assert_eq!(undone, before);
+}
+
+#[test]
+fn a_take_of_only_controller_moves_is_kept() {
+    let (mut s, mut r, pid, ch) = setup();
+    wheel(&mut s, &mut r, ch, 1.0, 0.5);
+    r.finish(&mut s);
+    assert_eq!(wheel_lane(&s, pid, ch), vec![(beats(1.0), 0.5)]);
+    assert_eq!(s.doc.undo_label(), Some("Record controllers"));
+}
+
+#[test]
+fn a_new_pass_replaces_only_the_moves_it_passes_over() {
+    let (mut s, mut r, pid, ch) = setup();
+    for (b, v) in [(0.0, 0.2), (1.0, 0.4), (2.0, 0.6), (3.0, 0.8)] {
+        wheel(&mut s, &mut r, ch, b, v);
+    }
+    r.finish(&mut s);
+    r.begin(&s, pid);
+    wheel(&mut s, &mut r, ch, 1.5, 0.9);
+    wheel(&mut s, &mut r, ch, 2.5, 0.1);
+    r.finish(&mut s);
+    assert_eq!(
+        wheel_lane(&s, pid, ch),
+        vec![
+            (beats(0.0), 0.2),
+            (beats(1.0), 0.4),
+            (beats(1.5), 0.9),
+            (beats(2.5), 0.1),
+            (beats(3.0), 0.8),
+        ]
+    );
+}
+
+#[test]
+fn a_pass_across_the_loop_end_clears_both_sides_of_it() {
+    let (mut s, mut r, pid, ch) = setup();
+    let length = s.project().pattern(pid).unwrap().length.as_f64();
+    for (b, v) in [(0.25, 0.1), (length - 0.25, 0.3), (length - 1.0, 0.2)] {
+        r.begin(&s, pid);
+        wheel(&mut s, &mut r, ch, b, v);
+        r.finish(&mut s);
+    }
+    assert_eq!(wheel_lane(&s, pid, ch).len(), 3);
+    r.begin(&s, pid);
+    wheel(&mut s, &mut r, ch, length - 0.5, 0.7);
+    wheel(&mut s, &mut r, ch, length + 0.5, 0.9);
+    r.finish(&mut s);
+    assert_eq!(
+        wheel_lane(&s, pid, ch),
+        vec![
+            (beats(0.5), 0.9),
+            (beats(length - 1.0), 0.2),
+            (beats(length - 0.5), 0.7),
+        ]
+    );
+}

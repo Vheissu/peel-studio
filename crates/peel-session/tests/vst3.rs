@@ -416,10 +416,19 @@ fn an_unmapped_controller_plays_the_instrument_and_a_mapped_one_does_not() {
         let mapped = level(&mut s);
         assert!((mapped / wheel - 1.0).abs() < 0.05, "{wheel} then {mapped}");
     }
-    // Controllers play; only the note and its starting expression are
-    // recorded.
+    // The unmapped moves reach the recording feed once each; the mapped
+    // one does not.
     let recorded = s.take_recorded_performance();
-    assert_eq!(recorded.len(), 2, "{recorded:?}");
+    let moves: Vec<_> = recorded
+        .iter()
+        .filter_map(|e| match e.kind {
+            peel_session::RecordedPerformanceKind::Controller { number, value } => {
+                Some((e.channel, number, value))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(moves, vec![(Some(piano), 1, 1.0)], "{recorded:?}");
 }
 
 #[test]

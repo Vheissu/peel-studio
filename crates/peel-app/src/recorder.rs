@@ -1,9 +1,14 @@
 //! Pattern recording uses the same accepted performance feed for every input.
 //! Note identity keeps equal pitches independent; expression follows the note.
+//! Controller moves belong to the channel, and a new pass replaces the moves
+//! it passes over.
 
 use std::collections::HashMap;
 
-use peel_document::{ExpressionPoint, ExpressionValue, Id, Note, NoteExpression, Time};
+use peel_document::{
+    ControllerLane, ControllerPoint, ExpressionPoint, ExpressionValue, Id, Note, NoteExpression,
+    Time,
+};
 use peel_session::{PlayMode, RecordedPerformance, RecordedPerformanceKind, Session};
 use peel_time::TempoMap;
 
@@ -11,6 +16,8 @@ const PPQ: i64 = 9_600;
 const MAX_HELD: usize = 2_048;
 const MAX_SNAPSHOTS: usize = 65_536;
 const MAX_TAKE_NOTES: usize = 16_384;
+/// Controller moves one take keeps, across every controller.
+const MAX_TAKE_MOVES: usize = 65_536;
 
 struct Held {
     key: u8,
@@ -68,6 +75,8 @@ struct Take {
     pending_notes: Vec<Note>,
     pending_expression: Vec<NoteExpression>,
     pending_points: usize,
+    /// Controller moves at unwrapped take positions, in arrival order.
+    pending_moves: Vec<(Id, u8, f64, f32)>,
 }
 
 #[derive(Default)]
@@ -136,6 +145,7 @@ impl Recorder {
             pending_notes: Vec::new(),
             pending_expression: Vec::new(),
             pending_points: 0,
+            pending_moves: Vec::new(),
         });
         self.overflow_warned = false;
         self.snapshots = 0;
@@ -272,6 +282,20 @@ impl Recorder {
                 }
                 note.snapshots.push((pos, value));
                 self.snapshots += 1;
+            }
+            RecordedPerformanceKind::Controller { number, value } => {
+                if !peel_document::storable_controller(number)
+                    || !value.is_finite()
+                    || !(0.0..=1.0).contains(&value)
+                {
+                    return;
+                }
+                let Some(take) = &mut self.take else { return };
+                if take.pending_moves.len() >= MAX_TAKE_MOVES {
+                    self.overflow(s);
+                    return;
+                }
+                take.pending_moves.push((channel, number, pos, value));
             }
             RecordedPerformanceKind::Reset => {}
         }
@@ -422,9 +446,12 @@ impl Recorder {
         };
         take.pending_notes
             .retain(|n| s.project().channel(n.channel).is_some());
-        if take.pending_notes.is_empty() {
+        take.pending_moves
+            .retain(|m| s.project().channel(m.0).is_some());
+        if take.pending_notes.is_empty() && take.pending_moves.is_empty() {
             return;
         }
+        let lanes = record_moves(pattern, &take.pending_moves, take.timing.length);
         let ids: std::collections::HashSet<_> = take.pending_notes.iter().map(|n| n.id).collect();
         let mut budget = 1_000_000usize.saturating_sub(
             pattern
@@ -448,11 +475,27 @@ impl Recorder {
         });
         // One final document edit remains one undo step even when a mapped
         // controller or another editor changed the document during the take.
-        s.doc.edit("Record notes", |p| {
+        let label = if take.pending_notes.is_empty() {
+            "Record controllers"
+        } else {
+            "Record notes"
+        };
+        s.doc.edit(label, |p| {
             if let Some(pattern) = p.pattern_mut(take.pattern) {
                 pattern.notes.extend(take.pending_notes);
                 pattern.expression.extend(take.pending_expression);
                 pattern.sort_notes();
+                for lane in lanes {
+                    match pattern
+                        .controllers
+                        .iter_mut()
+                        .find(|l| l.channel == lane.channel && l.number == lane.number)
+                    {
+                        Some(old) => *old = lane,
+                        None => pattern.controllers.push(lane),
+                    }
+                }
+                pattern.controllers.retain(|l| !l.points.is_empty());
             }
         });
         if omitted {
@@ -542,6 +585,78 @@ impl Recorder {
         }
         s.set_pattern_recording_active(self.take.is_some());
     }
+}
+
+/// The pattern's controller lanes after a take's `moves` (unwrapped take
+/// positions over a `length`-beat loop). Each move replaces the old moves
+/// between it and the previous move of its pass, so moving a controller
+/// over a stretch again rewrites it; one held still for a whole loop
+/// rewrites the loop.
+fn record_moves(
+    pattern: &peel_document::Pattern,
+    moves: &[(Id, u8, f64, f32)],
+    length: f64,
+) -> Vec<ControllerLane> {
+    let pattern_length = pattern.length;
+    let last_tick = pattern_length - Time::new(1, PPQ).min(pattern_length);
+    let mut lanes: Vec<ControllerLane> = Vec::new();
+    let mut keys: Vec<(Id, u8)> = moves.iter().map(|m| (m.0, m.1)).collect();
+    keys.sort();
+    keys.dedup();
+    for (channel, number) in keys {
+        let mut points: std::collections::BTreeMap<Time, f32> = pattern
+            .controllers
+            .iter()
+            .find(|l| l.channel == channel && l.number == number)
+            .map(|l| l.points.iter().map(|p| (p.position, p.value)).collect())
+            .unwrap_or_default();
+        let mut previous: Option<f64> = None;
+        for &(_, _, at, value) in moves.iter().filter(|m| m.0 == channel && m.1 == number) {
+            let at = previous.map_or(at, |p| at.max(p));
+            let place = |beat: f64| {
+                let epoch = (beat / length).floor();
+                Time::from_f64(beat - epoch * length, PPQ).clamp(Time::ZERO, last_tick)
+            };
+            let here = place(at);
+            if let Some(from) = previous {
+                // Clear what this pass moved over, wrapping at the loop.
+                let start = place(from);
+                let wraps = (at / length).floor() > (from / length).floor();
+                points.retain(|&p, _| {
+                    let inside = if at - from >= length {
+                        p != start
+                    } else if wraps {
+                        p > start || p < here
+                    } else {
+                        p > start && p < here
+                    };
+                    !inside
+                });
+            } else {
+                points.remove(&here);
+            }
+            points.insert(here, value);
+            previous = Some(at);
+        }
+        let points: Vec<ControllerPoint> = points
+            .into_iter()
+            .map(|(position, value)| ControllerPoint { position, value })
+            .collect();
+        // Moves that repeat the value before them say nothing new.
+        let mut kept: Vec<ControllerPoint> = Vec::with_capacity(points.len());
+        for p in points {
+            if kept.last().is_none_or(|k| k.value != p.value) {
+                kept.push(p);
+            }
+        }
+        kept.truncate(peel_document::MAX_CONTROLLER_POINTS);
+        lanes.push(ControllerLane {
+            channel,
+            number,
+            points: kept,
+        });
+    }
+    lanes
 }
 
 #[cfg(test)]

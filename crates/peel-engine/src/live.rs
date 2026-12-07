@@ -181,6 +181,11 @@ pub enum RecordedPerformanceKind {
         pressure: f32,
         timbre: f32,
     },
+    /// A MIDI controller sent to the instrument (0..=1).
+    Controller {
+        number: u8,
+        value: f32,
+    },
     Reset,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
