@@ -913,3 +913,80 @@ fn the_cc_lane_shows_one_controller_at_a_time_and_clears_it() {
         1
     );
 }
+
+#[test]
+fn the_cc_lane_draws_moves_and_deletes_them() {
+    let mut h = H::new();
+    let (pid, a, _) = h.roll();
+    h.pick_lane(Lane::Controllers);
+    h.frame();
+    let moves = |h: &H, number: u8| -> Vec<(f64, f32)> {
+        h.session()
+            .project()
+            .pattern(pid)
+            .unwrap()
+            .controllers
+            .iter()
+            .find(|l| l.channel == a.channel && l.number == number)
+            .map(|l| {
+                l.points
+                    .iter()
+                    .map(|p| (p.position.as_f64(), p.value))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let lane = h.rect(W::new("roll-cc"));
+    let inner = lane.shrink2(0.0, 8.0);
+    let y = |v: f32| inner.bottom() - v * inner.h;
+    // A click with no controller chosen draws the mod wheel, on the grid
+    // and on the 7-bit scale.
+    let before = h.session().doc.revision();
+    h.click_at(vec2(h.x(1.03), y(0.5)));
+    let drawn = moves(&h, 1);
+    assert_eq!(drawn.len(), 1);
+    assert_eq!(drawn[0].0, 1.0);
+    assert!((drawn[0].1 * 127.0 - (drawn[0].1 * 127.0).round()).abs() < 1e-4);
+    assert!((drawn[0].1 - 0.5).abs() < 0.02, "{drawn:?}");
+    h.valid();
+    // Drag a new move: one undo step adds it where the drag ended.
+    h.drag(vec2(h.x(2.0), y(0.2)), vec2(h.x(3.0), y(1.0)), 4);
+    let drawn = moves(&h, 1);
+    assert_eq!(drawn.len(), 2);
+    assert_eq!(drawn[1], (3.0, 1.0));
+    h.studio.session.doc.undo();
+    assert_eq!(moves(&h, 1).len(), 1);
+    h.studio.session.doc.redo();
+    // Drag the first handle: it cannot pass its neighbour.
+    h.frame();
+    h.drag(vec2(h.x(1.0), y(drawn[0].1)), vec2(h.x(3.5), y(0.0)), 4);
+    let dragged = moves(&h, 1);
+    assert!(dragged[0].0 < 3.0, "{dragged:?}");
+    assert_eq!(dragged[0].1, 0.0);
+    // Right-click removes a move; removing the last removes the lane.
+    h.right_click_at(vec2(h.x(3.0), y(1.0)));
+    assert_eq!(moves(&h, 1).len(), 1);
+    let first = moves(&h, 1)[0];
+    h.right_click_at(vec2(h.x(first.0), y(first.1)));
+    assert!(
+        h.session()
+            .project()
+            .pattern(pid)
+            .unwrap()
+            .controllers
+            .is_empty()
+    );
+    // Add chooses another controller to draw.
+    h.frame();
+    h.click(W::new("roll-cc-add"));
+    h.frame();
+    // Heading, then breath, foot and volume: the mod wheel is already
+    // the lane shown.
+    h.click(W::new("roll-cc-add").with("menu").with(("item", 3usize)));
+    assert_eq!(h.studio.ws.roll.controller, Some(7));
+    h.frame();
+    h.click_at(vec2(h.x(0.0), y(1.0)));
+    assert_eq!(moves(&h, 7), vec![(0.0, 1.0)]);
+    h.valid();
+    assert!(h.session().doc.revision() > before);
+}

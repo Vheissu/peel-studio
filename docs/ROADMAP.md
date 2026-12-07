@@ -81,9 +81,9 @@ pressure; a mapping the plugin changes while loaded is not followed, and
 a controller mapped to a saved parameter does not update Peel's copy.
 Unbound live controllers reach CLAP (as MIDI) and VST3 plugins and are
 recorded into the pattern with the notes and shown in the piano roll's
-CC lane (view and clear; not drawn by hand yet). MIDI files import and
-export them as control changes. A controller's position
-when a take starts is not known until it moves. Still to come: VST3
+CC lane, where moves can also be drawn, dragged and deleted. MIDI files
+import and export them as control changes. A controller's position when
+a take starts is not known until it moves. Still to come: VST3
 windows on Linux, isolated plugin workers and Audio Units on macOS.
 
 ## Phase 4: the rest of the specification

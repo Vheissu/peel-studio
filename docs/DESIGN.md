@@ -489,8 +489,13 @@ CC shows the channel's recorded controller moves for the whole pattern,
 one controller at a time: a stepped line with a faint fill over 0-127,
 each value held to the next move and the last to the pattern's end. When
 more than one controller is recorded, a chooser at the top left names
-them (Mod wheel, Expression, CC 20). Clear removes the shown controller's
-moves in one undo step. Points cannot be drawn or dragged yet.
+them (Mod wheel, Expression, CC 20). Add, before the chooser, offers
+common controllers to draw that have no moves yet. A click adds a move on
+the grid (Alt for off the grid), on the 7-bit scale, and keeps dragging
+it; a handle drags between its neighbours with its value in a tag; a
+right-click or Delete removes the move under the pointer. A dense
+recording shows only the handle under the pointer, like the expression
+lanes. Clear removes the shown controller's moves in one undo step.
 
 ## Audio sheet
 

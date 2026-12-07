@@ -1796,6 +1796,46 @@ fn draw_steps(
 
 /// The channel's recorded controller moves in this pattern, one controller
 /// at a time: a stepped line over the pattern, with Clear.
+/// Controllers offered by the CC lane's Add menu.
+const ADD_CONTROLLERS: [u8; 8] = [1, 2, 4, 7, 10, 11, 71, 74];
+
+/// A controller point being placed or moved.
+#[derive(Clone, Default)]
+struct CcDrag {
+    active: bool,
+    number: u8,
+    /// Index of the dragged point in `origin`.
+    index: usize,
+    origin: Vec<peel_document::ControllerPoint>,
+    gesture: u64,
+    label: String,
+}
+
+/// Replaces one lane's moves; no moves removes the lane.
+fn set_lane(pt: &mut Pattern, channel: Id, number: u8, moves: &[peel_document::ControllerPoint]) {
+    let at = pt
+        .controllers
+        .iter()
+        .position(|l| l.channel == channel && l.number == number);
+    match (at, moves.is_empty()) {
+        (Some(i), true) => {
+            pt.controllers.remove(i);
+        }
+        (Some(i), false) => pt.controllers[i].points = moves.to_vec(),
+        (None, false) => pt.controllers.push(peel_document::ControllerLane {
+            channel,
+            number,
+            points: moves.to_vec(),
+        }),
+        (None, true) => {}
+    }
+}
+
+/// A 0..=1 value on the 7-bit MIDI scale.
+fn cc_step(value: f32) -> f32 {
+    (value.clamp(0.0, 1.0) * 127.0).round() / 127.0
+}
+
 fn controller_lane(
     ui: &mut Ui,
     r: Rect,
@@ -1822,27 +1862,28 @@ fn controller_lane(
         .filter(|l| l.channel == ch.id)
         .collect();
     lanes.sort_by_key(|l| l.number);
-    let shown = ws
+    // The controller drawn into: the chosen one, even before it has moves,
+    // else the lowest recorded, else the mod wheel.
+    let target = ws
         .roll
         .controller
-        .and_then(|n| lanes.iter().position(|l| l.number == n))
-        .unwrap_or(0);
-    let current = lanes.get(shown).copied();
+        .or_else(|| lanes.first().map(|l| l.number))
+        .unwrap_or(1);
+    let current = lanes.iter().copied().find(|l| l.number == target);
+    let moves: Vec<peel_document::ControllerPoint> =
+        current.map_or_else(Vec::new, |l| l.points.clone());
+    let target_name = crate::note_expr::controller_name(target);
     let y = |value: f32| inner.bottom() - value.clamp(0.0, 1.0) * inner.h;
-    // Registered before the controls drawn over it, so they take the clicks.
+    let value_at = |py: f32| cc_step((inner.bottom() - py) / inner.h.max(1.0));
     let id = W::new("roll-cc");
-    ui.interact(id, lane);
+    let drag_id = id.with("drag");
+    // Registered before the controls drawn over it, so they take the clicks.
+    let resp = ui.interact(id, lane);
     ui.describe(
         id,
         peel_ui::Role::Canvas,
         "Controller lane",
-        &current.map_or("Nothing recorded".to_string(), |l| {
-            format!(
-                "{}, {} moves",
-                crate::note_expr::controller_name(l.number),
-                l.points.len()
-            )
-        }),
+        &format!("{target_name}, {} moves", moves.len()),
     );
 
     // Reference lines at the bottom and middle of the range.
@@ -1850,15 +1891,22 @@ fn controller_lane(
         .hline(lane.x, lane.right(), y(0.0).round() + 0.5, t.line_strong);
     ui.scene
         .hline(lane.x, lane.right(), y(0.5).round() + 0.5, t.line);
+    let pointer = ui.pointer().filter(|p| lane.contains(*p));
+    let hot_point = pointer.and_then(|p| {
+        moves.iter().position(|m| {
+            let c = vec2(v.x(m.position.as_f64()), y(m.value));
+            (c.x - p.x).abs() <= 6.0 && (c.y - p.y).abs() <= 6.0
+        })
+    });
+    let active = ui.state::<CcDrag>(drag_id).clone();
     ui.scene.push_clip(lane);
-    if let Some(l) = current {
+    {
         // Each value holds to the next move; the last to the pattern's end.
         let end = v.x(pattern.length.as_f64());
         let mut prev: Option<f32> = None;
-        for (i, p) in l.points.iter().enumerate() {
+        for (i, p) in moves.iter().enumerate() {
             let x0 = v.x(p.position.as_f64());
-            let x1 = l
-                .points
+            let x1 = moves
                 .get(i + 1)
                 .map_or(end, |n| v.x(n.position.as_f64()))
                 .max(x0);
@@ -1881,57 +1929,98 @@ fn controller_lane(
             }
             prev = Some(p.value);
         }
+        // Sparse lanes show every handle; a dense recording shows the line
+        // alone and only the handle under the pointer or being dragged.
+        let span = (end - v.x(0.0)).max(1.0);
+        let sparse = span / moves.len().max(1) as f32 >= 10.0;
+        for (i, m) in moves.iter().enumerate() {
+            let on = hot_point == Some(i)
+                || (active.active && active.number == target && active.index == i);
+            if !sparse && !on {
+                continue;
+            }
+            let c = vec2(v.x(m.position.as_f64()), y(m.value));
+            ui.scene.circle(
+                c,
+                if on { 4.5 } else { 3.5 },
+                if on { color.lighten(0.3) } else { color },
+            );
+            ui.scene.circle(c, 1.5, t.panel_alt);
+        }
     }
     ui.scene.pop_clip();
 
-    // Top-left: which controller, when there are several.
-    let names: Vec<String> = lanes
+    // Top-left: which controller, and Add for another.
+    let mut numbers: Vec<u8> = lanes.iter().map(|l| l.number).collect();
+    if !numbers.contains(&target) {
+        numbers.push(target);
+        numbers.sort_unstable();
+    }
+    let names: Vec<String> = numbers
         .iter()
-        .map(|l| crate::note_expr::controller_name(l.number))
+        .map(|n| crate::note_expr::controller_name(*n))
         .collect();
-    if lanes.len() > 1 {
+    let mut left = Rect {
+        x: lane.x + 6.0,
+        y: lane.y + 3.0,
+        w: (lane.w - 200.0).max(60.0),
+        h: 18.0,
+    };
+    let add = left.cut_left(46.0);
+    ui.scene
+        .rect(add.expand(2.0), t.radius_s, t.panel_alt.alpha(0.9));
+    let add_id = W::new("roll-cc-add");
+    let add_resp = ui.button(add_id, add, "Add");
+    ui.tooltip(&add_resp, "Draw another controller");
+    if add_resp.clicked {
+        ui.open_popup(add_id.with("menu"), add);
+    }
+    let offered: Vec<u8> = ADD_CONTROLLERS
+        .into_iter()
+        .filter(|n| !numbers.contains(n))
+        .collect();
+    let items: Vec<MenuItem> = std::iter::once(MenuItem::Heading("Controller".into()))
+        .chain(offered.iter().map(|n| {
+            MenuItem::new(format!(
+                "{} (CC {n})",
+                crate::note_expr::controller_name(*n)
+            ))
+        }))
+        .collect();
+    if let Some(i) = ui.menu(add_id.with("menu"), vec2(add.x, add.bottom() + 4.0), &items)
+        && let Some(n) = i.checked_sub(1).and_then(|i| offered.get(i))
+    {
+        ws.roll.controller = Some(*n);
+    }
+    left.cut_left(8.0);
+    if numbers.len() > 1 {
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
         let w = refs
             .iter()
             .map(|n| ui.measure(n, t.caption).x + 16.0)
             .sum::<f32>()
-            .min(lane.w - 160.0)
+            .min(left.w)
             .max(60.0);
-        let mut sel = shown;
-        let at = Rect {
-            x: lane.x + 6.0,
-            y: lane.y + 3.0,
-            w,
-            h: 18.0,
-        };
+        let mut sel = numbers.iter().position(|n| *n == target).unwrap_or(0);
+        let at = left.with_w(w);
         ui.scene
             .rect(at.expand(2.0), t.radius_s, t.panel_alt.alpha(0.9));
         if ui.segmented(W::new("roll-cc-pick"), at, &refs, &mut sel) {
-            ws.roll.controller = lanes.get(sel).map(|l| l.number);
+            ws.roll.controller = numbers.get(sel).copied();
         }
     } else {
-        let text = current.map_or_else(
-            || "No controller moves recorded for this channel".to_string(),
-            |l| crate::note_expr::controller_name(l.number),
-        );
-        ui.text(
-            Rect {
-                x: lane.x + 8.0,
-                y: lane.y + 3.0,
-                w: (lane.w - 180.0).max(40.0),
-                h: 18.0,
-            },
-            &text,
-            t.caption,
-            t.text_faint,
-            Align::Start,
-        );
+        let text = if moves.is_empty() {
+            format!("{target_name}: click to draw moves")
+        } else {
+            target_name.clone()
+        };
+        ui.text(left, &text, t.caption, t.text_faint, Align::Start);
     }
 
     // Top-right: the scale and Clear.
     let scale_text = "0–127";
     let text_w = ui.measure(scale_text, t.caption).x;
-    let clear_w = if current.is_some() { 52.0 } else { 0.0 };
+    let clear_w = if moves.is_empty() { 0.0 } else { 52.0 };
     let mut bar = Rect {
         x: lane.right() - 10.0 - clear_w - text_w,
         y: lane.y + 3.0,
@@ -1940,25 +2029,171 @@ fn controller_lane(
     };
     ui.scene
         .rect(bar.expand(2.0), t.radius_s, t.panel_alt.alpha(0.9));
-    if let Some(l) = current {
-        let name = crate::note_expr::controller_name(l.number);
+    if !moves.is_empty() {
         let clear = ui.button(W::new("roll-cc-clear"), bar.cut_right(46.0), "Clear");
         ui.tooltip(
             &clear,
-            &format!("Remove the recorded {} moves", name.to_lowercase()),
+            &format!("Remove the {} moves", target_name.to_lowercase()),
         );
         if clear.clicked {
-            let (channel, number) = (l.channel, l.number);
-            s.doc.edit(format!("Clear {}", name.to_lowercase()), |p| {
-                if let Some(pt) = p.pattern_mut(pid) {
-                    pt.controllers
-                        .retain(|l| !(l.channel == channel && l.number == number));
-                }
-            });
+            let channel = ch.id;
+            s.doc
+                .edit(format!("Clear {}", target_name.to_lowercase()), |p| {
+                    if let Some(pt) = p.pattern_mut(pid) {
+                        set_lane(pt, channel, target, &[]);
+                    }
+                });
+            ws.roll.controller = None;
         }
         bar.cut_right(6.0);
     }
     ui.text(bar, scale_text, t.caption, t.text_faint, Align::End);
+
+    // Editing: click to add a move and drag it, drag a handle to move it,
+    // right-click or Delete to remove it. Alt places off the grid.
+    let snap = ws.roll.snap;
+    let tick = Time::new(1, 960);
+    let last = (pattern.length - tick).max(Time::ZERO);
+    let position_at = |x: f32, free: bool| -> Time {
+        let abs = Time::from_f64(v.beat(x).max(0.0), 960);
+        let abs = if free { abs } else { abs.round_to(snap) };
+        abs.max(Time::ZERO).min(last)
+    };
+    if resp.hovered {
+        ui.set_cursor(if hot_point.is_some() {
+            CursorIcon::Grab
+        } else {
+            CursorIcon::Crosshair
+        });
+    }
+    let name = target_name.to_lowercase();
+    if resp.pressed
+        && let Some(p) = ui.pointer()
+    {
+        let gesture = id.0 ^ (ui.time() * 1000.0) as u64;
+        if let Some(i) = hot_point {
+            *ui.state::<CcDrag>(drag_id) = CcDrag {
+                active: true,
+                number: target,
+                index: i,
+                origin: moves.clone(),
+                gesture,
+                label: format!("Move {name}"),
+            };
+        } else {
+            let new = peel_document::ControllerPoint {
+                position: position_at(p.x, ui.input.modifiers.alt),
+                value: value_at(p.y),
+            };
+            let mut origin: Vec<_> = moves
+                .iter()
+                .copied()
+                .filter(|m| m.position != new.position)
+                .collect();
+            let index = origin.partition_point(|m| m.position < new.position);
+            origin.insert(index, new);
+            let label = format!("Add {name} move");
+            let (channel, pts) = (ch.id, origin.clone());
+            s.doc.edit_gesture(gesture, label.clone(), |doc| {
+                if let Some(pt) = doc.pattern_mut(pid) {
+                    set_lane(pt, channel, target, &pts);
+                }
+            });
+            ws.roll.controller = Some(target);
+            *ui.state::<CcDrag>(drag_id) = CcDrag {
+                active: true,
+                number: target,
+                index,
+                origin,
+                gesture,
+                label,
+            };
+        }
+    }
+
+    let st = ui.state::<CcDrag>(drag_id).clone();
+    if st.active {
+        if ui.input.down[0] {
+            if let Some(p) = ui.pointer() {
+                let lo = if st.index == 0 {
+                    Time::ZERO
+                } else {
+                    st.origin[st.index - 1].position + tick
+                };
+                let hi = st
+                    .origin
+                    .get(st.index + 1)
+                    .map_or(last, |m| m.position - tick);
+                let position = position_at(p.x, ui.input.modifiers.alt)
+                    .max(lo)
+                    .min(hi.max(lo));
+                let value = value_at(p.y);
+                let mut pts = st.origin.clone();
+                pts[st.index] = peel_document::ControllerPoint { position, value };
+                let channel = ch.id;
+                let number = st.number;
+                s.doc.edit_gesture(st.gesture, st.label.clone(), |doc| {
+                    if let Some(pt) = doc.pattern_mut(pid) {
+                        set_lane(pt, channel, number, &pts);
+                    }
+                });
+                // Value tag beside the point while it moves.
+                let at = vec2(v.x(position.as_f64()), y(value));
+                let text = format!("{}", (value * 127.0).round() as i32);
+                ui.with_layer(peel_ui::LayerId::ABOVE, |ui| {
+                    let w = 40.0;
+                    let tag = Rect {
+                        x: (at.x + 8.0).min(lane.right() - w),
+                        y: (at.y - 20.0).max(lane.y),
+                        w,
+                        h: 16.0,
+                    };
+                    ui.scene.rect(tag, t.radius_s, t.raised);
+                    ui.text(tag, &text, t.readout_small, t.text, Align::Center);
+                });
+                ui.set_cursor(CursorIcon::Grabbing);
+            }
+        } else {
+            *ui.state::<CcDrag>(drag_id) = CcDrag::default();
+            s.doc.end_gesture();
+        }
+    } else if let Some(i) = hot_point {
+        let m = moves[i];
+        let r = Rect {
+            x: v.x(m.position.as_f64()) - 6.0,
+            y: y(m.value) - 6.0,
+            w: 12.0,
+            h: 12.0,
+        };
+        let hover = peel_ui::Response {
+            id: id.with(("pt", i)),
+            rect: r,
+            hovered: true,
+            ..resp
+        };
+        ui.tooltip(
+            &hover,
+            &format!(
+                "{} at {:.2} beats",
+                (m.value * 127.0).round() as i32,
+                m.position.as_f64()
+            ),
+        );
+        let delete = resp.secondary_clicked
+            || (!ws.sheet_open()
+                && (ui.input.take_named(NamedKey::Delete)
+                    || ui.input.take_named(NamedKey::Backspace)));
+        if delete {
+            let mut pts = moves.clone();
+            pts.remove(i);
+            let channel = ch.id;
+            s.doc.edit(format!("Delete {name} move"), |doc| {
+                if let Some(pt) = doc.pattern_mut(pid) {
+                    set_lane(pt, channel, target, &pts);
+                }
+            });
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
