@@ -169,6 +169,15 @@ pub fn compile(p: &Project, ctx: &CompileContext) -> (RenderPlan, PlanIndex) {
                     &mut expression_notes,
                     &mut note_identities,
                 );
+                controller_lanes(
+                    pt,
+                    Time::ZERO,
+                    Time::ZERO,
+                    pt.length,
+                    &index,
+                    &channels,
+                    &mut automation,
+                );
             }
             (len.as_f64(), Some((0.0, len.as_f64())))
         }
@@ -202,6 +211,15 @@ pub fn compile(p: &Project, ctx: &CompileContext) -> (RenderPlan, PlanIndex) {
                                 &mut seq,
                                 &mut expression_notes,
                                 &mut note_identities,
+                            );
+                            controller_lanes(
+                                pt,
+                                clip.start,
+                                clip.offset,
+                                clip.length,
+                                &index,
+                                &channels,
+                                &mut automation,
                             );
                         }
                     }
@@ -600,6 +618,86 @@ fn realize(
     }
 }
 
+/// Compiles one pattern instance's controller moves (see [`realize`] for
+/// the arguments) into engine lanes. A clip that starts part way through
+/// a move sends that move's value at its start.
+fn controller_lanes(
+    pt: &Pattern,
+    start: Time,
+    offset: Time,
+    length: Time,
+    index: &PlanIndex,
+    channels: &[ChannelRoute],
+    out: &mut Vec<peel_engine::AutomationLane>,
+) {
+    let l = pt.length;
+    if !l.is_positive() || !length.is_positive() {
+        return;
+    }
+    let end = start + length;
+    for lane in &pt.controllers {
+        let Some(route) = index
+            .channels
+            .get(&lane.channel)
+            .and_then(|&c| channels.get(usize::from(c)))
+        else {
+            continue;
+        };
+        if !peel_document::storable_controller(lane.number) {
+            continue;
+        }
+        let mut moves: Vec<(f64, f32)> = Vec::new();
+        // The value already in force at the clip's start.
+        let lead = offset.rem_euclid(l);
+        let held = lane.value_at(lead).or_else(|| {
+            (offset >= l)
+                .then(|| lane.points.last().map(|p| p.value))
+                .flatten()
+        });
+        if let Some(v) = held {
+            moves.push((start.as_f64(), v));
+        }
+        let first_k = offset.checked_div(l).map(|q| q.floor_int()).unwrap_or(0);
+        let mut k = first_k.max(0);
+        loop {
+            let origin = start - offset + l.mul_int(k as i64);
+            if origin >= end || k > 1_000_000 {
+                break;
+            }
+            for p in lane.points.iter().filter(|p| p.position < l) {
+                let at = origin + p.position;
+                // A move at the start is already `held`.
+                if at > start && at < end {
+                    moves.push((at.as_f64(), p.value.clamp(0.0, 1.0)));
+                }
+            }
+            k += 1;
+        }
+        if moves.is_empty() {
+            continue;
+        }
+        // Each value holds until the next move: the engine draws straight
+        // lines, so every move after the first starts with the old value.
+        let mut points = Vec::with_capacity(moves.len() * 2);
+        for (i, &(at, v)) in moves.iter().enumerate() {
+            if i > 0 {
+                points.push((at, moves[i - 1].1));
+            }
+            points.push((at, v));
+        }
+        out.push(peel_engine::AutomationLane {
+            target: peel_engine::AutomationTarget::Controller {
+                slot: route.slot,
+                number: lane.number,
+            },
+            start: start.as_f64(),
+            end: end.as_f64(),
+            points,
+            last: peel_engine::AUTOMATION_UNSET,
+        });
+    }
+}
+
 /// True if two plans differ only in gains, pans and mutes, so realtime
 /// commands can update the running plan without a swap.
 pub fn same_structure(a: &RenderPlan, b: &RenderPlan) -> bool {
@@ -870,6 +968,74 @@ mod tests {
         assert_eq!(plan.tracks.len(), 2);
         assert_eq!(plan.master, 1);
         assert_eq!(plan.channels[0].track, 0);
+    }
+
+    #[test]
+    fn controller_moves_loop_with_the_clip_and_hold_between_moves() {
+        let (mut p, cid, pid) = project();
+        let pat = Arc::make_mut(&mut p.patterns[0]);
+        let point = |beat, value| peel_document::ControllerPoint {
+            position: Time::beats(beat),
+            value,
+        };
+        pat.controllers.push(peel_document::ControllerLane {
+            channel: cid,
+            number: 1,
+            points: vec![point(1, 0.25), point(3, 0.75)],
+        });
+        let lane = p.arrangement().tracks[0].id;
+        // From beat 2 of the pattern, for one and a half loops.
+        p.arrangement_mut().clips.push(Clip {
+            id: Id::new(),
+            track: lane,
+            start: Time::beats(8),
+            length: Time::beats(6),
+            offset: Time::beats(2),
+            muted: false,
+            content: ClipContent::Pattern { pattern: pid },
+        });
+        let (slots, meters) = ctx_for(&p);
+        let samples = HashMap::new();
+        let (plan, _) = compile(
+            &p,
+            &CompileContext {
+                mode: PlayMode::Song,
+                slots: &slots,
+                meters: &meters,
+                samples: &samples,
+            },
+        );
+        let lanes: Vec<_> = plan
+            .automation
+            .iter()
+            .filter(|l| {
+                matches!(
+                    l.target,
+                    peel_engine::AutomationTarget::Controller { number: 1, .. }
+                )
+            })
+            .collect();
+        assert_eq!(lanes.len(), 1);
+        let lane = lanes[0];
+        assert_eq!((lane.start, lane.end), (8.0, 14.0));
+        // The clip starts at pattern beat 2: the wheel is at 0.25 there.
+        for (beat, want) in [
+            (8.0, 0.25),
+            (8.9, 0.25),
+            (9.0, 0.75),
+            (10.5, 0.75),
+            (11.0, 0.25),
+            (12.9, 0.25),
+            (13.0, 0.75),
+        ] {
+            assert_eq!(lane.value_at(beat), Some(want), "at {beat}");
+        }
+        assert_eq!(lane.value_at(14.0), None);
+        // A lane without a move at its start waits for its first one.
+        let mut early = lane.clone();
+        early.points.remove(0);
+        early.points.remove(0);
+        assert_eq!(early.value_at(8.5), None);
     }
 
     #[test]

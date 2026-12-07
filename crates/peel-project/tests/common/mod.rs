@@ -106,6 +106,7 @@ pub fn rich_project(managed_asset: Option<peel_document::AudioAsset>) -> Project
         length: Time::new(7, 2),
         notes: vec![],
         expression: Vec::new(),
+        controllers: Vec::new(),
     };
     for i in 0..9 {
         let mut n = Note::new(
@@ -141,6 +142,7 @@ pub fn rich_project(managed_asset: Option<peel_document::AudioAsset>) -> Project
         length: Time::beats(4),
         notes: vec![],
         expression: Vec::new(),
+        controllers: Vec::new(),
     };
     for beat in 0..4 {
         steps.notes.push(Note::new(

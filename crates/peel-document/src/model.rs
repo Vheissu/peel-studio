@@ -34,8 +34,11 @@ pub const AUDIO_MARKERS_SCHEMA: u32 = 6;
 /// First schema that stores detected pitches on regions. Older readers
 /// would drop them and a zone-mapped Sampler would go silent.
 pub const REGION_PITCH_SCHEMA: u32 = 7;
+/// First schema that stores MIDI controller moves in patterns. Older
+/// readers would drop them and the mod wheel would stop moving.
+pub const CONTROLLERS_SCHEMA: u32 = 8;
 /// Newest project schema this reader supports.
-pub const SCHEMA_VERSION: u32 = REGION_PITCH_SCHEMA;
+pub const SCHEMA_VERSION: u32 = CONTROLLERS_SCHEMA;
 
 /// Key used for a step that has not been given a pitch (C5 in Peel's
 /// convention, MIDI 60).
@@ -148,6 +151,45 @@ pub struct Pattern {
     /// Per-note performance events, addressed by the note's stable identity.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub expression: Vec<NoteExpression>,
+    /// Recorded MIDI controller moves (mod wheel, expression pedal, ...),
+    /// one lane per channel and controller number.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub controllers: Vec<ControllerLane>,
+}
+
+/// Most points one controller lane may hold.
+pub const MAX_CONTROLLER_POINTS: usize = 65_536;
+
+/// Whether MIDI controller `number` can be stored in a pattern: 0..=119,
+/// except data entry and RPN/NRPN selection (6, 38, 98-101) and sustain
+/// (64), which have roles of their own.
+pub fn storable_controller(number: u8) -> bool {
+    number < 120 && !matches!(number, 6 | 38 | 64 | 98..=101)
+}
+
+/// One MIDI controller's moves on one channel of a pattern.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ControllerLane {
+    pub channel: Id,
+    /// The MIDI controller number; see [`storable_controller`].
+    pub number: u8,
+    /// Moves sorted by position. Each value holds until the next move.
+    pub points: Vec<ControllerPoint>,
+}
+
+/// A controller value 0..=1 from a pattern-relative position on.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ControllerPoint {
+    pub position: Time,
+    pub value: f32,
+}
+
+impl ControllerLane {
+    /// The value at pattern position `at`, if a move comes at or before it.
+    pub fn value_at(&self, at: Time) -> Option<f32> {
+        let i = self.points.partition_point(|p| p.position <= at);
+        i.checked_sub(1).map(|i| self.points[i].value)
+    }
 }
 
 /// Maximum stored control points across the three curves of one note.
@@ -272,8 +314,10 @@ impl Pattern {
         self.notes.iter().filter(move |n| n.channel == channel)
     }
 
+    /// Whether the pattern has notes or controller moves for `channel`.
     pub fn uses_channel(&self, channel: Id) -> bool {
         self.notes.iter().any(|n| n.channel == channel)
+            || self.controllers.iter().any(|l| l.channel == channel)
     }
 
     pub fn sort_notes(&mut self) {

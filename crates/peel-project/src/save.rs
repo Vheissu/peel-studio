@@ -133,7 +133,9 @@ pub fn save_with(project: &Project, path: &Path, opts: &SaveOptions) -> Result<S
         // Older readers discard unknown fields. Raising the minimum schema
         // keeps them from opening or overwriting recorded expression or
         // loop-recording takes.
-        schema: project.schema.max(if has_region_pitches(project) {
+        schema: project.schema.max(if has_controllers(project) {
+            peel_document::CONTROLLERS_SCHEMA
+        } else if has_region_pitches(project) {
             peel_document::REGION_PITCH_SCHEMA
         } else if has_audio_markers(project) {
             peel_document::AUDIO_MARKERS_SCHEMA
@@ -263,6 +265,9 @@ pub fn required_capabilities(project: &Project) -> Vec<String> {
     if has_region_pitches(project) {
         ids.push("region_pitches".to_string());
     }
+    if has_controllers(project) {
+        ids.push("controllers".to_string());
+    }
     ids.sort();
     ids.dedup();
     ids
@@ -284,6 +289,10 @@ fn has_launch_settings(project: &Project) -> bool {
 
 fn has_audio_markers(project: &Project) -> bool {
     project.assets.iter().any(|a| !a.markers.is_empty())
+}
+
+fn has_controllers(project: &Project) -> bool {
+    project.patterns.iter().any(|p| !p.controllers.is_empty())
 }
 
 fn has_region_pitches(project: &Project) -> bool {

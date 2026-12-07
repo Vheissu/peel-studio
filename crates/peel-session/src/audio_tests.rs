@@ -2091,6 +2091,7 @@ fn regions_become_an_instrument_played_by_pitch() {
                 peel_document::Note::new(ch, Time::beats(2), Time::beats(1), 72, 1.0),
             ],
             expression: Vec::new(),
+            controllers: Vec::new(),
         }));
     });
     let heard_pitches = |s: &mut Session, name: &str| {
@@ -2314,6 +2315,7 @@ fn files_join_into_an_instrument_with_layers_and_round_robins() {
                 note(4, 1.0),
             ],
             expression: Vec::new(),
+            controllers: Vec::new(),
         }));
     });
     let out = read_wav(&export_to(&mut s, &dir.path("bass.wav"), 48_000).unwrap());
@@ -2461,6 +2463,7 @@ fn a_joined_guitar_plays_in_tune_louder_when_harder_and_without_clicks() {
             length: len,
             notes,
             expression: Vec::new(),
+            controllers: Vec::new(),
         }));
     });
     let out = read_wav(&export_to(&mut s, &dir.path("guitar.wav"), 48_000).unwrap());

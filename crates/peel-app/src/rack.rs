@@ -1523,6 +1523,16 @@ pub(crate) fn duplicate_channel(
             pt.notes.extend(copies);
             pt.sort_notes();
             crate::note_expr::insert(pt, curves);
+            let lanes: Vec<_> = pt
+                .controllers
+                .iter()
+                .filter(|l| l.channel == cid)
+                .map(|l| peel_document::ControllerLane {
+                    channel: new_id,
+                    ..l.clone()
+                })
+                .collect();
+            pt.controllers.extend(lanes);
         }
     });
     select(ws, new_id);
@@ -1539,6 +1549,7 @@ pub fn delete_channel(s: &mut Session, ws: &mut Workspace, cid: Id) {
             if pt.uses_channel(cid) {
                 let pt = std::sync::Arc::make_mut(pt);
                 pt.notes.retain(|n| n.channel != cid);
+                pt.controllers.retain(|l| l.channel != cid);
                 crate::note_expr::prune(pt);
             }
         }

@@ -206,6 +206,51 @@ pub fn validate(p: &Project) -> Vec<Issue> {
                 pt.name
             )));
         }
+        let mut lanes = HashSet::new();
+        for lane in &pt.controllers {
+            if !channel_ids.contains(&lane.channel) {
+                issues.push(Issue::error(format!(
+                    "pattern {} has controller moves for a missing channel",
+                    pt.name
+                )));
+            }
+            if !crate::storable_controller(lane.number) {
+                issues.push(Issue::error(format!(
+                    "pattern {} has moves for controller {}, which cannot be stored",
+                    pt.name, lane.number
+                )));
+            }
+            if !lanes.insert((lane.channel, lane.number)) {
+                issues.push(Issue::error(format!(
+                    "pattern {} has two lanes for controller {} on one channel",
+                    pt.name, lane.number
+                )));
+            }
+            if lane.points.len() > crate::MAX_CONTROLLER_POINTS {
+                issues.push(Issue::error(format!(
+                    "pattern {} has too many moves for controller {}",
+                    pt.name, lane.number
+                )));
+            }
+            if lane.points.iter().any(|p| {
+                p.position.is_negative() || !p.value.is_finite() || !(0.0..=1.0).contains(&p.value)
+            }) {
+                issues.push(Issue::error(format!(
+                    "pattern {} has a controller move out of range",
+                    pt.name
+                )));
+            }
+            if lane
+                .points
+                .windows(2)
+                .any(|w| w[0].position >= w[1].position)
+            {
+                issues.push(Issue::error(format!(
+                    "pattern {} has unsorted or duplicate controller moves",
+                    pt.name
+                )));
+            }
+        }
     }
 
     if p.arrangements.is_empty() {

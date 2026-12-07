@@ -421,3 +421,58 @@ fn an_unmapped_controller_plays_the_instrument_and_a_mapped_one_does_not() {
     let recorded = s.take_recorded_performance();
     assert_eq!(recorded.len(), 2, "{recorded:?}");
 }
+
+#[test]
+fn recorded_controller_moves_reach_a_vst3_instrument_in_exports() {
+    use peel_document::{ControllerLane, ControllerPoint, Time};
+    let dir = fixture::temp_dir("session-controllers");
+    let mut project = template::beat_and_melody();
+    let mut piano = None;
+    for ch in &mut project.channels {
+        if ch.name == "Piano" {
+            ch.device = DeviceInstance::new(fixture::info("Peel Test Sine").type_id(), 1);
+            piano = Some(ch.id);
+        } else {
+            ch.muted = true;
+        }
+    }
+    for track in &mut project.mixer.tracks {
+        track.inserts.clear();
+    }
+    let piano = piano.expect("a piano channel");
+    let plain = project.clone();
+    // The mod wheel fully up from the top of every pattern the piano plays.
+    let mut lanes = 0;
+    for pattern in &mut project.patterns {
+        let pattern = std::sync::Arc::make_mut(pattern);
+        if pattern.notes.iter().any(|n| n.channel == piano) {
+            pattern.controllers.push(ControllerLane {
+                channel: piano,
+                number: 1,
+                points: vec![ControllerPoint {
+                    position: Time::ZERO,
+                    value: 1.0,
+                }],
+            });
+            lanes += 1;
+        }
+    }
+    assert!(lanes > 0);
+    let render = |project, name: &str| {
+        let mut s = Session::new_silent(project);
+        s.set_vst3_plugins(fixture::infos().to_vec());
+        s.tick();
+        assert!(s.missing_devices().is_empty(), "{:?}", s.missing_devices());
+        export(&mut s, &dir.join(name))
+    };
+    let full = rms(&render(plain, "plain.wav"));
+    let wheel = rms(&render(project, "wheel.wav"));
+    assert!(full > 0.01, "the piano plays: {full}");
+    // The wheel lands before each pattern's first notes, so every note is
+    // at half level.
+    assert!(
+        (wheel / full - 0.5).abs() < 0.01,
+        "the wheel should halve the level: {full} then {wheel}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}

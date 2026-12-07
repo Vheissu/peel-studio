@@ -139,3 +139,67 @@ fn slicing_expression_chases_the_new_start_and_prunes_deleted_notes() {
     pattern.retain_expression();
     assert!(pattern.expression.is_empty());
 }
+
+fn wheel(p: &Project) -> ControllerLane {
+    ControllerLane {
+        channel: p.channels[0].id,
+        number: 1,
+        points: vec![
+            ControllerPoint {
+                position: Time::ZERO,
+                value: 0.0,
+            },
+            ControllerPoint {
+                position: Time::beats(2),
+                value: 1.0,
+            },
+        ],
+    }
+}
+
+#[test]
+fn controller_lanes_roundtrip_and_hold_each_value() {
+    let (mut p, _) = fixture();
+    let lane = wheel(&p);
+    assert_eq!(lane.value_at(Time::new(-1, 2)), None);
+    assert_eq!(lane.value_at(Time::new(3, 2)), Some(0.0));
+    assert_eq!(lane.value_at(Time::beats(2)), Some(1.0));
+    p.pattern_mut(p.patterns[0].id)
+        .unwrap()
+        .controllers
+        .push(lane);
+    assert!(validate(&p).iter().all(|i| !i.is_error()));
+    let loaded: Project = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+    assert_eq!(p, loaded);
+}
+
+#[test]
+fn controller_validation_rejects_bad_lanes() {
+    let (mut p, _) = fixture();
+    let lane = wheel(&p);
+    p.pattern_mut(p.patterns[0].id)
+        .unwrap()
+        .controllers
+        .push(lane);
+    let invalid = |edit: fn(&mut Pattern)| {
+        let mut candidate = p.clone();
+        edit(candidate.pattern_mut(candidate.patterns[0].id).unwrap());
+        assert!(validate(&candidate).iter().any(Issue::is_error));
+    };
+    invalid(|pt| pt.controllers[0].channel = Id::new());
+    for number in [6, 38, 64, 98, 101, 120] {
+        let mut candidate = p.clone();
+        candidate
+            .pattern_mut(candidate.patterns[0].id)
+            .unwrap()
+            .controllers[0]
+            .number = number;
+        assert!(validate(&candidate).iter().any(Issue::is_error), "{number}");
+    }
+    invalid(|pt| pt.controllers.push(pt.controllers[0].clone()));
+    invalid(|pt| pt.controllers[0].points.swap(0, 1));
+    invalid(|pt| pt.controllers[0].points[1].position = Time::ZERO);
+    invalid(|pt| pt.controllers[0].points[0].position = Time::beats(-1));
+    invalid(|pt| pt.controllers[0].points[0].value = 1.5);
+    invalid(|pt| pt.controllers[0].points[0].value = f32::NAN);
+}

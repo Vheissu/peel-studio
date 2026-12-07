@@ -59,6 +59,7 @@ impl Project {
             length: Time::beats(4),
             notes: Vec::new(),
             expression: Vec::new(),
+            controllers: Vec::new(),
         };
         Project {
             format: FORMAT.to_string(),
@@ -174,6 +175,7 @@ mod tests {
             length: Time::beats(4),
             notes: vec![],
             expression: vec![],
+            controllers: vec![],
         }));
         let a = p.patterns[0].id;
         let mut doc = Document::new(p);

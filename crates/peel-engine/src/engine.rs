@@ -1241,8 +1241,9 @@ impl Engine {
 
         self.audio.begin_chunk();
         if was_playing {
-            self.schedule(block_start, block_end);
+            // First, so a controller lands ahead of this chunk's notes.
             self.apply_automation(beat_start);
+            self.schedule(block_start, block_end);
         }
         let overflows = self.stage.finish_chunk(&mut self.active);
         if overflows > 0 {
@@ -1266,8 +1267,19 @@ impl Engine {
             if !v.is_finite() || (v - lane.last).abs() <= f32::EPSILON {
                 continue;
             }
+            if let AutomationTarget::Controller { slot, number } = lane.target {
+                // Kept unsent if the slot's events are full, to retry.
+                if self
+                    .stage
+                    .push_on(slot as usize, 0, EventKind::Controller { number, value: v })
+                {
+                    lane.last = v;
+                }
+                continue;
+            }
             lane.last = v;
             match lane.target {
+                AutomationTarget::Controller { .. } => {}
                 AutomationTarget::Param { slot, id } => {
                     if let Some(Some(dev)) = self.slots.get_mut(slot as usize) {
                         dev.set_param(id, v);
@@ -1531,6 +1543,12 @@ impl Engine {
     fn transport_started(&mut self) {
         for dev in self.slots.iter_mut().flatten() {
             dev.transport_started();
+        }
+        // A controller may have moved live since: send the lane's value again.
+        for lane in self.plan.automation.iter_mut() {
+            if matches!(lane.target, AutomationTarget::Controller { .. }) {
+                lane.last = crate::plan::AUTOMATION_UNSET;
+            }
         }
     }
 

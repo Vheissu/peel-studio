@@ -52,6 +52,7 @@ fn add_pattern(project: &mut Project, name: &str, length: Time, notes: Vec<Note>
         length,
         notes,
         expression: Vec::new(),
+        controllers: Vec::new(),
     };
     p.sort_notes();
     let id = p.id;

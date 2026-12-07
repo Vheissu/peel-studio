@@ -751,6 +751,7 @@ impl Session {
                 length: end.ceil_to(bar).max(bar),
                 notes,
                 expression: Vec::new(),
+                controllers: Vec::new(),
             }));
         });
         self.sync();

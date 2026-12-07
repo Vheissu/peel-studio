@@ -829,4 +829,27 @@ fn audio_markers_round_trip_and_raise_the_schema_only_when_present() {
     );
     p.schema = manifest.schema;
     assert_eq!(load(&path).unwrap().project, p);
+    // Recorded controller moves raise it again.
+    let channel = p.channels[0].id;
+    std::sync::Arc::make_mut(&mut p.patterns[0])
+        .controllers
+        .push(peel_document::ControllerLane {
+            channel,
+            number: 1,
+            points: vec![peel_document::ControllerPoint {
+                position: peel_document::Time::ZERO,
+                value: 0.5,
+            }],
+        });
+    save(&p, &path).unwrap();
+    let manifest = read_manifest(&path).unwrap();
+    assert_eq!(manifest.schema, peel_document::CONTROLLERS_SCHEMA);
+    assert!(
+        manifest
+            .required_capabilities
+            .iter()
+            .any(|c| c == "controllers")
+    );
+    p.schema = manifest.schema;
+    assert_eq!(load(&path).unwrap().project, p);
 }

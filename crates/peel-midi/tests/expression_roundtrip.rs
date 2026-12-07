@@ -48,6 +48,7 @@ fn add_pattern(
         length,
         notes,
         expression,
+        controllers: Vec::new(),
     };
     pattern.sort_notes();
     let id = pattern.id;

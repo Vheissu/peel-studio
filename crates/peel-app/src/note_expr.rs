@@ -201,6 +201,7 @@ mod tests {
             length: Time::beats(4),
             notes: Vec::new(),
             expression: Vec::new(),
+            controllers: Vec::new(),
         };
         let n = Note::new(Id::new(), Time::ZERO, len, 60, 0.8);
         let id = n.id;

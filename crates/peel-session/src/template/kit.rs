@@ -197,6 +197,7 @@ impl Song {
             length: Time::beats(bars * BAR),
             notes,
             expression: Vec::new(),
+            controllers: Vec::new(),
         };
         let id = pat.id;
         self.p.patterns.push(Arc::new(pat));

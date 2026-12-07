@@ -275,6 +275,7 @@ impl Control {
                 let mut p = s.project().clone();
                 let pattern = Pattern {
                     expression: Vec::new(),
+                    controllers: Vec::new(),
                     id: Id::new(),
                     name,
                     color: p.next_channel_color(),

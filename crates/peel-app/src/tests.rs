@@ -993,8 +993,26 @@ fn duplicating_a_channel_copies_its_sound_effects_and_notes() {
         p.channel_mut(src).unwrap().gain_db = -4.0;
         let fx = template::device("peel.fx.compressor", None);
         p.mixer.track_mut(track).unwrap().inserts.push(fx);
+        std::sync::Arc::make_mut(&mut p.patterns[0])
+            .controllers
+            .push(peel_document::ControllerLane {
+                channel: src,
+                number: 1,
+                points: vec![peel_document::ControllerPoint {
+                    position: Time::ZERO,
+                    value: 0.5,
+                }],
+            });
     });
     let before = h.session().project().clone();
+    let lanes = |p: &peel_document::Project, ch| {
+        p.pattern(pid)
+            .unwrap()
+            .controllers
+            .iter()
+            .filter(|l| l.channel == ch)
+            .count()
+    };
     let notes = |p: &peel_document::Project, ch| -> Vec<(Time, u8)> {
         p.pattern(pid)
             .unwrap()
@@ -1024,6 +1042,7 @@ fn duplicating_a_channel_copies_its_sound_effects_and_notes() {
     assert_ne!(b.inserts[0].id, a.inserts[0].id);
     assert!(!notes(&p, src).is_empty());
     assert_eq!(notes(&p, copy), notes(&p, src));
+    assert_eq!((lanes(&p, src), lanes(&p, copy)), (1, 1));
     assert_eq!(h.studio.ws.selected_channel, Some(copy));
     assert!(peel_document::validate(&p).iter().all(|i| !i.is_error()));
     // The next copy counts on, and can leave the notes behind.
@@ -1033,6 +1052,13 @@ fn duplicating_a_channel_copies_its_sound_effects_and_notes() {
     let p = h.session().project().clone();
     assert_eq!(p.channel(third).unwrap().name, "Kick 3");
     assert!(notes(&p, third).is_empty());
+    assert_eq!(lanes(&p, third), 0);
+    // Deleting a channel takes its controller moves with it.
+    crate::rack::delete_channel(&mut h.studio.session, &mut h.studio.ws, copy);
+    let p = h.session().project().clone();
+    assert_eq!((lanes(&p, src), lanes(&p, copy)), (1, 0));
+    assert!(peel_document::validate(&p).iter().all(|i| !i.is_error()));
+    h.studio.session.doc.undo();
     // One undo step each.
     h.studio.session.doc.undo();
     h.studio.session.doc.undo();

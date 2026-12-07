@@ -386,6 +386,8 @@ pub enum AutomationTarget {
     TrackGain(TrackIndex),
     /// A mixer track's pan (-1..=1).
     TrackPan(TrackIndex),
+    /// A MIDI controller (0..=1) sent to an instrument as an event.
+    Controller { slot: Slot, number: u8 },
 }
 
 /// Value the engine has not applied yet (forces the first application).
@@ -399,7 +401,8 @@ pub struct AutomationLane {
     pub start: f64,
     pub end: f64,
     /// Breakpoints `(beat, plain value)`, sorted by beat. Values hold before
-    /// the first and after the last point inside the active range.
+    /// the first and after the last point inside the active range, except
+    /// that a controller lane sends nothing before its first point.
     pub points: Vec<(f64, f32)>,
     /// Last value the engine applied ([`AUTOMATION_UNSET`] on the control
     /// side).
@@ -414,6 +417,9 @@ impl AutomationLane {
         }
         let i = self.points.partition_point(|p| p.0 <= beat);
         if i == 0 {
+            if matches!(self.target, AutomationTarget::Controller { .. }) {
+                return None;
+            }
             return Some(self.points[0].1);
         }
         if i >= self.points.len() {

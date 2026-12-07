@@ -1256,6 +1256,7 @@ impl Builder<'_> {
                 length,
                 notes: out_notes,
                 expression: out_expression,
+                controllers: Vec::new(),
             };
             pattern.sort_notes();
             patterns.push(pattern);
