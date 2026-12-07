@@ -164,6 +164,8 @@ pub struct RollView {
     pub focus_note: Option<Id>,
     /// Pitch lane range in semitones either side of zero; None fits the note.
     pub pitch_range: Option<f32>,
+    /// The controller the CC lane shows; None shows the first recorded.
+    pub controller: Option<u8>,
 }
 
 impl RollView {
@@ -320,6 +322,7 @@ impl Default for Workspace {
                 lane: Default::default(),
                 focus_note: None,
                 pitch_range: None,
+                controller: None,
             },
             playlist: PlaylistView {
                 zoom_x: 22.0,

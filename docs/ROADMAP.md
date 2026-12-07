@@ -80,8 +80,9 @@ MIDI mapping, polyphonic pressure and per-note tuning, brightness and
 pressure; a mapping the plugin changes while loaded is not followed, and
 a controller mapped to a saved parameter does not update Peel's copy.
 Unbound live controllers reach CLAP (as MIDI) and VST3 plugins and are
-recorded into the pattern with the notes; the piano roll does not show
-them yet, MIDI files do not carry them, and a controller's position
+recorded into the pattern with the notes and shown in the piano roll's
+CC lane (view and clear; not drawn by hand yet). MIDI files do not carry
+them, and a controller's position
 when a take starts is not known until it moves. Still to come: VST3
 windows on Linux, isolated plugin workers and Audio Units on macOS.
 

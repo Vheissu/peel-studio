@@ -6,7 +6,8 @@
 //!
 //! Two notes on the same key arrive on different member channels: one
 //! scoops up and slides with vibrato, the other leans down, each with its
-//! own pressure and CC74.
+//! own pressure and CC74. The mod wheel and expression pedal move on the
+//! manager channel throughout.
 
 use std::time::Instant;
 
@@ -113,6 +114,17 @@ pub fn frame(studio: &mut Studio, ui: &mut Ui) {
         }
     } else if t > lead && t < lead + TAKE {
         let pt = t - lead;
+        let u = pt / TAKE;
+        let wheel = (u * 2.0).min(2.0 - u * 2.0).clamp(0.0, 1.0);
+        s.handle_midi_event(MidiEvent::ModWheel {
+            channel: 0,
+            value: (wheel * 127.0) as u8,
+        });
+        s.handle_midi_event(MidiEvent::ControlChange {
+            channel: 0,
+            controller: 11,
+            value: (80.0 + 40.0 * (u * 3.0).floor() / 2.0) as u8,
+        });
         for (v, ch) in CHANNELS.iter().enumerate() {
             let (p, pr, tb) = shape(v, pt);
             s.handle_midi_event(MidiEvent::PitchBend {
@@ -156,6 +168,7 @@ pub fn frame(studio: &mut Studio, ui: &mut Ui) {
         studio.ws.roll.lane = match std::env::var("PEEL_MPE_LANE").as_deref() {
             Ok("pressure") => Lane::Pressure,
             Ok("timbre") => Lane::Timbre,
+            Ok("cc") => Lane::Controllers,
             _ => Lane::Pitch,
         };
         studio.ws.roll.scroll_beats = 0.0;

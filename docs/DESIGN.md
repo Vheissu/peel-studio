@@ -464,8 +464,9 @@ directly; move or resize a note and they follow.
 ## Piano roll lanes
 
 The lane under the notes has a picker in the key column: Velocity, Pitch,
-Pressure, Timbre, stacked as a vertical segmented control (arrow keys move
-it). Velocity works as it always has. The other three edit one note at a
+Pressure, Timbre, CC, stacked as a vertical segmented control (arrow keys
+move it). Velocity works as it always has. Pitch, Pressure and Timbre edit
+one note at a
 time: the only selected note, or the one last clicked. Its span is tinted
 and its curve drawn in the channel color; other notes' curves show faint
 behind it. Clicking another note's span in the lane switches to it.
@@ -483,6 +484,13 @@ only the handle under the pointer.
 Curves move with their notes: copy, paste, duplicate, the note tools and
 Make unique carry them; delete, erase and cut drop them; shortening a note
 trims them.
+
+CC shows the channel's recorded controller moves for the whole pattern,
+one controller at a time: a stepped line with a faint fill over 0-127,
+each value held to the next move and the last to the pattern's end. When
+more than one controller is recorded, a chooser at the top left names
+them (Mod wheel, Expression, CC 20). Clear removes the shown controller's
+moves in one undo step. Points cannot be drawn or dragged yet.
 
 ## Audio sheet
 

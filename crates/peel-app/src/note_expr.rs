@@ -17,10 +17,35 @@ pub enum Lane {
     Pitch,
     Pressure,
     Timbre,
+    /// The channel's recorded MIDI controller moves, not a note's.
+    Controllers,
+}
+
+/// A MIDI controller's usual name: "Mod wheel", or "CC 20".
+pub fn controller_name(number: u8) -> String {
+    match number {
+        1 => "Mod wheel".into(),
+        2 => "Breath".into(),
+        4 => "Foot".into(),
+        5 => "Portamento".into(),
+        7 => "Volume".into(),
+        8 => "Balance".into(),
+        10 => "Pan".into(),
+        11 => "Expression".into(),
+        71 => "Resonance".into(),
+        74 => "Brightness".into(),
+        n => format!("CC {n}"),
+    }
 }
 
 impl Lane {
-    pub const ALL: [Lane; 4] = [Lane::Velocity, Lane::Pitch, Lane::Pressure, Lane::Timbre];
+    pub const ALL: [Lane; 5] = [
+        Lane::Velocity,
+        Lane::Pitch,
+        Lane::Pressure,
+        Lane::Timbre,
+        Lane::Controllers,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -28,6 +53,7 @@ impl Lane {
             Lane::Pitch => "Pitch",
             Lane::Pressure => "Pressure",
             Lane::Timbre => "Timbre",
+            Lane::Controllers => "CC",
         }
     }
 
@@ -80,7 +106,7 @@ pub fn curve(e: &NoteExpression, lane: Lane) -> &[ExpressionPoint] {
         Lane::Pitch => &e.pitch,
         Lane::Pressure => &e.pressure,
         Lane::Timbre => &e.timbre,
-        Lane::Velocity => &[],
+        Lane::Velocity | Lane::Controllers => &[],
     }
 }
 
@@ -89,7 +115,7 @@ fn curve_mut(e: &mut NoteExpression, lane: Lane) -> Option<&mut Vec<ExpressionPo
         Lane::Pitch => Some(&mut e.pitch),
         Lane::Pressure => Some(&mut e.pressure),
         Lane::Timbre => Some(&mut e.timbre),
-        Lane::Velocity => None,
+        Lane::Velocity | Lane::Controllers => None,
     }
 }
 

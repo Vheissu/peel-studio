@@ -348,6 +348,10 @@ fn points_insert_drag_delete_and_clear_with_undo() {
     h.command("z", KeyCode::KeyZ);
     assert_eq!(h.curve(pid, a.id, Lane::Pitch).len(), 2);
     h.valid();
+    // And by mouse: the button sits over the lane and takes the click.
+    h.frame();
+    h.click(W::new("roll-expr-clear"));
+    assert!(h.curve(pid, a.id, Lane::Pitch).is_empty());
 }
 
 #[test]
@@ -848,4 +852,64 @@ fn the_sustain_switch_holds_member_notes_in_an_upper_zone() {
     // 20 ms of key plus ~240 ms of pedal at 120 BPM is about half a beat;
     // without the pedal it would be about 0.04 beats.
     assert!(notes[0].length.as_f64() > 0.3, "{:?}", notes[0].length);
+}
+
+#[test]
+fn the_cc_lane_shows_one_controller_at_a_time_and_clears_it() {
+    let mut h = H::new();
+    let (pid, a, _) = h.roll();
+    let lane = |number, value| peel_document::ControllerLane {
+        channel: a.channel,
+        number,
+        points: vec![peel_document::ControllerPoint {
+            position: Time::ZERO,
+            value,
+        }],
+    };
+    h.studio.session.doc.edit("setup", |p| {
+        let pt = p.pattern_mut(pid).unwrap();
+        pt.controllers = vec![lane(11, 0.5), lane(1, 1.0)];
+    });
+    h.pick_lane(Lane::Controllers);
+    h.frame();
+    assert!(h.shown(W::new("roll-cc")) && !h.shown(W::new("roll-vel")));
+    // Lowest number first: the mod wheel, then expression.
+    h.click(W::new("roll-cc-pick").with(1usize));
+    assert_eq!(h.studio.ws.roll.controller, Some(11));
+    h.click(W::new("roll-cc-clear"));
+    let left: Vec<u8> = h
+        .session()
+        .project()
+        .pattern(pid)
+        .unwrap()
+        .controllers
+        .iter()
+        .map(|l| l.number)
+        .collect();
+    assert_eq!(left, vec![1]);
+    h.valid();
+    // One controller left: no chooser, still clearable, then empty.
+    h.frame();
+    assert!(!h.shown(W::new("roll-cc-pick")));
+    h.click(W::new("roll-cc-clear"));
+    assert!(
+        h.session()
+            .project()
+            .pattern(pid)
+            .unwrap()
+            .controllers
+            .is_empty()
+    );
+    h.frames(2);
+    assert!(!h.shown(W::new("roll-cc-clear")));
+    h.studio.session.doc.undo();
+    assert_eq!(
+        h.session()
+            .project()
+            .pattern(pid)
+            .unwrap()
+            .controllers
+            .len(),
+        1
+    );
 }

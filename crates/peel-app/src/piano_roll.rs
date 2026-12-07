@@ -19,7 +19,7 @@ use crate::workspace::{
 
 const KEYS_W: f32 = 58.0;
 const RULER_H: f32 = 22.0;
-const VEL_H: f32 = 72.0;
+const VEL_H: f32 = 86.0;
 const EDGE: f32 = 7.0;
 /// Narrowest grid cell, in pixels, a newly chosen grid leaves to click in.
 /// Picking a finer grid zooms in (once) to keep cells at least this wide.
@@ -1419,6 +1419,8 @@ fn lower_lane(
     lane_picker(ui, label, ws);
     if ws.roll.lane == Lane::Velocity {
         velocity_lane(ui, r, v, notes, ch, s, ws, pid);
+    } else if ws.roll.lane == Lane::Controllers {
+        controller_lane(ui, r, v, ch, s, ws, pid);
     } else {
         expression_lane(ui, r, v, notes, ch, s, ws, pid);
     }
@@ -1792,6 +1794,173 @@ fn draw_steps(
     }
 }
 
+/// The channel's recorded controller moves in this pattern, one controller
+/// at a time: a stepped line over the pattern, with Clear.
+fn controller_lane(
+    ui: &mut Ui,
+    r: Rect,
+    v: &View,
+    ch: &Channel,
+    s: &mut Session,
+    ws: &mut Workspace,
+    pid: Id,
+) {
+    let t = ui.theme.clone();
+    let lane = Rect {
+        x: v.canvas.x,
+        w: v.canvas.w,
+        ..r
+    };
+    let inner = lane.shrink2(0.0, 8.0);
+    let color = col(ch.color);
+    let Some(pattern) = s.project().pattern(pid).cloned() else {
+        return;
+    };
+    let mut lanes: Vec<&peel_document::ControllerLane> = pattern
+        .controllers
+        .iter()
+        .filter(|l| l.channel == ch.id)
+        .collect();
+    lanes.sort_by_key(|l| l.number);
+    let shown = ws
+        .roll
+        .controller
+        .and_then(|n| lanes.iter().position(|l| l.number == n))
+        .unwrap_or(0);
+    let current = lanes.get(shown).copied();
+    let y = |value: f32| inner.bottom() - value.clamp(0.0, 1.0) * inner.h;
+    // Registered before the controls drawn over it, so they take the clicks.
+    let id = W::new("roll-cc");
+    ui.interact(id, lane);
+    ui.describe(
+        id,
+        peel_ui::Role::Canvas,
+        "Controller lane",
+        &current.map_or("Nothing recorded".to_string(), |l| {
+            format!(
+                "{}, {} moves",
+                crate::note_expr::controller_name(l.number),
+                l.points.len()
+            )
+        }),
+    );
+
+    // Reference lines at the bottom and middle of the range.
+    ui.scene
+        .hline(lane.x, lane.right(), y(0.0).round() + 0.5, t.line_strong);
+    ui.scene
+        .hline(lane.x, lane.right(), y(0.5).round() + 0.5, t.line);
+    ui.scene.push_clip(lane);
+    if let Some(l) = current {
+        // Each value holds to the next move; the last to the pattern's end.
+        let end = v.x(pattern.length.as_f64());
+        let mut prev: Option<f32> = None;
+        for (i, p) in l.points.iter().enumerate() {
+            let x0 = v.x(p.position.as_f64());
+            let x1 = l
+                .points
+                .get(i + 1)
+                .map_or(end, |n| v.x(n.position.as_f64()))
+                .max(x0);
+            let py = y(p.value);
+            if x1 >= lane.x && x0 <= lane.right() {
+                ui.scene.rect(
+                    Rect {
+                        x: x0,
+                        y: py,
+                        w: (x1 - x0).max(1.0),
+                        h: (inner.bottom() - py).max(0.0),
+                    },
+                    0.0,
+                    color.alpha(0.12),
+                );
+                if let Some(prev) = prev {
+                    ui.scene.line(vec2(x0, y(prev)), vec2(x0, py), 2.0, color);
+                }
+                ui.scene.line(vec2(x0, py), vec2(x1, py), 2.0, color);
+            }
+            prev = Some(p.value);
+        }
+    }
+    ui.scene.pop_clip();
+
+    // Top-left: which controller, when there are several.
+    let names: Vec<String> = lanes
+        .iter()
+        .map(|l| crate::note_expr::controller_name(l.number))
+        .collect();
+    if lanes.len() > 1 {
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let w = refs
+            .iter()
+            .map(|n| ui.measure(n, t.caption).x + 16.0)
+            .sum::<f32>()
+            .min(lane.w - 160.0)
+            .max(60.0);
+        let mut sel = shown;
+        let at = Rect {
+            x: lane.x + 6.0,
+            y: lane.y + 3.0,
+            w,
+            h: 18.0,
+        };
+        ui.scene
+            .rect(at.expand(2.0), t.radius_s, t.panel_alt.alpha(0.9));
+        if ui.segmented(W::new("roll-cc-pick"), at, &refs, &mut sel) {
+            ws.roll.controller = lanes.get(sel).map(|l| l.number);
+        }
+    } else {
+        let text = current.map_or_else(
+            || "No controller moves recorded for this channel".to_string(),
+            |l| crate::note_expr::controller_name(l.number),
+        );
+        ui.text(
+            Rect {
+                x: lane.x + 8.0,
+                y: lane.y + 3.0,
+                w: (lane.w - 180.0).max(40.0),
+                h: 18.0,
+            },
+            &text,
+            t.caption,
+            t.text_faint,
+            Align::Start,
+        );
+    }
+
+    // Top-right: the scale and Clear.
+    let scale_text = "0–127";
+    let text_w = ui.measure(scale_text, t.caption).x;
+    let clear_w = if current.is_some() { 52.0 } else { 0.0 };
+    let mut bar = Rect {
+        x: lane.right() - 10.0 - clear_w - text_w,
+        y: lane.y + 3.0,
+        w: 6.0 + clear_w + text_w,
+        h: 18.0,
+    };
+    ui.scene
+        .rect(bar.expand(2.0), t.radius_s, t.panel_alt.alpha(0.9));
+    if let Some(l) = current {
+        let name = crate::note_expr::controller_name(l.number);
+        let clear = ui.button(W::new("roll-cc-clear"), bar.cut_right(46.0), "Clear");
+        ui.tooltip(
+            &clear,
+            &format!("Remove the recorded {} moves", name.to_lowercase()),
+        );
+        if clear.clicked {
+            let (channel, number) = (l.channel, l.number);
+            s.doc.edit(format!("Clear {}", name.to_lowercase()), |p| {
+                if let Some(pt) = p.pattern_mut(pid) {
+                    pt.controllers
+                        .retain(|l| !(l.channel == channel && l.number == number));
+                }
+            });
+        }
+        bar.cut_right(6.0);
+    }
+    ui.text(bar, scale_text, t.caption, t.text_faint, Align::End);
+}
+
 #[allow(clippy::too_many_arguments)]
 fn expression_lane(
     ui: &mut Ui,
@@ -1914,6 +2083,9 @@ fn expression_lane(
     }
     ui.scene.pop_clip();
 
+    // Registered before Clear, so the button over the lane takes its clicks.
+    let resp = ui.interact(id, lane);
+
     // Top-right: the lane's scale and Clear, on a backdrop so a curve
     // running under them never crosses the text.
     let scale_text = match lane_kind {
@@ -1978,7 +2150,6 @@ fn expression_lane(
         );
     }
 
-    let resp = ui.interact(id, lane);
     ui.describe(
         id,
         peel_ui::Role::Canvas,
