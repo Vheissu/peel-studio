@@ -76,7 +76,18 @@ struct Take {
     pending_expression: Vec<NoteExpression>,
     pending_points: usize,
     /// Controller moves at unwrapped take positions, in arrival order.
-    pending_moves: Vec<(Id, u8, f64, f32)>,
+    pending_moves: Vec<Move>,
+    /// Counts clock restarts: positions only rise within one pass.
+    pass: u32,
+}
+
+#[derive(Clone, Copy)]
+struct Move {
+    channel: Id,
+    number: u8,
+    pass: u32,
+    at: f64,
+    value: f32,
 }
 
 #[derive(Default)]
@@ -146,6 +157,7 @@ impl Recorder {
             pending_expression: Vec::new(),
             pending_points: 0,
             pending_moves: Vec::new(),
+            pass: 0,
         });
         self.overflow_warned = false;
         self.snapshots = 0;
@@ -190,6 +202,7 @@ impl Recorder {
             {
                 take.clock = Clock::default();
                 take.awaiting_note = true;
+                take.pass += 1;
             }
             return;
         }
@@ -295,7 +308,13 @@ impl Recorder {
                     self.overflow(s);
                     return;
                 }
-                take.pending_moves.push((channel, number, pos, value));
+                take.pending_moves.push(Move {
+                    channel,
+                    number,
+                    pass: take.pass,
+                    at: pos,
+                    value,
+                });
             }
             RecordedPerformanceKind::Reset => {}
         }
@@ -447,7 +466,7 @@ impl Recorder {
         take.pending_notes
             .retain(|n| s.project().channel(n.channel).is_some());
         take.pending_moves
-            .retain(|m| s.project().channel(m.0).is_some());
+            .retain(|m| s.project().channel(m.channel).is_some());
         if take.pending_notes.is_empty() && take.pending_moves.is_empty() {
             return;
         }
@@ -594,13 +613,13 @@ impl Recorder {
 /// rewrites the loop.
 fn record_moves(
     pattern: &peel_document::Pattern,
-    moves: &[(Id, u8, f64, f32)],
+    moves: &[Move],
     length: f64,
 ) -> Vec<ControllerLane> {
     let pattern_length = pattern.length;
     let last_tick = pattern_length - Time::new(1, PPQ).min(pattern_length);
     let mut lanes: Vec<ControllerLane> = Vec::new();
-    let mut keys: Vec<(Id, u8)> = moves.iter().map(|m| (m.0, m.1)).collect();
+    let mut keys: Vec<(Id, u8)> = moves.iter().map(|m| (m.channel, m.number)).collect();
     keys.sort();
     keys.dedup();
     for (channel, number) in keys {
@@ -610,15 +629,21 @@ fn record_moves(
             .find(|l| l.channel == channel && l.number == number)
             .map(|l| l.points.iter().map(|p| (p.position, p.value)).collect())
             .unwrap_or_default();
-        let mut previous: Option<f64> = None;
-        for &(_, _, at, value) in moves.iter().filter(|m| m.0 == channel && m.1 == number) {
-            let at = previous.map_or(at, |p| at.max(p));
+        let mut previous: Option<(u32, f64)> = None;
+        for m in moves
+            .iter()
+            .filter(|m| m.channel == channel && m.number == number)
+        {
+            // A new pass (a seek or reset restarted the clock) starts over.
+            let previous_at = previous.filter(|p| p.0 == m.pass).map(|p| p.1);
+            let at = previous_at.map_or(m.at, |p| m.at.max(p));
+            let value = m.value;
             let place = |beat: f64| {
                 let epoch = (beat / length).floor();
                 Time::from_f64(beat - epoch * length, PPQ).clamp(Time::ZERO, last_tick)
             };
             let here = place(at);
-            if let Some(from) = previous {
+            if let Some(from) = previous_at {
                 // Clear what this pass moved over, wrapping at the loop.
                 let start = place(from);
                 let wraps = (at / length).floor() > (from / length).floor();
@@ -636,7 +661,7 @@ fn record_moves(
                 points.remove(&here);
             }
             points.insert(here, value);
-            previous = Some(at);
+            previous = Some((m.pass, at));
         }
         let points: Vec<ControllerPoint> = points
             .into_iter()

@@ -477,8 +477,9 @@ fn recorded_controller_moves_reach_a_vst3_instrument_in_exports() {
     let full = rms(&render(plain, "plain.wav"));
     let wheel = rms(&render(project, "wheel.wav"));
     assert!(full > 0.01, "the piano plays: {full}");
-    // The wheel lands before each pattern's first notes, so every note is
-    // at half level.
+    // Every lane holds the wheel up, so every note is at half level. (This
+    // cannot see block-level timing: the plugin keeps the value between
+    // clips.)
     assert!(
         (wheel / full - 0.5).abs() < 0.01,
         "the wheel should halve the level: {full} then {wheel}"

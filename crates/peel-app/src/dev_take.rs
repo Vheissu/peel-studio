@@ -26,6 +26,8 @@ pub struct DevTake {
     start: Option<Instant>,
     last: f32,
     done: bool,
+    /// The wheel and pedal values last sent: hardware only sends changes.
+    sent: (Option<u8>, Option<u8>),
 }
 
 const KEY: u8 = 62;
@@ -116,15 +118,23 @@ pub fn frame(studio: &mut Studio, ui: &mut Ui) {
         let pt = t - lead;
         let u = pt / TAKE;
         let wheel = (u * 2.0).min(2.0 - u * 2.0).clamp(0.0, 1.0);
-        s.handle_midi_event(MidiEvent::ModWheel {
-            channel: 0,
-            value: (wheel * 127.0) as u8,
-        });
-        s.handle_midi_event(MidiEvent::ControlChange {
-            channel: 0,
-            controller: 11,
-            value: (80.0 + 40.0 * (u * 3.0).floor() / 2.0) as u8,
-        });
+        let wheel = (wheel * 127.0) as u8;
+        if studio.dev_take.sent.0 != Some(wheel) {
+            studio.dev_take.sent.0 = Some(wheel);
+            s.handle_midi_event(MidiEvent::ModWheel {
+                channel: 0,
+                value: wheel,
+            });
+        }
+        let pedal = (80.0 + 40.0 * (u * 3.0).floor() / 2.0) as u8;
+        if studio.dev_take.sent.1 != Some(pedal) {
+            studio.dev_take.sent.1 = Some(pedal);
+            s.handle_midi_event(MidiEvent::ControlChange {
+                channel: 0,
+                controller: 11,
+                value: pedal,
+            });
+        }
         for (v, ch) in CHANNELS.iter().enumerate() {
             let (p, pr, tb) = shape(v, pt);
             s.handle_midi_event(MidiEvent::PitchBend {

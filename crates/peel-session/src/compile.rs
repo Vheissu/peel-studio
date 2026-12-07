@@ -650,9 +650,12 @@ fn controller_lanes(
         // The value already in force at the clip's start.
         let lead = offset.rem_euclid(l);
         let held = lane.value_at(lead).or_else(|| {
+            // Carried round from the previous loop: the last move that
+            // plays, which ignores any past a shortened pattern's end.
             (offset >= l)
-                .then(|| lane.points.last().map(|p| p.value))
+                .then(|| lane.points.iter().rev().find(|p| p.position < l))
                 .flatten()
+                .map(|p| p.value)
         });
         if let Some(v) = held {
             moves.push((start.as_f64(), v));
@@ -1036,6 +1039,51 @@ mod tests {
         early.points.remove(0);
         early.points.remove(0);
         assert_eq!(early.value_at(8.5), None);
+    }
+
+    #[test]
+    fn a_clip_starting_on_a_later_loop_carries_the_last_move_that_plays() {
+        let (mut p, cid, pid) = project();
+        let pat = Arc::make_mut(&mut p.patterns[0]);
+        assert_eq!(pat.length, Time::beats(4));
+        let point = |beat, value| peel_document::ControllerPoint {
+            position: Time::beats(beat),
+            value,
+        };
+        // A move left past the end of a shortened pattern never plays.
+        pat.controllers.push(peel_document::ControllerLane {
+            channel: cid,
+            number: 1,
+            points: vec![point(1, 0.25), point(6, 0.9)],
+        });
+        let lane = p.arrangement().tracks[0].id;
+        p.arrangement_mut().clips.push(Clip {
+            id: Id::new(),
+            track: lane,
+            start: Time::beats(8),
+            length: Time::beats(2),
+            offset: Time::beats(4),
+            muted: false,
+            content: ClipContent::Pattern { pattern: pid },
+        });
+        let (slots, meters) = ctx_for(&p);
+        let samples = HashMap::new();
+        let (plan, _) = compile(
+            &p,
+            &CompileContext {
+                mode: PlayMode::Song,
+                slots: &slots,
+                meters: &meters,
+                samples: &samples,
+            },
+        );
+        let lane = plan
+            .automation
+            .iter()
+            .find(|l| matches!(l.target, peel_engine::AutomationTarget::Controller { .. }))
+            .unwrap();
+        assert_eq!(lane.value_at(8.0), Some(0.25));
+        assert_eq!(lane.value_at(9.5), Some(0.25));
     }
 
     #[test]

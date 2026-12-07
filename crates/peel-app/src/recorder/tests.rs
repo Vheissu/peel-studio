@@ -557,3 +557,23 @@ fn a_pass_across_the_loop_end_clears_both_sides_of_it() {
         ]
     );
 }
+
+#[test]
+fn moves_after_a_reset_start_a_new_pass() {
+    let (mut s, mut r, pid, ch) = setup();
+    wheel(&mut s, &mut r, ch, 2.5, 0.6);
+    wheel(&mut s, &mut r, ch, 3.5, 0.7);
+    event(&mut s, &mut r, ch, 0, 3.75, RecordedPerformanceKind::Reset);
+    wheel(&mut s, &mut r, ch, 1.0, 0.1);
+    wheel(&mut s, &mut r, ch, 2.0, 0.2);
+    r.finish(&mut s);
+    assert_eq!(
+        wheel_lane(&s, pid, ch),
+        vec![
+            (beats(1.0), 0.1),
+            (beats(2.0), 0.2),
+            (beats(2.5), 0.6),
+            (beats(3.5), 0.7),
+        ]
+    );
+}

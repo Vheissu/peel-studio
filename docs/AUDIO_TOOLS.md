@@ -334,7 +334,16 @@ Recording into a pattern keeps these moves with the notes, one lane per
 channel and controller, and plays them back from the pattern: each value
 holds until the next move, and a clip that starts part way through picks
 up the value in force there. A new pass replaces the moves it passes over
-and keeps the rest. A take that only moves controllers is kept too. Data
+and keeps the rest. A take that only moves controllers is kept too.
+Moves are recorded on any channel, including built-in instruments that
+ignore them, so they play if the channel later gets a plugin.
+
+Limits: recorded moves are sent once per audio block (a few milliseconds
+at usual buffer sizes), so a clip that starts part way through a block
+sends its first value at the next block, just after that clip's first
+notes. While overdubbing, the lane already in the pattern keeps playing
+under the new pass. A controller's position when a take starts is not
+known until it moves. Data
 entry and RPN/NRPN
 controllers (6, 38, 98-101), sustain and mode messages are never
 forwarded, and nothing is forwarded while Learn is waiting for a
