@@ -117,6 +117,13 @@ fn instrument_processing_does_not_allocate() {
                 ),
                 at(o, EventKind::ClearVoiceExpression { voice: i }),
                 at(o, EventKind::ResetExpression),
+                at(
+                    o,
+                    EventKind::Controller {
+                        number: (i % 120) as u8,
+                        value: 0.5,
+                    },
+                ),
             ]
         })
         .collect();

@@ -328,7 +328,11 @@ Controllers that are not bound (the mod wheel, expression pedal, any knob
 nothing is learned to) play the selected instrument instead. CLAP plugins
 that take MIDI receive them as MIDI; VST3 plugins receive them through the
 parameters they assign to each controller. Built-in instruments ignore
-them, and they are not recorded into patterns yet.
+them, and they are not recorded into patterns yet. Data entry and RPN/NRPN
+controllers (6, 38, 98-101), sustain and mode messages are never
+forwarded, and nothing is forwarded while Learn is waiting for a
+controller. A VST3 controller that the plugin maps to one of its saved
+parameters changes the sound only: Peel's saved value does not follow it.
 
 Bindings are machine preferences and reference project object IDs.
 Relearn or remove a binding if its target no longer exists. Controller

@@ -1134,6 +1134,28 @@ mod tests {
     }
 
     #[test]
+    fn a_controller_flood_keeps_room_for_releases() {
+        let mut s = state();
+        let live = s.take_input().unwrap();
+        live.target().set(Some(0));
+        let mut sent = 0;
+        while live.expression(EventKind::Controller {
+            number: 1,
+            value: 0.5,
+        }) {
+            sent += 1;
+        }
+        assert!(sent > 0);
+        assert!(!live.expression(EventKind::Controller {
+            number: 120,
+            value: 0.5
+        }));
+        assert!(live.note_to_target(60, 0.0, false));
+        assert!(live.all_notes_off_target());
+        assert!(s.pending() <= LIVE_QUEUE_CAPACITY);
+    }
+
+    #[test]
     fn pedal_holds_releases_and_lifts_in_order() {
         let mut s = state();
         let ops = run(

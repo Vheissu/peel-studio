@@ -77,7 +77,8 @@ plugin's classes have been listed; no commercial VST3 has been played
 through it yet, and the Windows code has not run. VST3 instruments get
 pitch bend, aftertouch and other MIDI controllers through the plugin's
 MIDI mapping, polyphonic pressure and per-note tuning, brightness and
-pressure; a mapping the plugin changes while loaded is not followed.
+pressure; a mapping the plugin changes while loaded is not followed, and
+a controller mapped to a saved parameter does not update Peel's copy.
 Unbound live controllers reach CLAP (as MIDI) and VST3 plugins, but are
 not recorded into patterns. Still to come: VST3 windows on Linux,
 recorded controller automation for plugins, isolated plugin workers and

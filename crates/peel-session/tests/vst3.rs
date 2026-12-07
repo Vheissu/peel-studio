@@ -356,37 +356,48 @@ fn an_unmapped_controller_plays_the_instrument_and_a_mapped_one_does_not() {
     assert!(s.missing_devices().is_empty(), "{:?}", s.missing_devices());
     let master = s.project().mixer.tracks[0].id;
     s.set_live_target(Some(piano));
-    // The peak at the master once the last change has settled.
+    // The master's peak over the next window that has sound in it.
     let level = |s: &mut Session| {
-        for _ in 0..2 {
-            let start = Instant::now();
-            while start.elapsed() < Duration::from_millis(150) {
+        let start = Instant::now();
+        loop {
+            let window = Instant::now();
+            while window.elapsed() < Duration::from_millis(60) {
                 s.tick();
                 std::thread::sleep(Duration::from_millis(5));
             }
-            s.take_track_meter(master);
+            let peak = s.take_track_meter(master).0;
+            if peak > 0.0 || start.elapsed() > Duration::from_secs(10) {
+                return peak;
+            }
         }
+    };
+    // Waits until the level settles where `want` says, and returns it.
+    let settle = |s: &mut Session, what: &str, want: &dyn Fn(f32) -> bool| {
         let start = Instant::now();
-        while start.elapsed() < Duration::from_millis(150) {
-            s.tick();
-            std::thread::sleep(Duration::from_millis(5));
+        loop {
+            let peak = level(s);
+            if want(peak) {
+                return peak;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10), "{what}: {peak}");
         }
-        s.take_track_meter(master).0
     };
     s.handle_midi_event(MidiEvent::NoteOn {
         channel: 0,
         key: 69,
         velocity: 127,
     });
-    let held = level(&mut s);
-    assert!(held > 0.05, "the note sounds: {held}");
+    let held = settle(&mut s, "the note sounds", &|p| p > 0.05);
+    // Past the attack, two windows agree.
+    let held = settle(&mut s, "the note holds", &|p| (p / held - 1.0).abs() < 0.02);
     // The mod wheel, mapped to nothing here, reaches the plugin.
     s.handle_midi_event(MidiEvent::ModWheel {
         channel: 0,
         value: 127,
     });
-    let wheel = level(&mut s);
-    assert!((wheel / held - 0.5).abs() < 0.05, "{held} then {wheel}");
+    let wheel = settle(&mut s, "the wheel halves the level", &|p| {
+        (p / held - 0.5).abs() < 0.05
+    });
     // Mapped, it moves its target instead and the plugin keeps the wheel up.
     s.add_midi_control_mapping(MidiMapping {
         controller: 1,
@@ -401,6 +412,12 @@ fn an_unmapped_controller_plays_the_instrument_and_a_mapped_one_does_not() {
         controller: 1,
         value: 0,
     });
-    let mapped = level(&mut s);
-    assert!((mapped / wheel - 1.0).abs() < 0.05, "{wheel} then {mapped}");
+    for _ in 0..4 {
+        let mapped = level(&mut s);
+        assert!((mapped / wheel - 1.0).abs() < 0.05, "{wheel} then {mapped}");
+    }
+    // Controllers play; only the note and its starting expression are
+    // recorded.
+    let recorded = s.take_recorded_performance();
+    assert_eq!(recorded.len(), 2, "{recorded:?}");
 }
