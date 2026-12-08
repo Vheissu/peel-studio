@@ -504,7 +504,9 @@ last note. Changes on a channel with no notes are listed in the report, as
 are bank select, data entry and RPN/NRPN controllers, and the pedal unless
 it extends notes. Export writes each pattern's moves back as control
 changes on the instrument's channel, the zone's manager channel for MPE,
-including the value in force where a clip starts.
+including the value in force where a clip starts. A CC 74 (Brightness)
+lane exports as CC 74, which comes back on import as each note's timbre
+curve rather than as a lane.
 
 The import API's `SustainPolicy::ExtendNotes` extends note gates through
 the pedal release. The default policy reports pedal events without
