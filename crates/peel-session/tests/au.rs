@@ -104,7 +104,20 @@ fn an_audio_unit_insert_renders_in_exports() {
     let cutoff = param_id(&s, dev, "cutoff");
     s.set_param(dev, &cutoff.to_string(), 150.0, 1);
     s.doc.end_gesture();
-    s.tick();
+    // The change reaches the live unit through the engine.
+    let start = Instant::now();
+    loop {
+        s.tick();
+        let live = s.plugin_handle(dev).and_then(|h| h.param(cutoff));
+        if live.is_some_and(|v| (v - 150.0).abs() < 1.0) {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "live cutoff {live:?}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
     let filtered = export(&mut s, &dir.join("lowpass.wav"));
     assert_eq!(reference.len(), filtered.len());
     // The first difference weighs high frequencies, which the filter cuts;
