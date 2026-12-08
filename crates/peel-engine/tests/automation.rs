@@ -97,3 +97,80 @@ fn many_lanes_render_cleanly() {
     let (left, _) = render_blocks(&mut off, BEAT * 2, 256);
     assert!(left.iter().all(|x| x.is_finite()));
 }
+
+fn controller_log(p: peel_engine::RenderPlan, frames: usize) -> Vec<(u64, f32)> {
+    let log: Log = Default::default();
+    let mut off = rig(p, Some(log.clone()));
+    off.send(EngineCommand::Play);
+    render_blocks(&mut off, frames, 256);
+    log.lock()
+        .unwrap()
+        .iter()
+        .filter_map(|e| match e.kind {
+            peel_dsp::EventKind::Controller { number: 1, value } => Some((e.abs(), value)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A held-step controller lane, as the session compiles recorded moves.
+fn steps(moves: &[(f64, f32)]) -> Vec<(f64, f32)> {
+    let mut points = Vec::new();
+    for (i, &(at, v)) in moves.iter().enumerate() {
+        if i > 0 {
+            points.push((at, moves[i - 1].1));
+        }
+        points.push((at, v));
+    }
+    points
+}
+
+#[test]
+fn controller_moves_land_on_their_own_sample() {
+    let mut p = plan(TempoMap::constant(120.0), &[], 1, None, 16.0);
+    // Off the block grid (blocks are 256 frames).
+    let moves = [(0.25, 0.1), (1.0101, 0.5), (1.0102, 0.6), (2.7, 0.9)];
+    p.automation = vec![lane(
+        AutomationTarget::Controller { slot: 0, number: 1 },
+        steps(&moves),
+        0.0,
+        8.0,
+    )];
+    let got = controller_log(p, BEAT * 3);
+    let want: Vec<(u64, f32)> = moves
+        .iter()
+        .map(|&(b, v)| ((b * BEAT as f64).round() as u64, v))
+        .collect();
+    assert_eq!(got.len(), want.len(), "{got:?}");
+    for ((at, v), (wat, wv)) in got.iter().zip(&want) {
+        assert!(at.abs_diff(*wat) <= 1, "{got:?} against {want:?}");
+        assert_eq!(v, wv);
+    }
+}
+
+#[test]
+fn a_loop_sends_the_controller_held_at_its_start() {
+    // Loop beats 0..2; the lane moves at 0.5 and 1.5.
+    let mut p = plan(TempoMap::constant(120.0), &[], 1, Some((0.0, 2.0)), 16.0);
+    p.automation = vec![lane(
+        AutomationTarget::Controller { slot: 0, number: 1 },
+        steps(&[(0.0, 0.2), (0.5, 0.4), (1.5, 0.8)]),
+        0.0,
+        8.0,
+    )];
+    let got = controller_log(p, BEAT * 3);
+    let beat = |b: f64| (b * BEAT as f64).round() as u64;
+    let want = [
+        (0, 0.2),
+        (beat(0.5), 0.4),
+        (beat(1.5), 0.8),
+        // The wrap at beat 2 goes back to the value held at 0.
+        (beat(2.0), 0.2),
+        (beat(2.5), 0.4),
+    ];
+    assert_eq!(got.len(), want.len(), "{got:?}");
+    for ((at, v), (wat, wv)) in got.iter().zip(&want) {
+        assert!(at.abs_diff(*wat) <= 1, "{got:?} against {want:?}");
+        assert_eq!(v, wv);
+    }
+}

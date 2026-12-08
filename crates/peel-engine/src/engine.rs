@@ -1241,7 +1241,7 @@ impl Engine {
 
         self.audio.begin_chunk();
         if was_playing {
-            // First, so a controller lands ahead of this chunk's notes.
+            // Controller lanes are sent sample by sample in `schedule`.
             self.apply_automation(beat_start);
             self.schedule(block_start, block_end);
         }
@@ -1256,25 +1256,18 @@ impl Engine {
         self.finish_chunk(block_end);
     }
 
-    /// Applies every automation lane active at `beat`. Devices and the mixer
-    /// smooth the change, so once per chunk is enough.
+    /// Applies every parameter, gain and pan lane active at `beat`. Devices
+    /// and the mixer smooth the change, so once per chunk is enough.
     fn apply_automation(&mut self, beat: f64) {
         let plan = &mut *self.plan;
         for lane in plan.automation.iter_mut() {
+            if matches!(lane.target, AutomationTarget::Controller { .. }) {
+                continue;
+            }
             let Some(v) = lane.value_at(beat) else {
                 continue;
             };
             if !v.is_finite() || (v - lane.last).abs() <= f32::EPSILON {
-                continue;
-            }
-            if let AutomationTarget::Controller { slot, number } = lane.target {
-                // Kept unsent if the slot's events are full, to retry.
-                if self
-                    .stage
-                    .push_on(slot as usize, 0, EventKind::Controller { number, value: v })
-                {
-                    lane.last = v;
-                }
                 continue;
             }
             lane.last = v;
@@ -1337,6 +1330,8 @@ impl Engine {
                 }
             }
 
+            // First, so a controller lands ahead of notes on its sample.
+            self.emit_controllers(block_start, seg_start, seg_end);
             self.emit_events(block_start, seg_end);
             self.emit_clicks(block_start, seg_end);
             self.audio.push_segment(
@@ -1370,6 +1365,69 @@ impl Engine {
                     // Stopped before counted, so a count seen means stopped.
                     self.telemetry.playing.store(false, Ordering::Relaxed);
                     self.telemetry.ends.fetch_add(1, Ordering::Release);
+                    break;
+                }
+            }
+        }
+    }
+
+    /// Stages controller lanes' moves in the segment `[seg_start, seg_end)`
+    /// of the block, each on its own sample: first the value held where
+    /// the segment starts (after a start, jump or loop wrap), then every
+    /// move inside it.
+    fn emit_controllers(&mut self, block_start: i64, seg_start: i64, seg_end: i64) {
+        if seg_end <= seg_start {
+            return;
+        }
+        let sr = self.sr64;
+        let Engine {
+            plan,
+            transport,
+            stage,
+            ..
+        } = self;
+        let plan = &mut **plan;
+        let tempo = &plan.tempo;
+        let b0 = transport.origin.beat_at(tempo, seg_start, sr);
+        for lane in plan.automation.iter_mut() {
+            let AutomationTarget::Controller { slot, number } = lane.target else {
+                continue;
+            };
+            let mut send = |lane: &mut crate::plan::AutomationLane, at: i64, v: f32| {
+                if !v.is_finite() || (v - lane.last).abs() <= f32::EPSILON {
+                    return true;
+                }
+                let offset = (at.clamp(seg_start, seg_end - 1) - block_start) as u32;
+                // Kept unsent when the slot's events are full: the next
+                // segment sends the value then held.
+                let sent = stage.push_on(
+                    slot as usize,
+                    offset,
+                    EventKind::Controller { number, value: v },
+                );
+                if sent {
+                    lane.last = v;
+                }
+                sent
+            };
+            if let Some(v) = lane.value_at(b0)
+                && !send(lane, seg_start, v)
+            {
+                continue;
+            }
+            let mut i = lane.points.partition_point(|p| p.0 <= b0);
+            while let Some(&(beat, _)) = lane.points.get(i) {
+                i += 1;
+                if beat >= lane.end {
+                    break;
+                }
+                let at = transport.origin.sample_of(tempo, beat, sr);
+                if at >= seg_end {
+                    break;
+                }
+                if let Some(v) = lane.value_at(beat)
+                    && !send(lane, at, v)
+                {
                     break;
                 }
             }

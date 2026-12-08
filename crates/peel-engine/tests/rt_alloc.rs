@@ -78,6 +78,19 @@ fn song(revision: u64, audio: &Arc<SampleBuffer>) -> Box<peel_engine::RenderPlan
             false,
         ));
     }
+    // A dense controller lane, crossing the loop end.
+    let mut points = Vec::new();
+    for i in 0..400 {
+        let at = i as f64 * 0.025;
+        points.push((at, (i % 128) as f32 / 127.0));
+    }
+    p.automation.push(peel_engine::AutomationLane {
+        target: peel_engine::AutomationTarget::Controller { slot: 0, number: 1 },
+        start: 0.0,
+        end: 16.0,
+        points,
+        last: peel_engine::AUTOMATION_UNSET,
+    });
     Box::new(p)
 }
 

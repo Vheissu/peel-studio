@@ -344,9 +344,10 @@ parameters they assign to each controller. Built-in instruments ignore
 them.
 
 Recording into a pattern keeps these moves with the notes, one lane per
-channel and controller, and plays them back from the pattern: each value
-holds until the next move, and a clip that starts part way through picks
-up the value in force there. A new pass replaces the moves it passes over
+channel and controller, and plays them back from the pattern: each move
+reaches the plugin on its own sample, each value holds until the next
+move, and a clip that starts part way through (or a loop that wraps)
+picks up the value in force there. A new pass replaces the moves it passes over
 and keeps the rest. A take that only moves controllers is kept too.
 Moves are recorded on any channel, including built-in instruments that
 ignore them, so they play if the channel later gets a plugin.
