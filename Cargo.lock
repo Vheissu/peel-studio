@@ -2945,6 +2945,7 @@ version = "0.1.0"
 dependencies = [
  "peel-dsp",
  "peel-effects",
+ "peel-host-au",
  "peel-host-clap",
  "peel-host-vst3",
  "peel-instruments",
@@ -2995,6 +2996,20 @@ dependencies = [
  "rquickjs",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "peel-host-au"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "objc2-audio-toolbox",
+ "objc2-core-audio-types",
+ "objc2-core-foundation",
+ "peel-dsp",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -3108,6 +3123,7 @@ dependencies = [
  "peel-dsp",
  "peel-effects",
  "peel-engine",
+ "peel-host-au",
  "peel-host-clap",
  "peel-host-vst3",
  "peel-media",
