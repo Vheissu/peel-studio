@@ -15,6 +15,7 @@ thiserror.workspace = true
 serde.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
 objc2-audio-toolbox = { version = "0.3.2", default-features = false, features = [
     "std",
     "bitflags",
@@ -33,7 +34,19 @@ objc2-core-foundation = { version = "0.3.2", default-features = false, features 
     "CFPropertyList",
     "CFError",
     "CFArray",
+    "CFCGTypes",
+    "objc2",
 ] }
 
 [dev-dependencies]
 serde_json.workspace = true
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2 = "0.6"
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes", "objc2"] }
+
+# AppKit views are made on the main thread, which the default harness
+# does not run tests on.
+[[test]]
+name = "editor"
+harness = false

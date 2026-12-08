@@ -4,7 +4,8 @@
 //!   and runs no plugin code.
 //! - [`AuDevice`] is a plugin as a [`peel_dsp::Device`]: it renders on the
 //!   audio thread, and its [`AuHandle`] does the main-thread work (state,
-//!   parameter text).
+//!   parameter text, the editor: the unit's own Cocoa view, or Apple's
+//!   generic view of its parameters).
 //!
 //! On other systems the crate builds, lists nothing and loads nothing, so
 //! projects that use Audio Units still open there with the device missing.
@@ -24,7 +25,8 @@ pub use stub::{AuDevice, AuHandle};
 
 pub use error::AuError;
 pub use info::{
-    AuCodes, AuPluginInfo, MANUFACTURER_APPLE, TYPE_EFFECT, TYPE_INSTRUMENT, TYPE_MUSIC_EFFECT,
+    AuCodes, AuEditorSize, AuIdle, AuPluginInfo, MANUFACTURER_APPLE, TYPE_EFFECT, TYPE_INSTRUMENT,
+    TYPE_MUSIC_EFFECT,
 };
 
 /// Every installed effect, music effect and instrument, in registry order.

@@ -2,6 +2,7 @@
 
 pub(crate) mod descriptor;
 pub(crate) mod device;
+mod editor;
 mod unit;
 
 use std::ptr::NonNull;

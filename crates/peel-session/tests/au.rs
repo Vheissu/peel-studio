@@ -86,7 +86,7 @@ fn audio_units_are_listed_with_their_format() {
         .find(|p| p.type_id() == DELAY)
         .expect("AUDelay listed");
     assert_eq!(delay.format, PluginFormat::Au);
-    assert!(delay.is_effect() && !delay.has_gui);
+    assert!(delay.is_effect() && delay.has_gui);
     assert!(
         s.plugins()
             .iter()
@@ -198,4 +198,23 @@ fn an_audio_unit_instrument_plays_its_channel_in_exports() {
         rms(&played)
     );
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn audio_unit_editors_embed() {
+    let (s, dev) = session_with(DeviceInstance::new(DELAY, 1));
+    let handle = s.plugin_handle(dev).expect("loaded");
+    let support = handle.window_support();
+    assert!(support.embedded && !support.floating);
+    assert!(
+        handle.open_window(None, 1.0, "Delay").is_err(),
+        "only embeds"
+    );
+    // Off the main thread (as tests run) it says so instead of opening.
+    let view = std::ptr::NonNull::<u8>::dangling().as_ptr().cast();
+    let err = handle
+        .open_window(Some(peel_host_clap::ClapWindow::Cocoa(view)), 1.0, "Delay")
+        .expect_err("not the main thread");
+    assert!(err.contains("main thread"), "{err}");
+    assert_eq!(handle.window_size(), None);
 }

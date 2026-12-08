@@ -266,8 +266,8 @@ impl PluginInfo {
             description: format!("Audio Unit {}", p.version_text()),
             instrument: p.is_instrument(),
             hostable: true,
-            // Audio Unit windows are not hosted yet.
-            has_gui: false,
+            // Every unit has an editor: its own or Apple's generic one.
+            has_gui: true,
         }
     }
 
@@ -347,7 +347,14 @@ impl PluginHandle {
                     ..Default::default()
                 }
             }
-            PluginHandle::Au(_) => peel_host_clap::IdleReport::default(),
+            PluginHandle::Au(h) => {
+                let r = h.idle();
+                peel_host_clap::IdleReport {
+                    params_changed: r.params_changed,
+                    gui_resize: r.gui_resize,
+                    ..Default::default()
+                }
+            }
         }
     }
 
@@ -363,7 +370,8 @@ impl PluginHandle {
 
     /// How the plugin can show its own window here. VST3 editors only
     /// embed, and only on macOS and Windows; whether one has an editor at
-    /// all is known after the first attempt to open it.
+    /// all is known after the first attempt to open it. Audio Unit editors
+    /// embed (macOS).
     pub fn window_support(&self) -> ClapGuiSupport {
         match self {
             PluginHandle::Clap(h) => h.gui_support(),
@@ -371,8 +379,8 @@ impl PluginHandle {
                 embedded: h.has_editor(),
                 floating: false,
             },
-            PluginHandle::Au(_) => ClapGuiSupport {
-                embedded: false,
+            PluginHandle::Au(h) => ClapGuiSupport {
+                embedded: cfg!(target_os = "macos") && h.has_editor(),
                 floating: false,
             },
         }
@@ -405,7 +413,20 @@ impl PluginHandle {
                     floating: false,
                 })
             }
-            PluginHandle::Au(_) => Err("Audio Unit windows are not supported yet".into()),
+            PluginHandle::Au(h) => {
+                let Some(ClapWindow::Cocoa(view)) = parent else {
+                    return Err("Audio Unit windows only embed, on macOS".into());
+                };
+                // SAFETY: the app's window outlives the editor; it closes
+                // the editor before the window goes.
+                let size = unsafe { h.open_editor(view) }.map_err(|e| e.to_string())?;
+                Ok(ClapGuiSize {
+                    width: size.width,
+                    height: size.height,
+                    resizable: size.resizable,
+                    floating: false,
+                })
+            }
         }
     }
 
@@ -415,7 +436,7 @@ impl PluginHandle {
         match self {
             PluginHandle::Clap(h) => h.close_gui(),
             PluginHandle::Vst3(h) => h.close_editor(),
-            PluginHandle::Au(_) => {}
+            PluginHandle::Au(h) => h.close_editor(),
         }
     }
 
@@ -425,7 +446,7 @@ impl PluginHandle {
         match self {
             PluginHandle::Clap(h) => h.set_gui_size(width, height),
             PluginHandle::Vst3(h) => h.set_editor_size(width, height),
-            PluginHandle::Au(_) => None,
+            PluginHandle::Au(h) => h.set_editor_size(width, height),
         }
     }
 
@@ -434,7 +455,7 @@ impl PluginHandle {
         match self {
             PluginHandle::Clap(h) => h.gui_size(),
             PluginHandle::Vst3(h) => h.editor_size(),
-            PluginHandle::Au(_) => None,
+            PluginHandle::Au(h) => h.editor_size(),
         }
     }
 

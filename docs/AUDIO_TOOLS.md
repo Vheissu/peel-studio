@@ -146,9 +146,12 @@ unit's own value names and units, and save their full state as the unit
 reports it. Instruments receive notes, pitch bend (with the pitch bend
 range sent as an RPN), channel pressure and controllers as MIDI. Units
 are found through the system's registry rather than by scanning files,
-so listing them loads none; `PEEL_AU=0` leaves them out. A unit's own
-window cannot be opened yet. Projects using Audio Units still open on
-other systems, with those devices reported missing.
+so listing them loads none; `PEEL_AU=0` leaves them out. **Open window**
+shows the unit's own editor, or, for a unit without one, Apple's generic
+view of its parameters, which can be resized. A change made there
+reaches the unit's controls and the project as for CLAP. Projects using
+Audio Units still open on other systems, with those devices reported
+missing.
 
 ## Drums
 

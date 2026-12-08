@@ -2,8 +2,8 @@
 
 use std::ffi::c_void;
 use std::ptr::NonNull;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use objc2_audio_toolbox::{AudioUnitRender, AudioUnitRenderActionFlags, MusicDeviceMIDIEvent};
 use objc2_core_audio_types::{AudioBuffer, AudioBufferList, AudioTimeStamp, AudioTimeStampFlags};
@@ -12,12 +12,17 @@ use peel_dsp::{
 };
 
 use super::descriptor::{DescriptorSpec, intern};
+use super::editor::Editor;
 use super::unit::{ParamInfo, Unit};
 use crate::AuError;
-use crate::info::{AuPluginInfo, TYPE_MUSIC_EFFECT};
+use crate::info::{AuEditorSize, AuIdle, AuPluginInfo, TYPE_MUSIC_EFFECT};
 
 /// What the device and its handle share.
 struct Shared {
+    /// Declared first so it closes before the unit goes.
+    editor: Mutex<Option<Editor>>,
+    /// Parameter values at the last idle, to notice changes the unit made.
+    seen: Mutex<Vec<f32>>,
     unit: Unit,
     info: AuPluginInfo,
     descriptor: &'static DeviceDescriptor,
@@ -149,6 +154,8 @@ impl AuDevice {
             &params,
         ));
         let shared = Arc::new(Shared {
+            editor: Mutex::new(None),
+            seen: Mutex::new(Vec::new()),
             unit,
             info: info.clone(),
             descriptor,
@@ -533,6 +540,112 @@ impl AuHandle {
 
     pub fn load_state(&self, data: &[u8]) -> Result<(), AuError> {
         self.shared.unit.load_state(data)
+    }
+
+    /// Every unit has an editor: its own view, or the generic one.
+    pub fn has_editor(&self) -> bool {
+        true
+    }
+
+    /// Opens the editor in the `NSView` at `parent`, closing one already
+    /// open. Main thread only.
+    ///
+    /// # Safety
+    /// `parent` is a live `NSView` that outlives the editor (close it with
+    /// [`close_editor`](Self::close_editor) before the view goes).
+    pub unsafe fn open_editor(&self, parent: *mut c_void) -> Result<AuEditorSize, AuError> {
+        // SAFETY: as the caller promises.
+        unsafe { self.open_editor_as(parent, false) }
+    }
+
+    /// [`open_editor`](Self::open_editor) with Apple's generic view, even
+    /// for a unit with its own (tests).
+    ///
+    /// # Safety
+    /// As for `open_editor`.
+    #[doc(hidden)]
+    pub unsafe fn open_generic_editor(&self, parent: *mut c_void) -> Result<AuEditorSize, AuError> {
+        // SAFETY: as the caller promises.
+        unsafe { self.open_editor_as(parent, true) }
+    }
+
+    unsafe fn open_editor_as(
+        &self,
+        parent: *mut c_void,
+        generic: bool,
+    ) -> Result<AuEditorSize, AuError> {
+        self.close_editor();
+        // SAFETY: the unit lives as long as `shared`, which the editor's
+        // mutex is part of; the caller vouches for `parent`.
+        let editor = unsafe { Editor::open(self.shared.unit.raw(), parent, generic) }?;
+        let (width, height) = editor.size();
+        let resizable = editor.generic;
+        self.shared
+            .seen
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        *self.shared.editor.lock().unwrap_or_else(|e| e.into_inner()) = Some(editor);
+        Ok(AuEditorSize {
+            width,
+            height,
+            resizable,
+        })
+    }
+
+    pub fn close_editor(&self) {
+        let editor = self
+            .shared
+            .editor
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        drop(editor);
+    }
+
+    /// The open editor's size, in points.
+    pub fn editor_size(&self) -> Option<(u32, u32)> {
+        self.editor_mut(|e| e.size())
+    }
+
+    /// Resizes the open editor as far as it allows; the size it took.
+    pub fn set_editor_size(&self, width: u32, height: u32) -> Option<(u32, u32)> {
+        self.editor_mut(|e| e.set_size(width, height)).flatten()
+    }
+
+    fn editor_mut<T>(&self, f: impl FnOnce(&mut Editor) -> T) -> Option<T> {
+        self.shared
+            .editor
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_mut()
+            .map(f)
+    }
+
+    /// Main-thread housekeeping, once a frame: notices the editor
+    /// resizing itself and, while it is open, parameters it changed.
+    pub fn idle(&self) -> AuIdle {
+        let Some(gui_resize) = self.editor_mut(|e| e.take_resize()) else {
+            return AuIdle::default();
+        };
+        let now: Vec<f32> = self
+            .shared
+            .descriptor
+            .params
+            .iter()
+            .map(|p| self.shared.unit.param(p.id).unwrap_or(f32::NAN))
+            .collect();
+        let mut seen = self.shared.seen.lock().unwrap_or_else(|e| e.into_inner());
+        let params_changed = seen.len() == now.len()
+            && seen
+                .iter()
+                .zip(&now)
+                .any(|(a, b)| a.to_bits() != b.to_bits());
+        *seen = now;
+        AuIdle {
+            params_changed,
+            gui_resize,
+        }
     }
 
     /// The same for every handle of one instance.

@@ -156,3 +156,22 @@ mod tests {
         assert_eq!((bare.vendor.as_str(), bare.name.as_str()), ("", "Plain"));
     }
 }
+
+/// An open editor's size, in points.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AuEditorSize {
+    pub width: u32,
+    pub height: u32,
+    /// The user may resize it (Apple's generic view; a unit's own view
+    /// keeps its size).
+    pub resizable: bool,
+}
+
+/// What a loaded unit reported in one [`idle`](crate::AuHandle::idle).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AuIdle {
+    /// A parameter changed from outside the host (its editor, say).
+    pub params_changed: bool,
+    /// The open editor changed its own size to this.
+    pub gui_resize: Option<(u32, u32)>,
+}

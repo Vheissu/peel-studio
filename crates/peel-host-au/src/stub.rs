@@ -2,7 +2,7 @@
 
 use peel_dsp::{Device, DeviceDescriptor, DeviceEvent, ParamId, ProcessContext};
 
-use crate::{AuError, AuPluginInfo};
+use crate::{AuEditorSize, AuError, AuIdle, AuPluginInfo};
 
 /// Never constructed off macOS. Not an empty enum, so code that handles
 /// one is not unreachable to the compiler (which would warn in hosts).
@@ -73,6 +73,26 @@ impl AuHandle {
         unreachable!("{NEVER}")
     }
     pub fn load_state(&self, _: &[u8]) -> Result<(), AuError> {
+        unreachable!("{NEVER}")
+    }
+    pub fn has_editor(&self) -> bool {
+        unreachable!("{NEVER}")
+    }
+    /// # Safety
+    /// As on macOS.
+    pub unsafe fn open_editor(&self, _: *mut std::ffi::c_void) -> Result<AuEditorSize, AuError> {
+        unreachable!("{NEVER}")
+    }
+    pub fn close_editor(&self) {
+        unreachable!("{NEVER}")
+    }
+    pub fn editor_size(&self) -> Option<(u32, u32)> {
+        unreachable!("{NEVER}")
+    }
+    pub fn set_editor_size(&self, _: u32, _: u32) -> Option<(u32, u32)> {
+        unreachable!("{NEVER}")
+    }
+    pub fn idle(&self) -> AuIdle {
         unreachable!("{NEVER}")
     }
     pub fn instance_key(&self) -> usize {
