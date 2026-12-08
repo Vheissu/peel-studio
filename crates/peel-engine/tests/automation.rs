@@ -174,3 +174,45 @@ fn a_loop_sends_the_controller_held_at_its_start() {
         assert_eq!(v, wv);
     }
 }
+
+#[test]
+fn dense_controllers_leave_room_for_notes() {
+    // Eight notes at the end of the second block, under four lanes that
+    // each move on nearly every sample before them.
+    let notes: Vec<Note> = (0..8u32)
+        .map(|i| Note {
+            key: 60 + i as u8,
+            ..note(500.0 / BEAT as f64, 0.1, i)
+        })
+        .collect();
+    let mut p = plan(TempoMap::constant(120.0), &notes, 1, None, 16.0);
+    for number in 1..=4u8 {
+        let moves: Vec<(f64, f32)> = (0..500)
+            .map(|i| (i as f64 / BEAT as f64, (i % 100) as f32 / 100.0))
+            .collect();
+        p.automation.push(lane(
+            AutomationTarget::Controller { slot: 0, number },
+            steps(&moves),
+            0.0,
+            8.0,
+        ));
+    }
+    let log: Log = Default::default();
+    let mut off = rig(p, Some(log.clone()));
+    off.send(EngineCommand::Play);
+    render_blocks(&mut off, 2048, 256);
+    let log = log.lock().unwrap();
+    let ons = log
+        .iter()
+        .filter(|e| matches!(e.kind, peel_dsp::EventKind::NoteOn { .. }))
+        .count();
+    assert_eq!(ons, 8, "every note plays");
+    // The lanes still end on their last value.
+    for number in 1..=4u8 {
+        let last = log.iter().rev().find_map(|e| match e.kind {
+            peel_dsp::EventKind::Controller { number: n, value } if n == number => Some(value),
+            _ => None,
+        });
+        assert_eq!(last, Some(0.99), "lane {number}");
+    }
+}

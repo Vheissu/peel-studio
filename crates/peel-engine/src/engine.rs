@@ -1398,13 +1398,15 @@ impl Engine {
                     return true;
                 }
                 let offset = (at.clamp(seg_start, seg_end - 1) - block_start) as u32;
-                // Kept unsent when the slot's events are full: the next
-                // segment sends the value then held.
-                let sent = stage.push_on(
-                    slot as usize,
-                    offset,
-                    EventKind::Controller { number, value: v },
-                );
+                // Kept unsent when the slot's events are half full, so
+                // notes keep their room: the next segment sends the value
+                // then held.
+                let sent = stage.has_shared_room(slot as usize)
+                    && stage.push_on(
+                        slot as usize,
+                        offset,
+                        EventKind::Controller { number, value: v },
+                    );
                 if sent {
                     lane.last = v;
                 }

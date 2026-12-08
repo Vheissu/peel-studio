@@ -98,6 +98,15 @@ impl Staging {
         self.bufs.get(slot).map_or(&[], |b| b.events.as_slice())
     }
 
+    /// True while a slot's staged events fill less than half its ordinary
+    /// capacity: what a stream of controller moves may use, so the rest
+    /// stays for notes.
+    pub fn has_shared_room(&self, slot: usize) -> bool {
+        self.bufs
+            .get(slot)
+            .is_some_and(|b| b.events.len() < b.soft_cap / 2)
+    }
+
     /// Checks a complete ordinary-event transaction without consuming release reserve.
     pub fn has_on_room(&self, slot: usize, count: usize) -> bool {
         self.bufs
