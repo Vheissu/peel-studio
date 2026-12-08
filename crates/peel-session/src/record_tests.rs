@@ -1144,17 +1144,26 @@ fn recorded_stack(bpm: f64, late: Option<Time>) -> (Session, Scratch) {
     feed(&mut input, &ramp(84_000));
     s.stop_recording();
     if let Some(late) = late {
-        let first = recorded_clips(&s)[0].id;
+        // The first take may already begin a little late when the input
+        // arrives after the transport starts: place it `late` after the
+        // loop start, not after where it began.
+        let first = recorded_clips(&s)[0].clone();
+        let shift = beats(8) + late - first.start;
+        assert!(
+            shift >= Time::ZERO,
+            "the first take began {:?} beats late by itself",
+            first.start - beats(8)
+        );
         s.doc.edit("Start late", |p| {
             let c = p
                 .arrangement_mut()
                 .clips
                 .iter_mut()
-                .find(|c| c.id == first)
+                .find(|c| c.id == first.id)
                 .unwrap();
-            c.start += late;
-            c.offset += late;
-            c.length -= late;
+            c.start += shift;
+            c.offset += shift;
+            c.length -= shift;
         });
     }
     (s, dir)
@@ -1215,6 +1224,15 @@ fn a_crop_lines_up_a_first_take_that_began_after_the_loop_start() {
     let late = clips.iter().find(|c| c.start > first).unwrap().id;
     let (w0, _) = s.clip_file_window(full).unwrap();
     let (l0, _) = s.clip_file_window(late).unwrap();
+    // A slow machine may drop input frames, which the take fills with
+    // silence: compare with the recorded samples, not the ramp's index.
+    let sample = |s: &Session, clip: &peel_document::Clip, t: f64| {
+        let asset = s.project().asset(asset_of(clip)).unwrap().clone();
+        let buf = decode_file(s.asset_path(&asset)).unwrap();
+        buf.channels[0][(t * 48_000.0).round() as usize]
+    };
+    let late_clip = clips.iter().find(|c| c.id == late).unwrap();
+    let expected = sample(&s, late_clip, l0 + 0.1 - 0.0625 + 0.01);
     // Keep 0.1 s to 0.2 s of each pass; the late take starts 62.5 ms in.
     let keep = (w0 + 0.1, w0 + 0.2);
     assert_eq!(s.cut_refusal(full, keep, crate::AudioEdit::Crop), None);
@@ -1225,13 +1243,14 @@ fn a_crop_lines_up_a_first_take_that_began_after_the_loop_start() {
     let starts: Vec<Time> = after.iter().map(|c| c.start).collect();
     assert!(starts.iter().all(|t| *t == starts[0]), "{starts:?}");
     // The late take plays its own pass from 0.1 s in, as the others do.
-    let asset = s.project().asset(asset_of(&after[0])).unwrap().clone();
-    let buf = decode_file(s.asset_path(&asset)).unwrap();
-    let frame_at =
-        |t: f64| (f64::from(buf.channels[0][(t * 48_000.0).round() as usize]) / 1e-5).round();
     let (u0, u1) = s.clip_file_window(late).unwrap();
     assert!((u1 - u0 - 0.1).abs() < 1e-3, "{}", u1 - u0);
-    assert!((frame_at(u0 + 0.01) - (l0 + 0.1 - 0.0625 + 0.01) * 48_000.0).abs() <= 1.0);
+    let late_after = after.iter().find(|c| c.id == late).unwrap();
+    let got = sample(&s, late_after, u0 + 0.01);
+    assert!(
+        ((got - expected) / 1e-5).abs() <= 1.0,
+        "{got} against {expected}"
+    );
 }
 
 /// Returns the session and its scratch folder, which must outlive it.
