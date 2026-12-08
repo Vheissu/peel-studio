@@ -18,7 +18,9 @@ mod mac {
     use peel_dsp::Device;
     use peel_host_au::{AuDevice, MANUFACTURER_APPLE};
 
-    fn parent_view() -> Retained<AnyObject> {
+    /// The content view of an offscreen window, as the app gives editors
+    /// (some views draw only inside a window), and the window.
+    fn parent_view() -> (Retained<AnyObject>, Retained<AnyObject>) {
         let frame = CGRect {
             origin: CGPoint { x: 0.0, y: 0.0 },
             size: CGSize {
@@ -29,9 +31,19 @@ mod mac {
         unsafe {
             let app = AnyClass::get(c"NSApplication").expect("AppKit");
             let _: *mut AnyObject = msg_send![app, sharedApplication];
-            let class = AnyClass::get(c"NSView").expect("AppKit");
+            let class = AnyClass::get(c"NSWindow").expect("AppKit");
             let alloc: Allocated<AnyObject> = msg_send![class, alloc];
-            msg_send![alloc, initWithFrame: frame]
+            // Titled, buffered, not deferred.
+            let window: Retained<AnyObject> = msg_send![
+                alloc,
+                initWithContentRect: frame,
+                styleMask: 1usize,
+                backing: 2usize,
+                defer: false
+            ];
+            let _: () = msg_send![&*window, setReleasedWhenClosed: false];
+            let view: Retained<AnyObject> = msg_send![&*window, contentView];
+            (view, window)
         }
     }
 
@@ -57,7 +69,7 @@ mod mac {
         let h = d.handle();
         assert!(h.has_editor());
         assert!(h.editor_size().is_none());
-        let parent = parent_view();
+        let (parent, _window) = parent_view();
         let raw = Retained::as_ptr(&parent).cast_mut().cast();
         let open = |raw| unsafe {
             if generic {
@@ -85,16 +97,19 @@ mod mac {
             assert_eq!(took, None);
         }
 
-        // A change made outside the host (as the editor would) is noticed
-        // at the next idle, once the first has seen the values.
+        // A change made in the editor is noticed at the next idle, once
+        // the first has seen the values; one the host made (automation)
+        // is not.
         assert!(!h.idle().params_changed);
         let param = h.descriptor().params[0];
-        let moved = if (param.max - param.default).abs() > 1e-3 {
-            param.max
+        let (a, b) = if (param.max - param.default).abs() > 1e-3 {
+            (param.max, param.min)
         } else {
-            param.min
+            (param.min, param.max)
         };
-        d.set_param(param.id, moved);
+        d.set_param(param.id, a);
+        assert!(!h.idle().params_changed, "{}: the host's own", param.name);
+        h.set_param_as_editor(param.id, b);
         assert!(h.idle().params_changed, "{}", param.name);
         assert!(!h.idle().params_changed);
 

@@ -23,6 +23,7 @@ objc2-audio-toolbox = { version = "0.3.2", default-features = false, features = 
     "AudioComponent",
     "AudioUnitProperties",
     "MusicDevice",
+    "AudioUnitUtilities",
     "objc2-core-foundation",
     "objc2-core-audio-types",
 ] }

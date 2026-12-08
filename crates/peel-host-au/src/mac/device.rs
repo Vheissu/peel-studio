@@ -23,6 +23,10 @@ struct Shared {
     editor: Mutex<Option<Editor>>,
     /// Parameter values at the last idle, to notice changes the unit made.
     seen: Mutex<Vec<f32>>,
+    /// The last value the host set for each descriptor parameter (bits of
+    /// an `f32`, NaN for none), so automation is not taken for an edit
+    /// made in the unit's editor.
+    host_sent: Vec<AtomicU32>,
     unit: Unit,
     info: AuPluginInfo,
     descriptor: &'static DeviceDescriptor,
@@ -156,6 +160,11 @@ impl AuDevice {
         let shared = Arc::new(Shared {
             editor: Mutex::new(None),
             seen: Mutex::new(Vec::new()),
+            host_sent: descriptor
+                .params
+                .iter()
+                .map(|_| AtomicU32::new(f32::NAN.to_bits()))
+                .collect(),
             unit,
             info: info.clone(),
             descriptor,
@@ -305,9 +314,17 @@ impl AuDevice {
             return;
         };
         if value.is_finite() {
-            self.shared
-                .unit
-                .set_param(id, value.clamp(p.min, p.max), offset);
+            let value = value.clamp(p.min, p.max);
+            if let Some(i) = self
+                .shared
+                .descriptor
+                .params
+                .iter()
+                .position(|p| p.id == id)
+            {
+                self.shared.host_sent[i].store(value.to_bits(), Ordering::Relaxed);
+            }
+            self.shared.unit.set_param(id, value, offset);
         }
     }
 
@@ -636,16 +653,41 @@ impl AuHandle {
             .map(|p| self.shared.unit.param(p.id).unwrap_or(f32::NAN))
             .collect();
         let mut seen = self.shared.seen.lock().unwrap_or_else(|e| e.into_inner());
-        let params_changed = seen.len() == now.len()
-            && seen
+        // A value that moved to what the host last set is the host's own
+        // change (automation, say), not one made in the editor. The editor
+        // hears of those only when told.
+        let mut params_changed = false;
+        if seen.len() == now.len() {
+            let params = self.shared.descriptor.params.iter();
+            for (((was, now), sent), p) in seen
                 .iter()
                 .zip(&now)
-                .any(|(a, b)| a.to_bits() != b.to_bits());
+                .zip(&self.shared.host_sent)
+                .zip(params)
+            {
+                if was.to_bits() == now.to_bits() {
+                    continue;
+                }
+                let sent = f32::from_bits(sent.load(Ordering::Relaxed));
+                if (now - sent).abs() > 1e-6 * sent.abs().max(1.0) {
+                    params_changed = true;
+                } else {
+                    self.shared.unit.notify_listeners(p.id);
+                }
+            }
+        }
         *seen = now;
         AuIdle {
             params_changed,
             gui_resize,
         }
+    }
+
+    /// Sets a parameter as the unit's editor would, behind the host's
+    /// back (tests).
+    #[doc(hidden)]
+    pub fn set_param_as_editor(&self, id: ParamId, value: f32) {
+        self.shared.unit.set_param(id, value, 0);
     }
 
     /// The same for every handle of one instance.

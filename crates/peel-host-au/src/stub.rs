@@ -95,6 +95,10 @@ impl AuHandle {
     pub fn idle(&self) -> AuIdle {
         unreachable!("{NEVER}")
     }
+    #[doc(hidden)]
+    pub fn set_param_as_editor(&self, _: ParamId, _: f32) {
+        unreachable!("{NEVER}")
+    }
     pub fn instance_key(&self) -> usize {
         unreachable!("{NEVER}")
     }

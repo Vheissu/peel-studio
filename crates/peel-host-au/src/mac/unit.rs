@@ -250,6 +250,25 @@ impl Unit {
         unsafe { AudioUnitSetParameter(self.raw, id, kAudioUnitScope_Global, 0, value, offset) };
     }
 
+    /// Tells the unit's views and other listeners that a parameter changed
+    /// (setting one does not). Main thread.
+    pub(crate) fn notify_listeners(&self, id: u32) {
+        let mut param = objc2_audio_toolbox::AudioUnitParameter {
+            mAudioUnit: self.raw,
+            mParameterID: id,
+            mScope: kAudioUnitScope_Global,
+            mElement: 0,
+        };
+        // SAFETY: `param` names a live unit; no sending listener.
+        unsafe {
+            objc2_audio_toolbox::AUParameterListenerNotify(
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                NonNull::from(&mut param),
+            )
+        };
+    }
+
     /// The global parameters, in the unit's order.
     pub(crate) fn params(&self) -> Vec<ParamInfo> {
         let mut size = 0u32;
