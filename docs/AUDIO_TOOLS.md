@@ -111,9 +111,10 @@ minus and equals change octave. Open **Instrument** from a channel menu or the p
 inspector. The editor provides parameter controls, presets and a mouse
 keyboard for auditioning sounds.
 
-Installed CLAP and VST3 plugins are listed under **Plugins** at the end of
-the browser. A plugin installed in both formats shows the format beside its
-vendor, and typing `vst3` or `clap` in the search lists one format. Each plugin file is scanned in a separate process, so a plugin that
+Installed CLAP and VST3 plugins, and Audio Units on macOS, are listed
+under **Plugins** at the end of the browser. A plugin installed in more
+than one format shows the format beside its vendor, and typing `clap`,
+`vst3` or `au` in the search lists one format. Each plugin file is scanned in a separate process, so a plugin that
 crashes or hangs while loading cannot take Peel Studio down. Scans are
 remembered, so a later start only scans plugins that are new or have
 changed. A plugin that fails to load is kept out of later scans until it is
@@ -139,6 +140,15 @@ ones are left out, and stepped ones become choices) and save their full
 state. **Open window** shows their own editor as for CLAP, on macOS and
 Windows (not yet on Linux); VST3 editors always embed. A change the plugin
 makes itself reaches its control and the project as for CLAP.
+
+Audio Units (version 2, macOS) list their writable parameters, with the
+unit's own value names and units, and save their full state as the unit
+reports it. Instruments receive notes, pitch bend (with the pitch bend
+range sent as an RPN), channel pressure and controllers as MIDI. Units
+are found through the system's registry rather than by scanning files,
+so listing them loads none; `PEEL_AU=0` leaves them out. A unit's own
+window cannot be opened yet. Projects using Audio Units still open on
+other systems, with those devices reported missing.
 
 ## Drums
 

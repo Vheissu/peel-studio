@@ -83,8 +83,10 @@ Unbound live controllers reach CLAP (as MIDI) and VST3 plugins and are
 recorded into the pattern with the notes and shown in the piano roll's
 CC lane, where moves can also be drawn, dragged and deleted. MIDI files
 import and export them as control changes. A controller's position when
-a take starts is not known until it moves. Still to come: VST3
-windows on Linux, isolated plugin workers and Audio Units on macOS.
+a take starts is not known until it moves. Audio Unit instruments and
+effects (v2) load on macOS with their parameters and saved state, and
+play in exports. Still to come: Audio Unit windows, VST3 windows on
+Linux and isolated plugin workers.
 
 ## Phase 4: the rest of the specification
 

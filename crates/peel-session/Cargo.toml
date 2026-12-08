@@ -24,6 +24,7 @@ log.workspace = true
 blake3.workspace = true
 peel-host-clap = { path = "../peel-host-clap" }
 peel-host-vst3 = { path = "../peel-host-vst3" }
+peel-host-au = { path = "../peel-host-au" }
 base64 = "0.23"
 dirs.workspace = true
 

@@ -663,6 +663,12 @@ impl Session {
         self.synced = None;
     }
 
+    /// Uses `plugins` as the installed Audio Units (tests).
+    pub fn set_au_plugins(&mut self, plugins: Vec<peel_host_au::AuPluginInfo>) {
+        self.plugins.set_au(plugins);
+        self.synced = None;
+    }
+
     /// The project as it would be saved now, with every live plugin's
     /// state, leaving the document, its history and the instances alone.
     pub fn snapshot(&self) -> Project {

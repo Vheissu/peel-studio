@@ -1,4 +1,5 @@
-//! Third-party CLAP and VST3 plugins: discovery, instances and saved state.
+//! Third-party CLAP, VST3 and Audio Unit plugins: discovery, instances and
+//! saved state.
 //!
 //! Scanning runs on a background thread, in a separate process when the
 //! `peel-clap-scan` helper sits next to the executable (so a crashing plugin
@@ -16,6 +17,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use peel_document::{DeviceInstance, Id};
 use peel_dsp::Device;
+use peel_host_au::{AuCodes, AuDevice, AuHandle, AuPluginInfo};
 use peel_host_clap::{
     ClapDevice, ClapGuiSize, ClapGuiSupport, ClapHandle, ClapPluginInfo, ClapRole, ClapWindow,
     ScanCache, ScanFailure,
@@ -26,6 +28,7 @@ use peel_host_vst3::{Vst3Device, Vst3Handle, Vst3PluginInfo, Vst3Window};
 struct ScanOutcome {
     plugins: Vec<ClapPluginInfo>,
     vst3: Vec<Vst3PluginInfo>,
+    au: Vec<AuPluginInfo>,
     quarantined: Vec<ScanFailure>,
 }
 
@@ -81,6 +84,18 @@ fn scan_vst3(
 /// helper is there (in this process otherwise), through the cache at
 /// `cache` when given. With `retry`, quarantined files run again.
 fn scan_folders(dirs: &[PathBuf], cache: Option<&Path>, retry: bool) -> ScanOutcome {
+    // The system's Audio Unit registry, read beside the file scans: listing
+    // creates no plugin but can take seconds. `PEEL_AU=0` skips it.
+    std::thread::scope(|scope| {
+        let au = scope.spawn(peel_host_au::list);
+        let mut outcome = scan_files(dirs, cache, retry);
+        outcome.au = au.join().unwrap_or_default();
+        outcome
+    })
+}
+
+/// The CLAP and VST3 files of [`scan_folders`].
+fn scan_files(dirs: &[PathBuf], cache: Option<&Path>, retry: bool) -> ScanOutcome {
     let scanner = peel_host_clap::default_scanner_path();
     let (vst3, mut vst3_failures) = match &scanner {
         Some(scanner) => scan_vst3(
@@ -122,6 +137,7 @@ fn scan_clap(
         return ScanOutcome {
             plugins: report.plugins,
             vst3: Vec::new(),
+            au: Vec::new(),
             quarantined: Vec::new(),
         };
     };
@@ -150,6 +166,7 @@ fn scan_clap(
     ScanOutcome {
         plugins: report.plugins,
         vst3: Vec::new(),
+        au: Vec::new(),
         quarantined: cache.quarantined(),
     }
 }
@@ -164,6 +181,9 @@ pub fn type_id_for(info: &PluginInfo) -> String {
 pub enum PluginFormat {
     Clap,
     Vst3,
+    /// Audio Units (macOS). Projects using them still open elsewhere, with
+    /// the device missing.
+    Au,
 }
 
 impl PluginFormat {
@@ -172,6 +192,7 @@ impl PluginFormat {
         match self {
             PluginFormat::Clap => "clap:",
             PluginFormat::Vst3 => "vst3:",
+            PluginFormat::Au => "au:",
         }
     }
 
@@ -179,12 +200,13 @@ impl PluginFormat {
         match self {
             PluginFormat::Clap => "CLAP",
             PluginFormat::Vst3 => "VST3",
+            PluginFormat::Au => "AU",
         }
     }
 
     /// The format of a device type id, when it names a plugin.
     pub fn of(type_id: &str) -> Option<PluginFormat> {
-        [PluginFormat::Clap, PluginFormat::Vst3]
+        [PluginFormat::Clap, PluginFormat::Vst3, PluginFormat::Au]
             .into_iter()
             .find(|f| type_id.starts_with(f.prefix()))
     }
@@ -194,8 +216,9 @@ impl PluginFormat {
 #[derive(Clone, Debug)]
 pub struct PluginInfo {
     pub format: PluginFormat,
-    /// The format's own id: a CLAP id such as `com.vendor.synth`, or a VST3
-    /// class id as 32 hex digits.
+    /// The format's own id: a CLAP id such as `com.vendor.synth`, a VST3
+    /// class id as 32 hex digits, or an Audio Unit's codes such as
+    /// `aufx/dely/appl`.
     pub id: String,
     pub name: String,
     pub vendor: String,
@@ -234,6 +257,20 @@ impl PluginInfo {
         }
     }
 
+    fn from_au(p: &AuPluginInfo) -> PluginInfo {
+        PluginInfo {
+            format: PluginFormat::Au,
+            id: p.id.clone(),
+            name: p.name.clone(),
+            vendor: p.vendor.clone(),
+            description: format!("Audio Unit {}", p.version_text()),
+            instrument: p.is_instrument(),
+            hostable: true,
+            // Audio Unit windows are not hosted yet.
+            has_gui: false,
+        }
+    }
+
     /// The device type id its instances report, e.g. `clap:com.vendor.synth`.
     pub fn type_id(&self) -> String {
         format!("{}{}", self.format.prefix(), self.id)
@@ -259,6 +296,7 @@ impl PluginInfo {
 pub enum PluginHandle {
     Clap(ClapHandle),
     Vst3(Vst3Handle),
+    Au(AuHandle),
 }
 
 impl PluginHandle {
@@ -266,6 +304,7 @@ impl PluginHandle {
         match self {
             PluginHandle::Clap(h) => h.descriptor(),
             PluginHandle::Vst3(h) => h.descriptor(),
+            PluginHandle::Au(h) => h.descriptor(),
         }
     }
 
@@ -274,6 +313,7 @@ impl PluginHandle {
         match self {
             PluginHandle::Clap(h) => &h.info().name,
             PluginHandle::Vst3(h) => h.name(),
+            PluginHandle::Au(h) => h.name(),
         }
     }
 
@@ -281,6 +321,7 @@ impl PluginHandle {
         match self {
             PluginHandle::Clap(h) => h.param(id),
             PluginHandle::Vst3(h) => h.param(id),
+            PluginHandle::Au(h) => h.param(id),
         }
     }
 
@@ -288,6 +329,7 @@ impl PluginHandle {
         match self {
             PluginHandle::Clap(h) => h.param_text(id, value),
             PluginHandle::Vst3(h) => h.param_text(id, value),
+            PluginHandle::Au(h) => h.param_text(id, value),
         }
     }
 
@@ -305,6 +347,7 @@ impl PluginHandle {
                     ..Default::default()
                 }
             }
+            PluginHandle::Au(_) => peel_host_clap::IdleReport::default(),
         }
     }
 
@@ -314,6 +357,7 @@ impl PluginHandle {
         match self {
             PluginHandle::Clap(h) => h.instance_key(),
             PluginHandle::Vst3(h) => h.instance_key(),
+            PluginHandle::Au(h) => h.instance_key(),
         }
     }
 
@@ -325,6 +369,10 @@ impl PluginHandle {
             PluginHandle::Clap(h) => h.gui_support(),
             PluginHandle::Vst3(h) => ClapGuiSupport {
                 embedded: h.has_editor(),
+                floating: false,
+            },
+            PluginHandle::Au(_) => ClapGuiSupport {
+                embedded: false,
                 floating: false,
             },
         }
@@ -357,6 +405,7 @@ impl PluginHandle {
                     floating: false,
                 })
             }
+            PluginHandle::Au(_) => Err("Audio Unit windows are not supported yet".into()),
         }
     }
 
@@ -366,6 +415,7 @@ impl PluginHandle {
         match self {
             PluginHandle::Clap(h) => h.close_gui(),
             PluginHandle::Vst3(h) => h.close_editor(),
+            PluginHandle::Au(_) => {}
         }
     }
 
@@ -375,6 +425,7 @@ impl PluginHandle {
         match self {
             PluginHandle::Clap(h) => h.set_gui_size(width, height),
             PluginHandle::Vst3(h) => h.set_editor_size(width, height),
+            PluginHandle::Au(_) => None,
         }
     }
 
@@ -383,6 +434,7 @@ impl PluginHandle {
         match self {
             PluginHandle::Clap(h) => h.gui_size(),
             PluginHandle::Vst3(h) => h.editor_size(),
+            PluginHandle::Au(_) => None,
         }
     }
 
@@ -390,6 +442,7 @@ impl PluginHandle {
         match self {
             PluginHandle::Clap(h) => h.save_state().map_err(|e| e.to_string()),
             PluginHandle::Vst3(h) => h.save_state().map_err(|e| e.to_string()),
+            PluginHandle::Au(h) => h.save_state().map_err(|e| e.to_string()),
         }
     }
 }
@@ -399,7 +452,8 @@ pub struct PluginRegistry {
     rx: Option<Receiver<ScanOutcome>>,
     plugins: Vec<ClapPluginInfo>,
     vst3: Vec<Vst3PluginInfo>,
-    /// Both formats' plugins, for the browser and tools.
+    au: Vec<AuPluginInfo>,
+    /// Every format's plugins, for the browser and tools.
     infos: Vec<PluginInfo>,
     scanned: bool,
     /// Scan on the first `poll` rather than straight away, so a cache can
@@ -492,7 +546,8 @@ impl PluginRegistry {
         self.rx = None;
         self.scan_pending = false;
         let vst3 = std::mem::take(&mut self.vst3);
-        self.accept(plugins, vst3);
+        let au = std::mem::take(&mut self.au);
+        self.accept(plugins, vst3, au);
     }
 
     /// Uses `plugins` as the installed VST3 set (tests).
@@ -500,28 +555,48 @@ impl PluginRegistry {
         self.rx = None;
         self.scan_pending = false;
         let clap = std::mem::take(&mut self.plugins);
-        self.accept(clap, plugins);
+        let au = std::mem::take(&mut self.au);
+        self.accept(clap, plugins, au);
     }
 
-    fn accept(&mut self, mut plugins: Vec<ClapPluginInfo>, mut vst3: Vec<Vst3PluginInfo>) {
+    /// Uses `plugins` as the installed Audio Unit set (tests).
+    pub fn set_au(&mut self, plugins: Vec<AuPluginInfo>) {
+        self.rx = None;
+        self.scan_pending = false;
+        let clap = std::mem::take(&mut self.plugins);
+        let vst3 = std::mem::take(&mut self.vst3);
+        self.accept(clap, vst3, plugins);
+    }
+
+    fn accept(
+        &mut self,
+        mut plugins: Vec<ClapPluginInfo>,
+        mut vst3: Vec<Vst3PluginInfo>,
+        mut au: Vec<AuPluginInfo>,
+    ) {
         plugins.retain(|p| matches!(p.role, ClapRole::Instrument | ClapRole::AudioEffect));
         plugins.sort_by_key(|p| p.name.to_lowercase());
         plugins.dedup_by(|a, b| a.id == b.id);
         vst3.sort_by_key(|p| p.name.to_lowercase());
         vst3.dedup_by(|a, b| a.id == b.id);
+        au.sort_by_key(|p| p.name.to_lowercase());
+        au.dedup_by(|a, b| a.id == b.id);
         log::info!(
-            "found {} CLAP and {} VST3 plugins",
+            "found {} CLAP, {} VST3 and {} Audio Unit plugins",
             plugins.len(),
-            vst3.len()
+            vst3.len(),
+            au.len()
         );
         self.infos = plugins
             .iter()
             .map(PluginInfo::from_clap)
             .chain(vst3.iter().map(PluginInfo::from_vst3))
+            .chain(au.iter().map(PluginInfo::from_au))
             .collect();
         self.infos.sort_by_key(|p| p.name.to_lowercase());
         self.plugins = plugins;
         self.vst3 = vst3;
+        self.au = au;
         self.scanned = true;
         self.failed.clear();
     }
@@ -544,7 +619,7 @@ impl PluginRegistry {
             Ok(outcome) => {
                 self.rx = None;
                 self.quarantined = outcome.quarantined;
-                self.accept(outcome.plugins, outcome.vst3);
+                self.accept(outcome.plugins, outcome.vst3, outcome.au);
                 true
             }
             Err(_) => false,
@@ -569,8 +644,16 @@ impl PluginRegistry {
         self.vst3.iter().find(|p| p.id.eq_ignore_ascii_case(id))
     }
 
+    /// Audio Unit codes are case-sensitive, so the match is exact.
+    fn au_info(&self, type_id: &str) -> Option<&AuPluginInfo> {
+        let codes = AuCodes::parse(type_id.strip_prefix("au:")?)?;
+        self.au.iter().find(|p| p.codes == codes)
+    }
+
     fn installed(&self, type_id: &str) -> bool {
-        self.info(type_id).is_some() || self.vst3_info(type_id).is_some()
+        self.info(type_id).is_some()
+            || self.vst3_info(type_id).is_some()
+            || self.au_info(type_id).is_some()
     }
 
     /// Creates a plugin instance for `inst`, restoring its saved state.
@@ -620,6 +703,23 @@ impl PluginRegistry {
                 .map_err(|e| log::warn!("{}: corrupt saved state: {e}", inst.type_id))
                 .ok()
         });
+        if let Some(info) = self.au_info(&inst.type_id) {
+            let mut dev =
+                AuDevice::load(info, sample_rate, max_block).map_err(|e| e.to_string())?;
+            if let Some(bytes) = &state
+                && let Err(e) = dev.load_state(bytes)
+            {
+                log::warn!("{}: could not restore state: {e}", info.name);
+            }
+            if offline {
+                dev.set_offline_render(true);
+            }
+            let handle = PluginHandle::Au(dev.handle());
+            return Ok((Box::new(dev), handle));
+        }
+        if PluginFormat::of(&inst.type_id) == Some(PluginFormat::Au) {
+            return Err(format!("{} is not installed", inst.type_id));
+        }
         if let Some(info) = self.vst3_info(&inst.type_id) {
             let mut dev =
                 Vst3Device::load(info, sample_rate, max_block).map_err(|e| e.to_string())?;

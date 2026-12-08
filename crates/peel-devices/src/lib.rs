@@ -18,14 +18,17 @@ pub fn effects() -> impl Iterator<Item = &'static DeviceDescriptor> {
     all().filter(|d| d.kind == DeviceKind::Effect)
 }
 
-/// Descriptor for a native device type, or for a CLAP or VST3 plugin
-/// (`clap:<id>`, `vst3:<id>`) once an instance of it has been loaded.
+/// Descriptor for a native device type, or for a CLAP, VST3 or Audio Unit
+/// plugin (`clap:<id>`, `vst3:<id>`, `au:<id>`) once an instance of it has
+/// been loaded.
 pub fn descriptor(type_id: &str) -> Option<&'static DeviceDescriptor> {
     all().find(|d| d.type_id == type_id).or_else(|| {
         if type_id.starts_with("clap:") {
             peel_host_clap::cached_descriptor(type_id)
         } else if type_id.starts_with("vst3:") {
             peel_host_vst3::cached_descriptor(type_id)
+        } else if type_id.starts_with("au:") {
+            peel_host_au::cached_descriptor(type_id)
         } else {
             None
         }
