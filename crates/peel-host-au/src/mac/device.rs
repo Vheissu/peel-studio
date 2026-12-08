@@ -659,7 +659,7 @@ impl AuHandle {
         let mut params_changed = false;
         if seen.len() == now.len() {
             let params = self.shared.descriptor.params.iter();
-            for (((was, now), sent), p) in seen
+            for (((was, now), sent_bits), p) in seen
                 .iter()
                 .zip(&now)
                 .zip(&self.shared.host_sent)
@@ -668,9 +668,13 @@ impl AuHandle {
                 if was.to_bits() == now.to_bits() {
                     continue;
                 }
-                let sent = f32::from_bits(sent.load(Ordering::Relaxed));
-                if (now - sent).abs() > 1e-6 * sent.abs().max(1.0) {
+                let sent = f32::from_bits(sent_bits.load(Ordering::Relaxed));
+                let hosts = (now - sent).abs() <= 1e-6 * sent.abs().max(1.0);
+                if !hosts {
                     params_changed = true;
+                    // The editor has it now: moving back to the host's
+                    // value is an edit too.
+                    sent_bits.store(f32::NAN.to_bits(), Ordering::Relaxed);
                 } else {
                     self.shared.unit.notify_listeners(p.id);
                 }

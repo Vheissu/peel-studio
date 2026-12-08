@@ -112,6 +112,9 @@ mod mac {
         h.set_param_as_editor(param.id, b);
         assert!(h.idle().params_changed, "{}", param.name);
         assert!(!h.idle().params_changed);
+        // Back to the host's value, in the editor: still an edit.
+        h.set_param_as_editor(param.id, a);
+        assert!(h.idle().params_changed, "{}: back", param.name);
 
         // Reopening replaces the editor.
         let again = open(raw).expect("reopen");
