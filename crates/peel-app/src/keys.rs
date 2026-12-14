@@ -15,6 +15,7 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
         "Cmd ⌥ B  /  I  /  E",
         "Show or hide Browser, Inspector, Editor",
     ),
+    ("Cmd P", "Patterns"),
     ("F1", "These shortcuts"),
     ("Cmd Z  /  Cmd ⇧ Z", "Undo / redo"),
     ("Cmd C  X  V", "Copy, cut, paste notes or clips"),

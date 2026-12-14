@@ -60,6 +60,7 @@ pub enum Command {
     CountIn,
     /// A user template by its catalog slot (see `user_templates::Library`).
     UserTemplate(usize),
+    Patterns,
 }
 
 /// Demo songs after the first, which keeps its place among the simple
@@ -72,7 +73,7 @@ const USER_TEMPLATE_BASE: u32 = 3000;
 const USER_TEMPLATE_END: u32 = USER_TEMPLATE_BASE + crate::user_templates::MAX_TEMPLATES as u32;
 
 // New commands go at the end so existing ids never move.
-const SIMPLE: [Command; 32] = [
+const SIMPLE: &[Command] = &[
     Command::NewProject,
     Command::Demo(0),
     Command::StartScreen,
@@ -105,6 +106,7 @@ const SIMPLE: [Command; 32] = [
     Command::SaveTemplate,
     Command::Punch,
     Command::CountIn,
+    Command::Patterns,
 ];
 
 const DOCKS: [DockTab; 4] = [
@@ -137,8 +139,7 @@ impl Command {
             USER_TEMPLATE_BASE..USER_TEMPLATE_END => {
                 Some(Command::UserTemplate((id - USER_TEMPLATE_BASE) as usize))
             }
-            1..=32 => SIMPLE.get(id as usize - 1).copied(),
-            _ => None,
+            _ => SIMPLE.get(id.checked_sub(1)? as usize).copied(),
         }
     }
 
@@ -287,6 +288,8 @@ pub fn bar(studio: &Studio, mac: bool) -> MenuBar {
         .shortcut(Shortcut::cmd('z').shift())
         .enabled(s.doc.redo_label().is_some()),
     );
+    edit.separator();
+    edit.push(cmd(Command::Patterns, "Patterns…").shortcut(Shortcut::cmd('p')));
     menus.push(edit);
 
     let mut view = Menu::new("View");
@@ -562,6 +565,7 @@ pub fn run(ui: &mut Ui, studio: &mut Studio, c: Command) {
                 studio.session.set_looping(!on);
             }
         }
+        Command::Patterns => crate::pattern_picker::open(ui, &studio.session),
         Command::Keys => studio.show_keys = !studio.show_keys,
         Command::Hints => crate::layout::toggle_help(studio),
     }

@@ -1,14 +1,13 @@
 //! Top bar: project, View, history, transport, time, master meter and
-//! Export. Also the pattern picker the dock header uses.
+//! Export.
 
-use peel_document::{Id, PALETTE, Pattern};
 use peel_media::AudioFormat;
 use peel_session::PlayMode;
 use peel_ui::Id as W;
 use peel_ui::{Align, MenuBar, MenuItem, Rect, Ui, WindowControl, icons, vec2};
 
 use crate::studio::Studio;
-use crate::util::{col, format_position};
+use crate::util::format_position;
 
 /// What the top bar shows at a given width; later fields give way first
 /// to earlier ones as the window narrows.
@@ -878,149 +877,6 @@ fn horizontal_meter(ui: &mut Ui, id: W, r: Rect, peaks: (f32, f32)) {
     let x = r.x + r.w * peel_ui::meter_pos(1.0);
     ui.scene
         .vline(x, r.y - 2.0, r.bottom() + 2.0, t.text_faint.alpha(0.6));
-}
-
-/// The pattern being edited, with its menu and a new-pattern button; sits
-/// in the dock header beside the Channels and Piano roll editors.
-pub fn pattern_picker(ui: &mut Ui, row: &mut Rect, studio: &mut Studio, width: f32) {
-    let t = ui.theme.clone();
-    let pid = studio.current_pattern();
-    let Some(pat) = studio.session.project().pattern(pid).cloned() else {
-        return;
-    };
-    let r = row.cut_left(width);
-    let id = W::new("pattern-picker");
-    let resp = ui.interact_button(id, r, "Pattern");
-    ui.describe_node(id, peel_ui::Semantics::patch().value(pat.name.as_str()));
-    let hot = ui.animate_bool(id, resp.hovered);
-    ui.scene
-        .rect(r, t.radius_m, t.control.mix(t.control_hover, hot));
-    ui.focus_ring(id, r, t.radius_m);
-    // Narrow docks show only the swatch and caret; the name stays in the
-    // tooltip and the accessible value.
-    let compact = width < 80.0;
-    let mut inner = r.shrink2(if compact { 8.0 } else { 10.0 }, 0.0);
-    let sw = inner.cut_left(12.0);
-    ui.scene.rect(
-        Rect::from_center(sw.center(), 10.0, 10.0),
-        1.0,
-        col(pat.color),
-    );
-    let caret = inner.cut_right(if compact { 12.0 } else { 16.0 });
-    ui.icon(caret, icons::CARET_DOWN, 13.0, t.text_dim);
-    if compact {
-        ui.tooltip(&resp, &format!("Pattern being edited: {}", pat.name));
-    } else {
-        inner.cut_left(8.0);
-        let name = ui.fit_text(&pat.name, t.label, inner.w);
-        ui.text(inner, &name, t.label, t.text, Align::Start);
-        ui.tooltip(&resp, "Pattern being edited");
-    }
-    if resp.clicked {
-        ui.open_popup(W::new("pattern-menu"), r);
-    }
-    if resp.hovered {
-        ui.set_cursor(peel_ui::CursorIcon::Pointer);
-    }
-    let patterns: Vec<(Id, String, peel_document::Color)> = studio
-        .session
-        .project()
-        .patterns
-        .iter()
-        .map(|p| (p.id, p.name.clone(), p.color))
-        .collect();
-    let mut items: Vec<MenuItem> = patterns
-        .iter()
-        .map(|(id, name, c)| {
-            MenuItem::new(name.clone())
-                .swatch(col(*c))
-                .checked(*id == pid)
-        })
-        .collect();
-    items.push(MenuItem::Separator);
-    items.push(MenuItem::new("New pattern"));
-    items.push(MenuItem::new("Duplicate pattern"));
-    items.push(MenuItem::new("Rename pattern"));
-    items.push(MenuItem::new("Delete pattern").enabled(patterns.len() > 1));
-    if let Some(i) = ui.menu(W::new("pattern-menu"), vec2(r.x, r.bottom() + 4.0), &items) {
-        let n = patterns.len();
-        if i < n {
-            studio.session.select_pattern(patterns[i].0);
-        } else if i == n + 1 {
-            let id = new_pattern(studio, None);
-            studio.session.select_pattern(id);
-        } else if i == n + 2 {
-            let id = new_pattern(studio, Some(&pat));
-            studio.session.select_pattern(id);
-        } else if i == n + 3 {
-            crate::rename::open(ui, W::new("rename-pattern"), r, &pat.name);
-        } else if i == n + 4 {
-            delete_pattern(studio, pid);
-        }
-    }
-    if let Some(name) = crate::rename::show(ui, W::new("rename-pattern")) {
-        studio.session.doc.edit("Rename pattern", |p| {
-            if let Some(pt) = p.pattern_mut(pid) {
-                pt.name = name;
-            }
-        });
-    }
-    row.cut_left(if compact { 4.0 } else { 8.0 });
-    let add = ui.icon_button(
-        W::new("pattern-add"),
-        row.cut_left(30.0),
-        icons::PLUS,
-        false,
-        None,
-    );
-    ui.tooltip(&add, "New pattern");
-    if add.clicked {
-        let id = new_pattern(studio, None);
-        studio.session.select_pattern(id);
-    }
-}
-
-/// Creates a new pattern (optionally duplicating `from`). Returns its id.
-pub fn new_pattern(studio: &mut Studio, from: Option<&Pattern>) -> Id {
-    let project = studio.session.project();
-    let n = project.patterns.len();
-    let pattern = match from {
-        Some(src) => crate::patterns::duplicate(project, src),
-        None => Pattern {
-            expression: Vec::new(),
-            controllers: Vec::new(),
-            id: Id::new(),
-            name: format!("Pattern {}", n + 1),
-            color: PALETTE[(n * 5 + 3) % PALETTE.len()],
-            length: project.time_signature.bar_length(),
-            notes: vec![],
-        },
-    };
-    let id = pattern.id;
-    let label = if from.is_some() {
-        "Duplicate pattern"
-    } else {
-        "New pattern"
-    };
-    studio
-        .session
-        .doc
-        .edit(label, |p| p.patterns.push(std::sync::Arc::new(pattern)));
-    id
-}
-
-fn delete_pattern(studio: &mut Studio, pid: Id) {
-    studio.session.doc.edit("Delete pattern", |p| {
-        p.patterns.retain(|x| x.id != pid);
-        for a in p.arrangements.iter_mut() {
-            let a = std::sync::Arc::make_mut(a);
-            a.clips.retain(|c| !matches!(c.content, peel_document::ClipContent::Pattern { pattern } if pattern == pid));
-        }
-    });
-    let first = studio.session.project().patterns.first().map(|p| p.id);
-    if let Some(f) = first {
-        studio.session.select_pattern(f);
-    }
 }
 
 fn export_panel(ui: &mut Ui, anchor: Rect, studio: &mut Studio) {

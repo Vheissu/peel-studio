@@ -197,3 +197,80 @@ fn update_slot(arr: &mut Arrangement, lane: Id, source: Id, replacement: Id) {
         }
     }
 }
+
+/// Count all arrangements in one pass, including muted instances.
+pub fn usage(project: &Project) -> HashMap<Id, usize> {
+    let mut counts = HashMap::new();
+    for clip in project.arrangements.iter().flat_map(|a| &a.clips) {
+        if let ClipContent::Pattern { pattern } = clip.content {
+            *counts.entry(pattern).or_default() += 1;
+        }
+    }
+    counts
+}
+
+pub fn add(s: &mut Session, from: Option<Id>) {
+    let project = s.project();
+    let (label, pattern) = match from {
+        Some(source) => {
+            let Some(pt) = project.pattern(source) else {
+                return;
+            };
+            ("Duplicate pattern", duplicate(project, pt))
+        }
+        None => {
+            let n = project.patterns.len();
+            let name = (n + 1..)
+                .map(|i| format!("Pattern {i}"))
+                .find(|name| project.patterns.iter().all(|pt| pt.name != *name))
+                .unwrap();
+            (
+                "New pattern",
+                Pattern {
+                    id: Id::new(),
+                    name,
+                    color: peel_document::PALETTE[(n * 5 + 3) % peel_document::PALETTE.len()],
+                    length: project.time_signature.bar_length(),
+                    notes: vec![],
+                    expression: vec![],
+                    controllers: vec![],
+                },
+            )
+        }
+    };
+    let id = pattern.id;
+    s.doc.edit(label, |p| p.patterns.push(Arc::new(pattern)));
+    s.select_pattern(id);
+}
+
+pub fn remove(s: &mut Session, ws: &mut Workspace, pid: Id) {
+    let p = s.project();
+    if p.patterns.len() <= 1 || s.pattern_recording_active() {
+        return;
+    }
+    let Some(index) = p.patterns.iter().position(|pt| pt.id == pid) else {
+        return;
+    };
+    let was_selected = s.selected_pattern() == pid;
+    s.doc.edit("Delete pattern", |p| {
+        p.patterns.remove(index);
+        for arr in &mut p.arrangements {
+            let mapped = |pad: &peel_document::Pad| matches!(pad.target, PadTarget::Slot { source, .. } if source == pid);
+            if arr.clips.iter().any(|c| uses(c, pid))
+                || arr.launch.iter().any(|l| l.source == pid)
+                || arr.pads.iter().any(mapped)
+            {
+                let arr = Arc::make_mut(arr);
+                arr.clips.retain(|c| !uses(c, pid));
+                arr.launch.retain(|l| l.source != pid);
+                arr.pads.retain(|pad| !mapped(pad));
+            }
+        }
+    });
+    let p = s.project();
+    let remaining: HashSet<_> = p.arrangement().clips.iter().map(|c| c.id).collect();
+    ws.playlist.selection.retain(|id| remaining.contains(id));
+    if was_selected {
+        s.select_pattern(p.patterns[index.min(p.patterns.len() - 1)].id);
+    }
+}

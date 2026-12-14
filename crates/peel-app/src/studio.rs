@@ -1370,6 +1370,7 @@ impl Studio {
         crate::scripts::frame(ui, self);
         crate::menus::frame(ui, self);
         if !self.welcome && self.pending.is_none() && self.template_dialog.is_none() {
+            crate::pattern_picker::draw(ui, self);
             self.shortcuts(ui);
         }
         self.autosave(false);
@@ -1653,7 +1654,7 @@ fn dock(ui: &mut Ui, r: Rect, studio: &mut Studio) {
         // its name, then to a swatch and caret (name in its tooltip).
         let room = tools.w - tools_need - 50.0;
         let w = if room >= 96.0 { room.min(160.0) } else { 44.0 };
-        transport::pattern_picker(ui, &mut tools, studio, w);
+        crate::pattern_picker::button(ui, &mut tools, studio, w);
         tools.cut_left(8.0);
     }
     let content = body.shrink2(0.0, 0.0);

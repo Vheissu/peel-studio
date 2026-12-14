@@ -22,6 +22,7 @@ mod midi;
 mod mixer;
 mod note_expr;
 mod note_tools;
+mod pattern_picker;
 mod pattern_preview;
 mod patterns;
 mod perform;
@@ -37,6 +38,7 @@ mod rename;
 mod sample_editor;
 mod script_host;
 mod scripts;
+mod search;
 mod settings;
 mod studio;
 mod transport;
@@ -126,10 +128,13 @@ fn main() {
         native_menus: cfg!(target_os = "macos"),
         ..Default::default()
     };
-    let result = peel_ui::run(options, move |_ui| {
+    let result = peel_ui::run(options, move |ui| {
         let mut studio = studio::Studio::new(session);
         if let Some(path) = open {
             studio.open_path(path);
+        }
+        if std::env::var_os("PEEL_PATTERNS").is_some() {
+            pattern_picker::open(ui, &studio.session);
         }
         if mcp {
             studio.enable_mcp();

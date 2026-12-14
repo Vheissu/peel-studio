@@ -460,13 +460,25 @@ fn header(ui: &mut Ui, r: Rect, s: &mut Session, ws: &mut Workspace) {
         // Quiet: a brush in the pattern's color and its name.
         let w = ui.measure(&p.name, t.label).x + 34.0;
         let chip = row.cut_right(w.min(200.0).min(row.w.max(0.0)));
-        let resp = ui.interact(W::new("pl-paint-pattern"), chip);
+        let resp = ui.interact_button(
+            W::new("pl-paint-pattern"),
+            chip,
+            "Choose a pattern to paint",
+        );
+        if resp.clicked {
+            crate::pattern_picker::open(ui, s);
+        }
+        ui.focus_ring(resp.id, chip, t.radius_m);
+        if resp.hovered {
+            ui.scene.rect(chip, t.radius_m, t.control_hover);
+            ui.set_cursor(CursorIcon::Pointer);
+        }
         let mut cr = chip.shrink2(6.0, 0.0);
         ui.icon(cr.cut_left(16.0), icons::BRUSH, 13.0, col(p.color));
         cr.cut_left(6.0);
         let name = ui.fit_text(&p.name, t.label, cr.w);
         ui.text(cr, &name, t.label, t.text_dim, Align::Start);
-        ui.tooltip(&resp, "Pattern the Paint tool places");
+        ui.tooltip(&resp, "Choose a pattern to paint");
     }
 }
 

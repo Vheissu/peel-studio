@@ -152,3 +152,182 @@ fn selecting_linked_clips_finds_muted_uses_and_does_not_edit() {
     assert_eq!(h.session().doc.revision(), revision);
     assert_eq!(h.session().selected_pattern(), source);
 }
+
+use peel_ui::{KeyCode, NamedKey};
+
+fn open(h: &mut Harness) {
+    command_key(h, "p", KeyCode::KeyP);
+    h.frame();
+    assert!(h.ui.has_focus(W::new("pattern-search")));
+}
+
+fn edit(h: &mut Harness, pid: Id, item: usize) {
+    open(h);
+    h.click(W::new(("pattern-more", pid)));
+    h.frame();
+    h.click(W::new("pattern-actions").with(("item", item)));
+    h.frame();
+}
+
+#[test]
+fn picker_finds_channels_and_does_not_play_typed_letters() {
+    let mut h = Harness::new();
+    let chords = h.session().project().patterns[1].id;
+    let before = h.session().doc.revision();
+    h.studio.session.set_mode(PlayMode::Song);
+    open(&mut h);
+    h.ui.input.text = "pia CHO".into();
+    h.ui.input.keys.push(peel_ui::input::KeyPress {
+        key: peel_ui::Key::Character("a".into()),
+        code: Some(KeyCode::KeyA),
+        repeat: false,
+        modifiers: Default::default(),
+        consumed: false,
+    });
+    // Widget lookups include the previous frame.
+    h.frames(2);
+    assert!(h.ui.widget_rect(W::new(("pattern-row", chords))).is_some());
+    assert!(
+        h.ui.widget_rect(W::new(("pattern-row", h.session().selected_pattern())))
+            .is_none()
+    );
+    named_key(&mut h, NamedKey::Enter, KeyCode::Enter);
+    assert_eq!(h.session().selected_pattern(), chords);
+    assert_eq!(h.session().mode(), PlayMode::Song);
+    assert!(h.studio.ws.held.is_empty());
+    assert_eq!(h.session().doc.revision(), before);
+    assert!(!h.ui.text_focus() && !h.ui.any_popup());
+    h.click(W::new("pl-paint-pattern"));
+    h.frame();
+    assert!(h.ui.is_popup_open(W::new("pattern-list")));
+    named_key(&mut h, NamedKey::Escape, KeyCode::Escape);
+    assert!(!h.ui.any_popup() && !h.ui.text_focus());
+}
+
+#[test]
+fn long_picker_scrolls_to_the_cursor_and_filters_unused_sources() {
+    let mut h = Harness::new();
+    h.size = vec2(1200.0, 720.0);
+    h.studio.session.doc.edit("More patterns", |p| {
+        for i in 0..52 {
+            let copy = p.patterns[0].duplicate(format!("Test {i}"));
+            p.patterns.push(copy.into());
+        }
+    });
+    let last = h.session().project().patterns.last().unwrap().id;
+    let previous = h
+        .session()
+        .project()
+        .patterns
+        .iter()
+        .rev()
+        .nth(1)
+        .unwrap()
+        .id;
+    h.studio.session.select_pattern(last);
+    open(&mut h);
+    assert!(h.rect(W::new(("pattern-row", last))).bottom() < 720.0);
+    named_key(&mut h, NamedKey::ArrowUp, KeyCode::ArrowUp);
+    named_key(&mut h, NamedKey::Enter, KeyCode::Enter);
+    assert_eq!(h.session().selected_pattern(), previous);
+    h.click(W::new("pattern-picker"));
+    h.frame();
+    h.click(W::new("pattern-filter").with(2usize));
+    h.frame();
+    let used = h.session().project().patterns[0].id;
+    assert!(h.ui.widget_rect(W::new(("pattern-row", used))).is_none());
+    named_key(&mut h, NamedKey::Enter, KeyCode::Enter);
+    assert_eq!(
+        h.session()
+            .project()
+            .pattern_usage(h.session().selected_pattern()),
+        0
+    );
+}
+
+#[test]
+fn editing_sources_uses_stable_ids_and_deletion_requires_confirmation() {
+    let (mut h, pid, _) = repeated();
+    let before = h.session().project().clone();
+    edit(&mut h, pid, 0);
+    let copy = h.session().selected_pattern();
+    assert_ne!(copy, pid);
+    assert_eq!(h.session().project().pattern_usage(copy), 0);
+    edit(&mut h, copy, 1);
+    h.ui.input.text = "Break".into();
+    h.frame();
+    named_key(&mut h, NamedKey::Enter, KeyCode::Enter);
+    assert_eq!(h.session().project().pattern(copy).unwrap().name, "Break");
+    edit(&mut h, copy, 2);
+    h.click(W::new("pattern-colour").with(("item", 5usize)));
+    assert_eq!(
+        h.session().project().pattern(copy).unwrap().color,
+        peel_document::PALETTE[5]
+    );
+    edit(&mut h, pid, 5);
+    assert_eq!(h.session().project().patterns[1].id, pid);
+    let n = h.session().doc.history_labels().count();
+    edit(&mut h, pid, 7);
+    h.click(W::new("pattern-delete").with("cancel"));
+    assert_eq!(h.session().doc.history_labels().count(), n);
+    edit(&mut h, pid, 7);
+    h.click(W::new("pattern-delete").with("confirm"));
+    assert_eq!(h.session().doc.history_labels().count(), n + 1);
+    assert!(h.session().project().pattern(pid).is_none());
+    assert_eq!(h.session().selected_pattern(), copy);
+    assert_eq!(h.session().project().pattern_usage(pid), 0);
+    assert!(h.session().project().arrangement().pads.is_empty());
+    assert!(h.session().project().arrangement().launch.is_empty());
+    assert!(h.session().doc.validate().is_empty());
+    h.studio.session.doc.undo();
+    assert_eq!(h.session().project().arrangements, before.arrangements);
+}
+
+#[test]
+fn clip_count_can_reveal_a_use_in_another_arrangement() {
+    let mut h = Harness::new();
+    let pid = h.session().selected_pattern();
+    let first = h.session().project().active_arrangement;
+    let alt = h.studio.session.doc.edit("Add alternate", |p| {
+        let mut arr = peel_document::Project::empty("Alt")
+            .arrangement()
+            .as_ref()
+            .clone();
+        arr.name = "Alternate".into();
+        arr.clips.push(Clip {
+            id: Id::new(),
+            track: arr.tracks[6].id,
+            start: Time::beats(48),
+            ..p.arrangement().clips[0].clone()
+        });
+        let ids = (arr.id, arr.clips[0].id);
+        p.arrangements.push(arr.into());
+        ids
+    });
+    open(&mut h);
+    h.click(W::new(("pattern-find", pid)));
+    h.frame();
+    h.click(W::new("pattern-uses").with(("item", 1usize)));
+    assert_eq!(h.session().project().active_arrangement, alt.0);
+    assert_eq!(
+        h.studio.ws.playlist.selection,
+        [alt.1].into_iter().collect()
+    );
+    assert!(h.studio.ws.playlist.scroll_beats > 0.0);
+    h.studio.session.doc.undo();
+    assert_eq!(h.session().project().active_arrangement, first);
+}
+
+#[test]
+fn no_match_or_an_outside_click_never_selects_a_result_or_traps_text_focus() {
+    let mut h = Harness::new();
+    let pid = h.session().selected_pattern();
+    open(&mut h);
+    h.ui.input.text = "No such pattern".into();
+    h.frame();
+    named_key(&mut h, NamedKey::Enter, KeyCode::Enter);
+    assert!(h.ui.is_popup_open(W::new("pattern-list")));
+    h.click_at(vec2(3.0, 830.0));
+    assert!(!h.ui.text_focus() && !h.ui.any_popup());
+    assert_eq!(h.session().selected_pattern(), pid);
+}
