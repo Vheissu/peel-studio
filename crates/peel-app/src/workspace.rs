@@ -157,7 +157,7 @@ pub struct RollView {
     /// Scale highlighted and snapped to while drawing.
     pub scale: Option<crate::harmony::Scale>,
     /// Chord shape stamped when drawing (index into `harmony::CHORDS`).
-    pub chord: usize,
+    pub chord: crate::harmony::Stamp,
     /// What the lower lane edits.
     pub lane: crate::note_expr::Lane,
     /// The note whose expression the lower lane edits.
@@ -319,7 +319,7 @@ impl Default for Workspace {
                 selection: HashSet::new(),
                 ghosts: true,
                 scale: None,
-                chord: 0,
+                chord: Default::default(),
                 lane: Default::default(),
                 focus_note: None,
                 pitch_range: None,

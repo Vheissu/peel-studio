@@ -490,7 +490,7 @@ fn chord_stamp_places_a_diatonic_triad() {
     h.click(W::new(("dock-tab", "Piano roll")));
     h.frame();
     h.studio.ws.roll.scale = Some(crate::harmony::Scale { root: 9, kind: 1 }); // A minor
-    h.studio.ws.roll.chord = 1; // triad in scale
+    h.studio.ws.roll.chord.select(1); // triad in scale
     let ch = h.studio.ws.selected_channel.unwrap();
     let pid = h.session().selected_pattern();
     let before: Vec<_> = h
@@ -6059,5 +6059,6 @@ fn a_box_dragged_in_the_spectrum_reduces_that_band() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+mod harmony;
 mod palette;
 mod patterns;

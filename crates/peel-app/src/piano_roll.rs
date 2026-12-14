@@ -51,6 +51,7 @@ struct DragState {
     press: peel_ui::Vec2,
     /// The pointer has travelled past `DRAG_SLOP` since the press.
     moved: bool,
+    stamping: bool,
 }
 
 impl Default for DragState {
@@ -67,6 +68,7 @@ impl Default for DragState {
             marquee_from: (0.0, 0.0),
             press: peel_ui::Vec2::ZERO,
             moved: false,
+            stamping: false,
         }
     }
 }
@@ -258,7 +260,7 @@ pub fn draw(ui: &mut Ui, r: Rect, tools: Rect, s: &mut Session, ws: &mut Workspa
     // Ghost notes from other channels.
     ui.scene.push_clip(canvas);
     if ws.roll.ghosts {
-        let channels = s.project().channels.clone();
+        let channels = &s.project().channels;
         for n in pattern.notes.iter().filter(|n| n.channel != channel.id) {
             let c = channels
                 .iter()
@@ -282,16 +284,16 @@ pub fn draw(ui: &mut Ui, r: Rect, tools: Rect, s: &mut Session, ws: &mut Workspa
     keyboard_shortcuts(
         ui, s, ws, pid, &channel, &notes, &pattern, paste_at, quantize,
     );
+    crate::chord_picker::panel(ui, s, &mut ws.roll, &channel, &notes);
     if let Some(anchor) = actions.note_tools {
-        let targets: Vec<Note> = if ws.roll.selection.is_empty() {
-            notes.clone()
-        } else {
-            notes
-                .iter()
-                .filter(|n| ws.roll.selection.contains(&n.id))
-                .copied()
-                .collect()
-        };
+        let mut targets: Vec<_> = notes
+            .iter()
+            .filter(|n| ws.roll.selection.contains(&n.id))
+            .copied()
+            .collect();
+        if targets.is_empty() {
+            targets = notes;
+        }
         crate::note_tools::open(ui, anchor, s, ws, pid, targets);
     }
     crate::note_tools::panel(ui, s, ws);
@@ -342,9 +344,13 @@ pub fn draw(ui: &mut Ui, r: Rect, tools: Rect, s: &mut Session, ws: &mut Workspa
 }
 
 fn note_rect(v: &View, n: &Note) -> Rect {
-    let x0 = v.x(n.start.as_f64());
-    let x1 = v.x(n.end().as_f64());
-    let y = v.row_top(n.key as i32);
+    key_rect(v, n.start, n.length, n.key)
+}
+
+fn key_rect(v: &View, start: Time, length: Time, key: u8) -> Rect {
+    let x0 = v.x(start.as_f64());
+    let x1 = v.x((start + length).as_f64());
+    let y = v.row_top(key as i32);
     Rect {
         x: x0 + 0.5,
         y: y + 1.0,
@@ -426,37 +432,8 @@ fn header(
     grid_button(ui, &mut row, ws, tight);
     row.cut_right(2.0);
     // Chord stamp.
-    let on = ws.roll.chord != 0;
-    let chord_label = if on {
-        crate::harmony::CHORDS[ws.roll.chord].0
-    } else {
-        "Chord"
-    };
     let chord_r = row.cut_right(if compact { cw } else { 88.0 });
-    let cresp = ui.value_button(
-        W::new("roll-chord"),
-        chord_r,
-        icons::MUSIC_NOTES,
-        if compact { "" } else { chord_label },
-        "Stamp a chord with every click",
-        on,
-    );
-    ui.value_text(&cresp, chord_label);
-    if cresp.clicked {
-        ui.open_popup(W::new("roll-chord-menu"), chord_r);
-    }
-    let items: Vec<MenuItem> = crate::harmony::CHORDS
-        .iter()
-        .enumerate()
-        .map(|(i, (n, _))| MenuItem::new(*n).checked(i == ws.roll.chord))
-        .collect();
-    if let Some(i) = ui.menu(
-        W::new("roll-chord-menu"),
-        vec2(chord_r.x, chord_r.bottom() + 4.0),
-        &items,
-    ) {
-        ws.roll.chord = i;
-    }
+    crate::chord_picker::button(ui, chord_r, &mut ws.roll, compact);
     row.cut_right(2.0);
     // Scale.
     let on = ws.roll.scale.is_some();
@@ -1075,17 +1052,14 @@ fn edit_canvas(
             st.origin_expr = crate::note_expr::gather(pattern, st.origin.iter().map(|x| x.id));
             ws.roll.note_len = n.length;
             if !edge {
-                s.live_note(ch.id, n.key, n.velocity, true);
-                s.live_note(ch.id, n.key, 0.0, false);
+                s.audition_key(ch.id, n.key, n.velocity, true);
+                s.audition_key(ch.id, n.key, 0.0, false);
             }
         } else if ws.roll.tool == Tool::Draw || ws.roll.tool == Tool::Paint {
             // Create a note (or a stamped chord) and keep dragging it.
             let start = Time::from_f64(beat, 960).floor_to(snap);
-            let root = match ws.roll.scale {
-                Some(sc) => sc.snap(key),
-                None => key,
-            };
-            let keys = crate::harmony::chord_keys(ws.roll.chord, root, ws.roll.scale);
+            let keys = ws.roll.chord.keys(key, ws.roll.scale);
+            st.stamping = keys.len() > 1;
             let notes: Vec<Note> = keys
                 .iter()
                 .map(|&k| Note::new(ch.id, start, ws.roll.draw_length(), k, 0.8))
@@ -1109,10 +1083,10 @@ fn edit_canvas(
             st.origin = notes.clone();
             ws.roll.note_len = anchor.length;
             for n in &notes {
-                s.live_note(ch.id, n.key, 0.8, true);
+                s.audition_key(ch.id, n.key, 0.8, true);
             }
             for n in &notes {
-                s.live_note(ch.id, n.key, 0.0, false);
+                s.audition_key(ch.id, n.key, 0.0, false);
             }
         }
         *ui.state::<DragState>(drag_id) = st;
@@ -1155,7 +1129,9 @@ fn edit_canvas(
                         let raw = anchor.start.as_f64() + (beat - st.start_beat);
                         let new_start = Time::from_f64(raw.max(0.0), 960).round_to(snap);
                         let dt = new_start - anchor.start;
-                        let mut dk = v.key(p.y).clamp(0, 127) - st.start_key;
+                        let key = v.key(p.y).clamp(0, 127);
+                        let voices = st.stamping.then(|| ws.roll.chord.keys(key, ws.roll.scale));
+                        let mut dk = key - st.start_key;
                         if let Some(sc) = ws.roll.scale {
                             dk = sc.snap(anchor.key as i32 + dk) - anchor.key as i32;
                         }
@@ -1166,7 +1142,11 @@ fn edit_canvas(
                         } else {
                             dt
                         };
-                        let key_now = (anchor.key as i32 + dk).clamp(0, 127) as u8;
+                        let pitch = |i: usize, n: &Note| match &voices {
+                            Some(keys) => keys.get(i).copied().unwrap_or(n.key),
+                            None => (n.key as i32 + dk).clamp(0, 127) as u8,
+                        };
+                        let key_now = pitch(0, anchor);
                         s.doc.edit_gesture(
                             st.gesture,
                             format!(
@@ -1176,11 +1156,11 @@ fn edit_canvas(
                             ),
                             |p| {
                                 if let Some(pt) = p.pattern_mut(pid) {
-                                    for o in &origin {
+                                    for (i, o) in origin.iter().enumerate() {
                                         if let Some(n) = pt.notes.iter_mut().find(|n| n.id == o.id)
                                         {
                                             n.start = o.start + dt;
-                                            n.key = (o.key as i32 + dk).clamp(0, 127) as u8;
+                                            n.key = pitch(i, o);
                                         }
                                     }
                                     pt.sort_notes();
@@ -1188,8 +1168,8 @@ fn edit_canvas(
                             },
                         );
                         if key_now != st.last_key {
-                            s.live_note(ch.id, key_now, 0.75, true);
-                            s.live_note(ch.id, key_now, 0.0, false);
+                            s.audition_key(ch.id, key_now, 0.75, true);
+                            s.audition_key(ch.id, key_now, 0.0, false);
                             ui.state::<DragState>(drag_id).last_key = key_now;
                         }
                         ui.set_cursor(CursorIcon::Grabbing);
@@ -1319,6 +1299,23 @@ fn edit_canvas(
                 ink_on(fill).alpha(0.8),
                 Align::Start,
             );
+        }
+    }
+    // The stamp outline and the committed notes use identical geometry.
+    if resp.hovered
+        && !ui.any_active()
+        && !ui.any_popup()
+        && hit.is_none()
+        && ws.roll.chord.shape != 0
+        && !ui.input.modifiers.command()
+        && matches!(ws.roll.tool, Tool::Draw | Tool::Paint)
+        && let Some(p) = pointer
+    {
+        let start = Time::from_f64(v.beat(p.x).max(0.0), 960).floor_to(snap);
+        for key in ws.roll.chord.keys(v.key(p.y).clamp(0, 127), ws.roll.scale) {
+            let rect = key_rect(v, start, ws.roll.draw_length(), key);
+            ui.scene
+                .rect_stroke(rect, 1.5, color.alpha(0.25), 1.0, color);
         }
     }
     // Slides: where a mono instrument glides between overlapping notes.
@@ -1635,17 +1632,28 @@ fn keyboard_shortcuts(
     if up || down {
         let octave = ui.input.modifiers.shift;
         let d: i32 = if octave { 12 } else { 1 } * if up { 1 } else { -1 };
+        let scale = ws.roll.scale.filter(|_| ui.input.modifiers.alt && !octave);
+        let transpose = |key: u8| {
+            scale.map_or_else(
+                || (i32::from(key) + d).clamp(0, 127) as u8,
+                |sc| sc.neighbour(key, up),
+            )
+        };
+        if sel.iter().all(|n| transpose(n.key) == n.key) {
+            return;
+        }
         s.doc.edit("Transpose notes", |p| {
             if let Some(pt) = p.pattern_mut(pid) {
                 for n in pt.notes.iter_mut().filter(|n| ids.contains(&n.id)) {
-                    n.key = (n.key as i32 + d).clamp(0, 127) as u8;
+                    n.key = transpose(n.key);
                 }
+                pt.sort_notes();
             }
         });
         if let Some(n) = sel.first() {
-            let k = (n.key as i32 + d).clamp(0, 127) as u8;
-            s.live_note(ch.id, k, 0.7, true);
-            s.live_note(ch.id, k, 0.0, false);
+            let k = transpose(n.key);
+            s.audition_key(ch.id, k, 0.7, true);
+            s.audition_key(ch.id, k, 0.0, false);
         }
     }
     if ui.input.take_command("d", false) {

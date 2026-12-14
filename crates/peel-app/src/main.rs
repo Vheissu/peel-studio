@@ -3,6 +3,7 @@
 mod analysis_view;
 mod audio_io;
 mod browser;
+mod chord_picker;
 mod comp_editor;
 mod dev_take;
 mod device_layout;

@@ -1387,6 +1387,12 @@ impl Studio {
             && self.ws.dock == DockTab::PianoRoll
             && !self.ws.sheet_open();
         crate::note_tools::reconcile(ui, &mut self.session, &mut self.ws, roll_visible);
+        crate::chord_picker::reconcile(
+            ui,
+            &mut self.session,
+            roll_visible,
+            self.ws.selected_channel,
+        );
         if self.workspace_active() {
             crate::palette::draw(ui, self);
         }
