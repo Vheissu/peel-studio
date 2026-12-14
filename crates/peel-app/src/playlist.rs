@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use peel_document::{Clip, ClipContent, Id, Pattern, Time, Track};
+use peel_document::{Clip, ClipContent, Id, Time, Track};
 use peel_session::{PlayMode, Session};
 use peel_ui::Id as W;
 use peel_ui::{Align, Color, CursorIcon, MenuItem, Rect, Ui, icons, vec2};
@@ -1068,12 +1068,11 @@ fn selected_clips(s: &Session, ws: &Workspace) -> Vec<Clip> {
 }
 
 /// Clips that show: every clip except the hidden takes of a stack.
-fn shown_clips(arr: &peel_document::Arrangement) -> Vec<Clip> {
+fn shown_clips(arr: &peel_document::Arrangement) -> Vec<&Clip> {
     let hidden = arr.hidden_takes();
     arr.clips
         .iter()
         .filter(|c| !hidden.contains(&c.id))
-        .cloned()
         .collect()
 }
 
@@ -1266,7 +1265,7 @@ fn clips(
     ui: &mut Ui,
     v: &View,
     tracks: &[Track],
-    clips: &[Clip],
+    clips: &[&Clip],
     s: &mut Session,
     ws: &mut Workspace,
 ) {
@@ -1276,19 +1275,6 @@ fn clips(
         .iter()
         .enumerate()
         .map(|(i, tr)| (tr.id, i))
-        .collect();
-    let patterns: HashMap<Id, Pattern> = s
-        .project()
-        .patterns
-        .iter()
-        .map(|p| (p.id, (**p).clone()))
-        .collect();
-    let channel_order: HashMap<Id, usize> = s
-        .project()
-        .channels
-        .iter()
-        .enumerate()
-        .map(|(i, c)| (c.id, i))
         .collect();
     let id = W::new("pl-canvas");
     let resp = ui.interact(id, lanes);
@@ -1302,7 +1288,7 @@ fn clips(
     let pointer = ui.pointer();
 
     let hit = pointer.filter(|p| lanes.contains(*p)).and_then(|p| {
-        clips.iter().rev().find_map(|c| {
+        clips.iter().rev().find_map(|&c| {
             let lane = *lane_of.get(&c.track)?;
             let cr = clip_rect(v, lane, c);
             if !cr.contains(p) {
@@ -2193,10 +2179,13 @@ fn clips(
         }
     }
 
-    // Draw clips.
-    let fresh = shown_clips(s.project().arrangement());
+    // Borrow the post-edit patterns. All linked clips in this frame share
+    // one layout, and patterns outside the viewport need none.
+    let project = s.project();
+    let patterns: HashMap<_, _> = project.patterns.iter().map(|p| (p.id, p)).collect();
+    let mut previews = HashMap::new();
     ui.scene.push_clip(lanes);
-    for c in &fresh {
+    for c in shown_clips(project.arrangement()) {
         let Some(&lane) = lane_of.get(&c.track) else {
             continue;
         };
@@ -2291,41 +2280,10 @@ fn clips(
             ..cr.shrink2(3.0, 0.0)
         };
         if notes_r.h > 6.0 && !pat.notes.is_empty() {
-            // One preview row per (channel, key): melodic parts read as
-            // pitch, drum parts as separate lanes.
-            let mut rows: Vec<(usize, u8)> = pat
-                .notes
-                .iter()
-                .map(|n| {
-                    (
-                        channel_order.get(&n.channel).copied().unwrap_or(usize::MAX),
-                        n.key,
-                    )
-                })
-                .collect();
-            rows.sort_unstable();
-            rows.dedup();
-            let melodic = rows.len() > 12 || rows.windows(2).all(|w| w[0].0 == w[1].0);
-            let (lo, hi) = pat
-                .notes
-                .iter()
-                .fold((127u8, 0u8), |(lo, hi), n| (lo.min(n.key), hi.max(n.key)));
-            let span = if melodic {
-                (hi as f32 - lo as f32 + 1.0).max(6.0)
-            } else {
-                rows.len() as f32
-            };
-            let row_of = |n: &peel_document::Note| -> f32 {
-                if melodic {
-                    (n.key - lo) as f32
-                } else {
-                    let key = (
-                        channel_order.get(&n.channel).copied().unwrap_or(usize::MAX),
-                        n.key,
-                    );
-                    (rows.len() - 1 - rows.binary_search(&key).unwrap_or(0)) as f32
-                }
-            };
+            let rows = previews
+                .entry(pattern)
+                .or_insert_with(|| crate::pattern_preview::Rows::new(project, pat));
+            let nh = rows.height(notes_r.h);
             let l = pat.length.as_f64();
             let ink = ink_on(body);
             ui.scene.push_clip(cr);
@@ -2347,8 +2305,7 @@ fn clips(
                     }
                     let x0 = v.x(b0);
                     let x1 = v.x((b0 + n.length.as_f64()).min(c.end().as_f64()));
-                    let y = notes_r.bottom() - notes_r.h * (row_of(n) + 0.5) / span;
-                    let nh = (notes_r.h / span * 0.7).clamp(1.5, 5.0);
+                    let y = notes_r.y + notes_r.h * rows.y(n);
                     let alpha = if lane_muted {
                         0.35
                     } else {
