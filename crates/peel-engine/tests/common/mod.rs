@@ -291,7 +291,7 @@ pub fn plan(
             .collect(),
         tracks: vec![TrackRoute::new(Some(1), 0), TrackRoute::new(None, 1)],
         master: 1,
-        beats_per_bar: 4,
+        time_signature: Default::default(),
     }
 }
 

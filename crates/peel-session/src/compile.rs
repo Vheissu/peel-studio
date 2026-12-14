@@ -274,10 +274,7 @@ pub fn compile(p: &Project, ctx: &CompileContext) -> (RenderPlan, PlanIndex) {
         automation,
         tracks,
         master: (order.len() - 1) as u16,
-        beats_per_bar: (p.time_signature.bar_length().as_f64()
-            / p.time_signature.beat_length().as_f64())
-        .round()
-        .max(1.0) as u32,
+        time_signature: p.time_signature,
     };
     plan.prepare_expression_chase();
     (plan, index)
@@ -689,7 +686,7 @@ pub fn same_structure(a: &RenderPlan, b: &RenderPlan) -> bool {
         && a.length_beats == b.length_beats
         && a.loop_range == b.loop_range
         && a.master == b.master
-        && a.beats_per_bar == b.beats_per_bar
+        && a.time_signature == b.time_signature
         && a.channels.len() == b.channels.len()
         && a.tracks.len() == b.tracks.len()
         && a.channels

@@ -50,8 +50,8 @@ pub struct RenderPlan {
     /// the tracks that feed it. The master is `tracks[master]`.
     pub tracks: Vec<TrackRoute>,
     pub master: TrackIndex,
-    /// Beats per bar, for the metronome accent.
-    pub beats_per_bar: u32,
+    /// Counted beats and their duration. Transport positions stay in quarter notes.
+    pub time_signature: peel_time::TimeSignature,
 }
 
 impl RenderPlan {
@@ -134,7 +134,7 @@ impl RenderPlan {
             automation: Vec::new(),
             tracks: vec![TrackRoute::new(None, 0)],
             master: 0,
-            beats_per_bar: 4,
+            time_signature: Default::default(),
         }
     }
 }

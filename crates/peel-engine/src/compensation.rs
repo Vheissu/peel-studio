@@ -381,7 +381,7 @@ impl Control {
             automation: Vec::new(),
             tracks: plan.tracks.clone(),
             master: plan.master,
-            beats_per_bar: plan.beats_per_bar,
+            time_signature: plan.time_signature,
         });
     }
 

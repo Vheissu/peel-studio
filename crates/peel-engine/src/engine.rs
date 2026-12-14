@@ -77,7 +77,7 @@ struct Transport {
     loop_armed: bool,
     /// The material end applies: the playhead started before it.
     end_armed: bool,
-    /// Next whole beat to click.
+    /// Index of the next counted beat, measured from the start of the song.
     next_click: i64,
     /// A count-in running before playback starts.
     count_in: Option<CountIn>,
@@ -657,12 +657,14 @@ impl Engine {
                 if !self.transport.playing && self.transport.count_in.is_none() {
                     let pos = self.start_beat(self.transport.position, true);
                     let bpm = self.plan.tempo.bpm_at(pos);
-                    let spb = if bpm.is_finite() && bpm > 0.0 {
+                    let quarter = if bpm.is_finite() && bpm > 0.0 {
                         60.0 / bpm * self.sr64
                     } else {
                         self.sr64 * 0.5
                     };
-                    let per_bar = self.plan.beats_per_bar.max(1);
+                    let meter = self.plan.time_signature;
+                    let spb = quarter * meter.beat_length().as_f64();
+                    let per_bar = u32::from(meter.numerator.max(1));
                     let beats = bars.clamp(1, 8).saturating_mul(per_bar).min(64);
                     let first = self.engine_sample;
                     self.transport.position = pos;
@@ -686,7 +688,6 @@ impl Engine {
                     let pos = self.start_beat(self.transport.position, true);
                     self.transport.position = pos;
                     self.anchor(pos);
-                    self.transport.next_click = ceil_beat(pos);
                 }
             }
             EngineCommand::Pause => {
@@ -731,7 +732,6 @@ impl Engine {
                 self.transport.position = beat;
                 if self.transport.playing {
                     self.anchor(beat);
-                    self.transport.next_click = ceil_beat(beat);
                 }
             }
             EngineCommand::Metronome { enabled } => {
@@ -1060,6 +1060,7 @@ impl Engine {
         let t = &mut self.transport;
         t.origin = Origin::anchored(&plan.tempo, beat, self.engine_sample, sr);
         t.entry = self.engine_sample;
+        t.next_click = click_at_or_after(plan, beat);
         t.cursor = cursor_at(plan, &t.origin, self.engine_sample, sr);
         t.loop_armed = valid_loop(plan, sr).is_some_and(|(_, end)| beat < end);
         t.end_armed = plan.length_beats.is_finite() && beat < plan.length_beats;
@@ -1352,7 +1353,7 @@ impl Engine {
                     t.entry = seg_end;
                     t.origin.wrap(&plan.tempo, start, end, sr);
                     t.cursor = cursor_at(plan, &t.origin, seg_end, sr);
-                    t.next_click = ceil_beat(start);
+                    t.next_click = click_at_or_after(plan, start);
                     self.chase_expression_notes(start, offset);
                     seg_start = seg_end;
                 }
@@ -1622,7 +1623,6 @@ impl Engine {
             self.transport_started();
             self.transport.position = c.beat;
             self.anchor(c.beat);
-            self.transport.next_click = ceil_beat(c.beat);
             return;
         }
         while c.next < c.beats {
@@ -1639,13 +1639,15 @@ impl Engine {
         self.transport.count_in = Some(c);
     }
 
-    /// Starts metronome clicks for whole beats below `until`.
+    /// Starts metronome clicks for counted beats below `until`.
     fn emit_clicks(&mut self, block_start: i64, until: i64) {
         if !self.monitoring {
             return;
         }
         let sr = self.sr64;
-        let per_bar = self.plan.beats_per_bar.max(1) as i64;
+        let meter = self.plan.time_signature;
+        let per_bar = i64::from(meter.numerator.max(1));
+        let step = meter.beat_length().as_f64();
         // A click is at most a few hundred beats per block even at the
         // fastest tempo and the largest block, but bound it regardless.
         for _ in 0..4096 {
@@ -1653,7 +1655,7 @@ impl Engine {
             let at = self
                 .transport
                 .origin
-                .sample_of(&self.plan.tempo, n as f64, sr);
+                .sample_of(&self.plan.tempo, n as f64 * step, sr);
             if at >= until {
                 break;
             }
@@ -2130,9 +2132,10 @@ fn sequence_voice(next: &mut u32) -> u32 {
     voice
 }
 
-/// Smallest whole beat at or after `beat`.
-fn ceil_beat(beat: f64) -> i64 {
-    beat.max(0.0).ceil() as i64
+/// Convert a quarter-note position to a metronome index without rounding
+/// each click to a sample and accumulating the error.
+fn click_at_or_after(plan: &RenderPlan, beat: f64) -> i64 {
+    (beat.max(0.0) / plan.time_signature.beat_length().as_f64()).ceil() as i64
 }
 
 fn sane_beat(beat: f64) -> f64 {

@@ -1031,6 +1031,51 @@ fn metronome_clicks_on_beats_with_an_accented_downbeat() {
 }
 
 #[test]
+fn metronome_counts_eighths_across_a_seek_and_loop_in_seven_eight() {
+    let mut p = plan(constant(120.0), &[], 0, Some((3.5, 7.0)), 16.0);
+    p.time_signature = peel_time::TimeSignature {
+        numerator: 7,
+        denominator: 8,
+    };
+    let mut off = rig(p, None);
+    off.set_monitoring(true);
+    off.send(EngineCommand::Metronome { enabled: true });
+    off.send(EngineCommand::Play);
+    off.send(EngineCommand::Seek { beat: 3.25 });
+    // The next downbeat is an eighth of a second away. The next seven
+    // eighth notes run to the loop boundary, then the accent repeats.
+    let (l, _) = render_blocks(&mut off, 92_000, 257);
+    assert_eq!(peak_in(&l, 0..6_000), 0.0);
+    let accent = peak_in(&l, 6_000..7_500);
+    for i in 1..=7 {
+        let at = 6_000 + i * 12_000;
+        assert_eq!(l[at - 1], 0.0);
+        assert_ne!(l[at + 1], 0.0);
+        let peak = peak_in(&l, at..at + 1_500);
+        if i == 7 {
+            assert_eq!(peak, accent);
+        } else {
+            assert!(peak > 0.1 && peak < accent);
+        }
+    }
+}
+
+#[test]
+fn changing_the_meter_during_playback_repositions_the_next_click() {
+    let mut p = plan(constant(120.0), &[], 0, None, 16.0);
+    let mut off = rig(p.clone(), None);
+    off.set_monitoring(true);
+    off.send(EngineCommand::Metronome { enabled: true });
+    off.send(EngineCommand::Play);
+    render_blocks(&mut off, 54_000, 300);
+    p.time_signature.denominator = 8;
+    off.try_set_plan(Box::new(p)).unwrap();
+    let (l, _) = render_blocks(&mut off, 8_000, 300);
+    assert_eq!(peak_in(&l, 0..6_000), 0.0);
+    assert_ne!(l[6_001], 0.0);
+}
+
+#[test]
 fn offline_renders_exclude_the_metronome_and_preview_by_default() {
     let mut off = rig(plan(constant(120.0), &[], 0, None, 16.0), None);
     off.send(EngineCommand::Metronome { enabled: true });
@@ -1228,6 +1273,24 @@ fn count_in_starts_playback_on_the_exact_sample_for_every_block_size() {
         off.send(EngineCommand::PlayCountIn { bars: 1 });
         let (l, _) = render_blocks(&mut off, 150_000, block);
         assert_eq!(rising_edges(&l), [96_000, 120_000], "block {block}");
+    }
+}
+
+#[test]
+fn count_in_uses_the_written_beat_without_retiming_the_song() {
+    let notes = [note(0.0, 0.25, 1), note(1.0, 0.25, 2)];
+    for (numerator, denominator, samples) in [(6, 8, 72_000), (7, 8, 84_000), (3, 2, 144_000)] {
+        for block in [127, 1024] {
+            let mut p = plan(constant(120.0), &notes, 1, None, 16.0);
+            p.time_signature = peel_time::TimeSignature {
+                numerator,
+                denominator,
+            };
+            let mut off = rig(p, None);
+            off.send(EngineCommand::PlayCountIn { bars: 1 });
+            let (l, _) = render_blocks(&mut off, samples + 26_000, block);
+            assert_eq!(rising_edges(&l), [samples, samples + 24_000]);
+        }
     }
 }
 
