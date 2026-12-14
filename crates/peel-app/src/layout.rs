@@ -213,6 +213,8 @@ pub fn view_button(ui: &mut Ui, r: Rect, studio: &mut Studio, icon_only: bool) {
         MenuItem::new("Usage hints").checked(p.show_help),
         MenuItem::Separator,
         MenuItem::new("Reset layout"),
+        MenuItem::Separator,
+        MenuItem::new("Command palette…").shortcut(peel_ui::Shortcut::cmd('k').label()),
     ];
     if let Some(i) = ui.menu(VIEW_MENU, Ui::below(r), &items) {
         match i {
@@ -231,6 +233,7 @@ pub fn view_button(ui: &mut Ui, r: Rect, studio: &mut Studio, icon_only: bool) {
             }
             8 => toggle_help(studio),
             10 => reset_layout(studio),
+            12 => crate::menus::run(ui, studio, crate::menus::Command::Palette),
             _ => {}
         }
     }

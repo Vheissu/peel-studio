@@ -22,6 +22,7 @@ mod midi;
 mod mixer;
 mod note_expr;
 mod note_tools;
+mod palette;
 mod pattern_picker;
 mod pattern_preview;
 mod patterns;
@@ -135,6 +136,8 @@ fn main() {
         }
         if std::env::var_os("PEEL_PATTERNS").is_some() {
             pattern_picker::open(ui, &studio.session);
+        } else if std::env::var_os("PEEL_PALETTE").is_some() {
+            palette::open(ui);
         }
         if mcp {
             studio.enable_mcp();

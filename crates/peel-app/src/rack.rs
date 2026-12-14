@@ -794,6 +794,13 @@ fn step_size_button(ui: &mut Ui, r: Rect, ws: &mut Workspace, hint: Option<Optio
     }
 }
 
+pub fn reveal(s: &Session, ws: &mut Workspace, id: Id) {
+    if let Some(index) = s.project().channels.iter().position(|c| c.id == id) {
+        select(ws, id);
+        ws.rack_scroll = index as f32 * (ROW_H + ROW_GAP);
+    }
+}
+
 fn select(ws: &mut Workspace, id: Id) {
     ws.selected_channel = Some(id);
     ws.focus = Some(Focus::Channel(id));

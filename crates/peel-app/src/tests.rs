@@ -6046,4 +6046,5 @@ fn a_box_dragged_in_the_spectrum_reduces_that_band() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+mod palette;
 mod patterns;

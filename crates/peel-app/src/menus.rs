@@ -61,6 +61,8 @@ pub enum Command {
     /// A user template by its catalog slot (see `user_templates::Library`).
     UserTemplate(usize),
     Patterns,
+    Palette,
+    Audio,
 }
 
 /// Demo songs after the first, which keeps its place among the simple
@@ -107,6 +109,8 @@ const SIMPLE: &[Command] = &[
     Command::Punch,
     Command::CountIn,
     Command::Patterns,
+    Command::Palette,
+    Command::Audio,
 ];
 
 const DOCKS: [DockTab; 4] = [
@@ -293,6 +297,9 @@ pub fn bar(studio: &Studio, mac: bool) -> MenuBar {
     menus.push(edit);
 
     let mut view = Menu::new("View");
+    view.push(cmd(Command::Palette, "Command palette…").shortcut(Shortcut::cmd('k')));
+    view.push(cmd(Command::Audio, "Audio settings…").checked(studio.ws.io_open));
+    view.separator();
     view.push(
         cmd(Command::Browser, "Browser")
             .shortcut(Shortcut::cmd('b').alt())
@@ -430,7 +437,7 @@ pub fn frame(ui: &mut Ui, studio: &mut Studio) {
             return;
         }
     }
-    if ui.text_focus() {
+    if ui.text_focus() || ui.input.keys.iter().all(|k| k.consumed) {
         return;
     }
     let bar = bar(studio, false);
@@ -565,7 +572,21 @@ pub fn run(ui: &mut Ui, studio: &mut Studio, c: Command) {
                 studio.session.set_looping(!on);
             }
         }
-        Command::Patterns => crate::pattern_picker::open(ui, &studio.session),
+        Command::Palette | Command::Patterns => {
+            if !crate::note_tools::is_open(ui) {
+                studio.show_keys = false;
+                if c == Command::Palette {
+                    crate::palette::open(ui);
+                } else {
+                    crate::pattern_picker::open(ui, &studio.session);
+                }
+            }
+        }
+        Command::Audio => {
+            let open = !studio.ws.io_open;
+            studio.close_editors();
+            studio.ws.io_open = open;
+        }
         Command::Keys => studio.show_keys = !studio.show_keys,
         Command::Hints => crate::layout::toggle_help(studio),
     }

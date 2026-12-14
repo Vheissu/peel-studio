@@ -700,6 +700,23 @@ impl Studio {
         }
     }
 
+    /// Release held notes and transient editing state before jumping to
+    /// another part of the project.
+    pub fn close_editors(&mut self) {
+        if self.ws.inst.is_open() {
+            crate::instrument_editor::close(&mut self.session, &mut self.ws);
+        }
+        self.ws.fx.close();
+        self.ws.io_open = false;
+        crate::pitch_editor::close(&mut self.ws);
+        crate::comp_editor::close(&mut self.ws);
+        crate::sample_editor::close(&mut self.ws);
+    }
+
+    fn workspace_active(&self) -> bool {
+        !self.welcome && self.pending.is_none() && self.template_dialog.is_none()
+    }
+
     fn shortcuts(&mut self, ui: &mut Ui) {
         if ui.text_focus() {
             return;
@@ -1087,11 +1104,7 @@ impl Studio {
         );
         ui.tooltip(&audio, "Input, recording and output routing");
         if audio.clicked {
-            self.ws.io_open = !self.ws.io_open;
-            if self.ws.io_open {
-                crate::instrument_editor::close(&mut self.session, &mut self.ws);
-                self.ws.fx.close();
-            }
+            crate::menus::run(ui, self, crate::menus::Command::Audio);
         }
         row.cut_right(6.0);
         let gear = ui.icon_button(
@@ -1369,7 +1382,11 @@ impl Studio {
         self.recorder.frame(&mut self.session);
         crate::scripts::frame(ui, self);
         crate::menus::frame(ui, self);
-        if !self.welcome && self.pending.is_none() && self.template_dialog.is_none() {
+        if self.workspace_active() {
+            crate::palette::draw(ui, self);
+        }
+        // A palette command can open a project or put up a save prompt.
+        if self.workspace_active() {
             crate::pattern_picker::draw(ui, self);
             self.shortcuts(ui);
         }

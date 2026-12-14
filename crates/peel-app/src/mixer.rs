@@ -194,6 +194,16 @@ pub fn toolbar(ui: &mut Ui, tools: Rect, s: &mut Session, ws: &mut Workspace) {
     let _ = t;
 }
 
+pub fn reveal(s: &Session, ws: &mut Workspace, id: Id) {
+    if let Some(index) = s.project().mixer.tracks.iter().position(|t| t.id == id) {
+        ws.focus = Some(Focus::Track(id));
+        if index > 0 {
+            let width = plan(ws.mixer_size, ws.dock_h, false).width;
+            ws.mixer_scroll = (index - 1) as f32 * (width + STRIP_GAP);
+        }
+    }
+}
+
 pub fn draw(ui: &mut Ui, r: Rect, tools: Rect, s: &mut Session, ws: &mut Workspace) {
     let t = ui.theme.clone();
     toolbar(ui, tools, s, ws);
@@ -223,7 +233,7 @@ pub fn draw(ui: &mut Ui, r: Rect, tools: Rect, s: &mut Session, ws: &mut Workspa
     );
 
     let content_w = (tracks.len() - 1) as f32 * (normal.width + STRIP_GAP) + 48.0;
-    let mut off = vec2(ws.mixer_scroll, 0.0);
+    let mut off = vec2(ws.mixer_scroll.min((content_w - body.w).max(0.0)), 0.0);
 
     ui.scene.push_clip(body);
     let mut x = body.x - off.x;
