@@ -39,6 +39,8 @@ web view.
 | ![Channel Rack step sequencer playing the Night Shift hook](docs/images/channel-rack.png) | ![Performance view with clips arranged by lane and scene](docs/images/perform.png) |
 | **EQ** | **Instrument editor** |
 | ![EQ on the master with a live spectrum](docs/images/eq.png) | ![Poly synth editor with an on-screen keyboard](docs/images/instrument.png) |
+| **Patterns** | **Command palette** |
+| ![Patterns in Afterglow with note previews, channels and clip counts](docs/images/patterns.png) | ![Command palette showing editor shortcuts above the Night Shift mixer](docs/images/command-palette.png) |
 
 ## Features
 
