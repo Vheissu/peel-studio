@@ -3,11 +3,10 @@
 //! The panel previews the chosen tool on the selected notes (or every note
 //! of the channel when nothing is selected) and re-applies it to the
 //! original notes whenever a setting changes, so the result can be heard
-//! while it is shaped. All previews share one undo gesture: Apply keeps it
-//! as a single undo step, Cancel undoes it. Clicking outside the panel
-//! applies.
+//! while it is shaped. Only Apply writes the preview to the project.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use peel_compose::{ArpOrder, StrumDirection, Tool};
 use peel_document::{Id, Note, Time};
@@ -34,7 +33,7 @@ const DIVISIONS: [(i64, i64); 4] = [(1, 32), (1, 16), (1, 8), (1, 4)];
 const DIVISION_LABELS: [&str; 4] = ["1/32", "1/16", "1/8", "1/4"];
 
 /// Tool settings, kept between uses.
-#[derive(Clone, Debug)]
+#[derive(Clone, PartialEq)]
 struct Settings {
     tool: usize,
     gap: usize,
@@ -156,21 +155,16 @@ impl Settings {
 
 /// A panel session: what the tool works on.
 struct Active {
-    pattern: Id,
+    source: Arc<peel_document::Pattern>,
     original: Vec<Note>,
-    /// Expression of `original` when the panel opened.
     original_expr: Vec<peel_document::NoteExpression>,
-    /// Notes the last preview wrote.
-    current: Vec<Id>,
-    gesture: u64,
-    applied: bool,
+    selection: HashSet<Id>,
 }
 
 #[derive(Default)]
 struct State {
     settings: Settings,
     active: Option<Active>,
-    uses: u64,
 }
 
 /// Opens the panel for `targets` in pattern `pattern`.
@@ -186,27 +180,21 @@ pub fn open(
         s.notify("Add some notes first", true);
         return;
     }
-    let st = ui.state::<State>(PANEL);
-    st.uses += 1;
-    let gesture = 0x7001_5000_0000 + st.uses;
-    let original_expr = s
-        .project()
-        .pattern(pattern)
-        .map(|pt| crate::note_expr::gather(pt, targets.iter().map(|n| n.id)))
-        .unwrap_or_default();
-    let st = ui.state::<State>(PANEL);
-    st.active = Some(Active {
-        pattern,
-        current: targets.iter().map(|n| n.id).collect(),
-        original_expr,
+    let Some(source) = s.project().pattern(pattern).cloned() else {
+        return;
+    };
+    ui.state::<State>(PANEL).active = Some(Active {
+        original_expr: crate::note_expr::gather(&source, targets.iter().map(|n| n.id)),
+        source,
         original: targets,
-        gesture,
-        applied: false,
+        selection: ws.roll.selection.clone(),
     });
     let screen = ui.screen();
     let r = Rect {
         x: (anchor.right() - 480.0).max(screen.x + 8.0),
-        y: anchor.bottom() + 6.0,
+        y: (anchor.bottom() + 6.0)
+            .min(screen.bottom() - 324.0)
+            .max(8.0),
         w: 480.0,
         h: 316.0,
     };
@@ -226,61 +214,70 @@ pub fn is_open(ui: &Ui) -> bool {
 fn preview(ui: &mut Ui, s: &mut Session, ws: &mut Workspace) {
     let st = ui.state::<State>(PANEL);
     let tool = st.settings.tool();
-    let Some(a) = st.active.as_mut() else { return };
-    // Curves follow their notes; chopped and repeated notes get the
-    // matching window of their source curve.
-    let (result, curves) =
-        peel_compose::apply_with_expression(&a.original, &a.original_expr, &tool);
-    let mut gone: HashSet<Id> = a.original.iter().map(|n| n.id).collect();
-    gone.extend(a.current.iter().copied());
-    let pid = a.pattern;
-    let label = tool.name();
-    let added = result.clone();
-    s.doc.edit_gesture(a.gesture, label, |p| {
-        if let Some(pt) = p.pattern_mut(pid) {
-            pt.notes.retain(|n| !gone.contains(&n.id));
-            pt.notes.extend(added);
-            pt.sort_notes();
-            pt.expression.retain(|e| !gone.contains(&e.note));
-            crate::note_expr::insert(pt, curves);
-        }
-    });
-    a.current = result.iter().map(|n| n.id).collect();
-    a.applied = true;
-    ws.roll.selection = a.current.iter().copied().collect();
+    let Some(a) = st.active.as_ref() else { return };
+    let (notes, curves) = peel_compose::apply_with_expression(&a.original, &a.original_expr, &tool);
+    let gone: HashSet<Id> = a.original.iter().map(|n| n.id).collect();
+    let mut pt = (*a.source).clone();
+    pt.notes.retain(|n| !gone.contains(&n.id));
+    pt.expression.retain(|e| !gone.contains(&e.note));
+    ws.roll.selection = notes.iter().map(|n| n.id).collect();
+    pt.notes.extend(notes);
+    pt.sort_notes();
+    pt.expression.extend(curves);
+    pt.retain_expression();
+    s.preview_notes(a.source.clone(), pt);
+    ui.request_repaint();
 }
 
 fn finish(ui: &mut Ui, s: &mut Session, ws: &mut Workspace, keep: bool) {
-    let name = ui.state::<State>(PANEL).settings.tool().name();
-    let Some(a) = ui.state::<State>(PANEL).active.take() else {
+    let state = ui.state::<State>(PANEL);
+    let Some(a) = state.active.take() else { return };
+    s.finish_note_preview(keep.then(|| state.settings.tool().name()));
+    if !keep && a.source.id == s.selected_pattern() {
+        ws.roll.selection = a.selection;
+    }
+    if is_open(ui) {
+        ui.close_popup();
+    }
+    ui.request_repaint();
+}
+
+/// Runs even if the Piano Roll disappeared. Never overwrite a newer edit.
+pub fn reconcile(ui: &mut Ui, s: &mut Session, ws: &mut Workspace, visible: bool) {
+    let Some(active) = ui.state::<State>(PANEL).active.as_ref() else {
         return;
     };
-    if a.applied {
-        s.doc.end_gesture();
-        // The step is named after the tool that was applied, not the one
-        // the preview started with.
-        s.doc.relabel_last(name);
-        if !keep {
-            s.doc.undo();
-            ws.roll.selection = a.original.iter().map(|n| n.id).collect();
+    let id = active.source.id;
+    let channel = active.original[0].channel;
+    let stale = s
+        .project()
+        .pattern(id)
+        .is_none_or(|pt| !Arc::ptr_eq(pt, &active.source));
+    if stale
+        || !visible
+        || !is_open(ui)
+        || id != s.selected_pattern()
+        || ws.selected_channel != Some(channel)
+        || ui.input.take_named(peel_ui::NamedKey::Escape)
+    {
+        finish(ui, s, ws, false);
+        if stale && id == s.selected_pattern() {
+            s.notify(
+                "Pattern changed. Reopen Note tools to preview it again.",
+                false,
+            );
         }
     }
 }
 
-/// Draws the panel while it is open. Call every frame from the Piano Roll.
 pub fn panel(ui: &mut Ui, s: &mut Session, ws: &mut Workspace) {
-    let open = ui.is_popup_open(PANEL);
-    if !open {
-        // Closed by clicking outside: keep the result.
-        if ui.state::<State>(PANEL).active.is_some() {
-            finish(ui, s, ws, true);
-        }
+    if !is_open(ui) {
         return;
     }
     let r = ui.popup_rect().unwrap_or_default();
     let t = ui.theme.clone();
     let mut settings = ui.state::<State>(PANEL).settings.clone();
-    let before = format!("{settings:?}");
+    let before = settings.clone();
     let mut decision: Option<bool> = None;
     let count = ui
         .state::<State>(PANEL)
@@ -356,14 +353,13 @@ pub fn panel(ui: &mut Ui, s: &mut Session, ws: &mut Workspace) {
         body.cut_top(8.0);
         tool_settings(ui, body, &mut settings);
     });
-    let changed = format!("{settings:?}") != before;
+    let changed = settings != before;
     ui.state::<State>(PANEL).settings = settings;
     if changed {
         preview(ui, s, ws);
     }
     if let Some(keep) = decision {
         finish(ui, s, ws, keep);
-        ui.close_popup();
     }
 }
 

@@ -97,14 +97,6 @@ impl Document {
         }
     }
 
-    /// Renames the most recent undo step (a previewed tool whose choice
-    /// changed while it was shaped).
-    pub fn relabel_last(&mut self, label: impl Into<String>) {
-        if let Some(last) = self.undo.last_mut() {
-            last.label = label.into();
-        }
-    }
-
     /// Closes the current gesture so the next edit starts a new entry.
     pub fn end_gesture(&mut self) {
         self.gesture = None;

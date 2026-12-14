@@ -31,7 +31,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
-use peel_document::{AudioAsset, DeviceInstance, Document, Id, Project};
+use peel_document::{AudioAsset, DeviceInstance, Document, Id, Pattern, Project};
 use peel_dsp::SampleBuffer;
 use peel_dsp::util::db_to_gain;
 use peel_engine::{EngineCommand, EngineConfig, EngineHandle, RenderPlan, Slot, Telemetry};
@@ -199,7 +199,13 @@ pub struct Notice {
     pub at: Instant,
 }
 
+struct NotePreview {
+    original: Arc<Pattern>,
+    result: Arc<Pattern>,
+}
+
 pub struct Session {
+    note_preview: Option<NotePreview>,
     pub doc: Document,
     pub path: Option<PathBuf>,
     /// The project file whose data folder holds this project's managed
@@ -357,6 +363,7 @@ impl Session {
             plan: None,
             index: PlanIndex::default(),
             synced: None,
+            note_preview: None,
             audio: audio::AudioState::default(),
             mode,
             selected_pattern: match mode {
@@ -905,8 +912,21 @@ impl Session {
         let performance = self
             .performance_project()
             .or_else(|| self.audition_project());
+        let mut playback = performance.as_ref();
+        let mut temporary;
+        if let Some(preview) = self.current_preview() {
+            temporary = playback.unwrap_or(self.doc.project()).clone();
+            if let Some(pt) = temporary
+                .patterns
+                .iter_mut()
+                .find(|p| p.id == preview.result.id)
+            {
+                *pt = preview.result.clone();
+                playback = Some(&temporary);
+            }
+        }
         let (mut plan, index) = compile(
-            performance.as_ref().unwrap_or(self.doc.project()),
+            playback.unwrap_or(self.doc.project()),
             &CompileContext {
                 mode: self.mode,
                 slots: &slots,
@@ -1189,6 +1209,52 @@ impl Session {
             self.seek_target
         } else {
             tele.beat()
+        }
+    }
+
+    /// Audition an edit without changing saves, exports or either history stack.
+    pub fn preview_notes(&mut self, original: Arc<Pattern>, result: Pattern) {
+        debug_assert_eq!(original.id, result.id);
+        self.note_preview = Some(NotePreview {
+            original,
+            result: Arc::new(result),
+        });
+        self.synced = None;
+    }
+
+    // Copy-on-write preserves this identity through unrelated edits. Edits
+    // to the same pattern invalidate the preview even if its ID survives.
+    fn current_preview(&self) -> Option<&NotePreview> {
+        let preview = self.note_preview.as_ref()?;
+        Arc::ptr_eq(
+            self.project().pattern(preview.original.id)?,
+            &preview.original,
+        )
+        .then_some(preview)
+    }
+
+    pub fn playback_pattern(&self, id: Id) -> Option<&Arc<Pattern>> {
+        self.current_preview()
+            .filter(|p| p.result.id == id)
+            .map(|p| &p.result)
+            .or_else(|| self.project().pattern(id))
+    }
+
+    /// Commit the exact take heard, or discard it when the label is absent.
+    pub fn finish_note_preview(&mut self, label: Option<&str>) {
+        let Some(preview) = self.note_preview.take() else {
+            return;
+        };
+        self.synced = None;
+        if let Some(label) = label
+            && preview.original != preview.result
+            && let Some(index) = self
+                .project()
+                .patterns
+                .iter()
+                .position(|pt| Arc::ptr_eq(pt, &preview.original))
+        {
+            self.doc.edit(label, |p| p.patterns[index] = preview.result);
         }
     }
 
@@ -1548,6 +1614,7 @@ impl Session {
         media_base: Option<PathBuf>,
     ) {
         self.pattern_recording_active = false;
+        self.note_preview = None;
         self.stop();
         self.forget_lanes();
         self.doc.replace(project);

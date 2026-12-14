@@ -125,3 +125,30 @@ fn a_song_that_reaches_its_end_is_no_longer_playing() {
     assert!(s.is_playing());
     s.stop();
 }
+
+#[test]
+fn preview_notes_change_only_playback_and_cannot_replace_a_newer_edit() {
+    let mut s = Session::new_silent(crate::template::beat_and_melody());
+    let before = s.project().clone();
+    let original = before.patterns[0].clone();
+    let mut silent = (*original).clone();
+    silent.notes.clear();
+    s.preview_notes(original.clone(), silent.clone());
+    s.tick();
+    assert!(s.plan.as_ref().unwrap().sequence.is_empty());
+    assert_eq!(s.project(), &before);
+    s.finish_note_preview(None);
+    s.tick();
+    assert!(!s.plan.as_ref().unwrap().sequence.is_empty());
+    assert!(!s.doc.is_dirty());
+
+    s.preview_notes(original.clone(), silent);
+    s.doc.edit("Newer edit", |p| {
+        p.pattern_mut(original.id).unwrap().notes[0].velocity = 0.3
+    });
+    s.tick();
+    assert!(!s.plan.as_ref().unwrap().sequence.is_empty());
+    s.finish_note_preview(Some("Apply stale preview"));
+    assert_eq!(s.doc.undo_label(), Some("Newer edit"));
+    assert_eq!(s.project().patterns[0].notes[0].velocity, 0.3);
+}

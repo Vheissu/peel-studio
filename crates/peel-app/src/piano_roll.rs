@@ -106,7 +106,7 @@ impl View {
 pub fn draw(ui: &mut Ui, r: Rect, tools: Rect, s: &mut Session, ws: &mut Workspace) {
     let t = ui.theme.clone();
     let pid = current_pattern(s);
-    let Some(pattern) = s.project().pattern(pid).cloned() else {
+    let Some(pattern) = s.playback_pattern(pid).cloned() else {
         return;
     };
     let Some(channel) = ws
@@ -1263,8 +1263,7 @@ fn edit_canvas(
 
     // Draw notes (after edits so they reflect this frame's changes).
     let fresh: Vec<Note> = s
-        .project()
-        .pattern(pid)
+        .playback_pattern(pid)
         .map(|pt| pt.notes_for(ch.id).copied().collect())
         .unwrap_or_default();
     ui.scene.push_clip(c);
@@ -1510,7 +1509,7 @@ fn keyboard_shortcuts(
     paste_at: Option<Time>,
     quantize: bool,
 ) {
-    if ui.text_focus() || ws.sheet_open() {
+    if ui.text_focus() || ws.sheet_open() || ui.any_popup() {
         return;
     }
     let sel: Vec<Note> = notes
@@ -1836,7 +1835,7 @@ fn controller_lane(
     };
     let inner = lane.shrink2(0.0, 8.0);
     let color = col(ch.color);
-    let Some(pattern) = s.project().pattern(pid).cloned() else {
+    let Some(pattern) = s.playback_pattern(pid).cloned() else {
         return;
     };
     let mut lanes: Vec<&peel_document::ControllerLane> = pattern
@@ -2199,7 +2198,7 @@ fn expression_lane(
     };
     let inner = lane.shrink2(0.0, 8.0);
     let color = col(ch.color);
-    let Some(pattern) = s.project().pattern(pid).cloned() else {
+    let Some(pattern) = s.playback_pattern(pid).cloned() else {
         return;
     };
     let id = W::new("roll-expr");

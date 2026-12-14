@@ -1382,6 +1382,11 @@ impl Studio {
         self.recorder.frame(&mut self.session);
         crate::scripts::frame(ui, self);
         crate::menus::frame(ui, self);
+        let roll_visible = self.workspace_active()
+            && self.prefs.show_editor
+            && self.ws.dock == DockTab::PianoRoll
+            && !self.ws.sheet_open();
+        crate::note_tools::reconcile(ui, &mut self.session, &mut self.ws, roll_visible);
         if self.workspace_active() {
             crate::palette::draw(ui, self);
         }

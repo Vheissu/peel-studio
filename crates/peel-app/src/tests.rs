@@ -1888,8 +1888,7 @@ fn note_tools_preview_cancel_and_apply() {
     let shape = |h: &Harness| {
         let mut v: Vec<(Time, u8, Time)> = h
             .session()
-            .project()
-            .pattern(chords)
+            .playback_pattern(chords)
             .unwrap()
             .notes_for(piano)
             .map(|n| (n.start, n.key, n.length))
@@ -1897,6 +1896,10 @@ fn note_tools_preview_cancel_and_apply() {
         v.sort();
         v
     };
+    h.studio.session.doc.edit("Set tempo", |p| p.set_bpm(90.0));
+    h.studio.session.doc.undo();
+    h.studio.session.doc.mark_saved();
+    let p = h.session().project().clone();
     let original = shape(&h);
     let undo_before = h.session().doc.undo_label().map(str::to_string);
     // Open: the first tool previews at once.
@@ -1904,6 +1907,8 @@ fn note_tools_preview_cancel_and_apply() {
     assert!(crate::note_tools::is_open(&h.ui));
     // Arpeggiate turns each chord into a run of single notes.
     h.click(W::new(("note-tool", 3usize)));
+    assert_eq!(h.session().project(), &p);
+    assert!(!h.session().doc.is_dirty());
     let arp = shape(&h);
     assert!(
         arp.len() > original.len(),
@@ -1922,6 +1927,14 @@ fn note_tools_preview_cancel_and_apply() {
         h.session().doc.undo_label().map(str::to_string),
         undo_before
     );
+    assert_eq!(h.session().doc.redo_label(), Some("Set tempo"));
+    assert!(h.studio.ws.roll.selection.is_empty());
+    assert!(!h.session().doc.is_dirty());
+    h.click(W::new("roll-note-tools"));
+    named_key(&mut h, peel_ui::NamedKey::Escape, peel_ui::KeyCode::Escape);
+    assert_eq!(shape(&h), original);
+    assert!(!crate::note_tools::is_open(&h.ui));
+
     // Chop and apply: one undo step that restores the original.
     h.click(W::new("roll-note-tools"));
     h.click(W::new(("note-tool", 2usize)));
