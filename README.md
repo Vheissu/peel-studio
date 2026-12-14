@@ -41,6 +41,8 @@ web view.
 | ![EQ on the master with a live spectrum](docs/images/eq.png) | ![Poly synth editor with an on-screen keyboard](docs/images/instrument.png) |
 | **Patterns** | **Command palette** |
 | ![Patterns in Afterglow with note previews, channels and clip counts](docs/images/patterns.png) | ![Command palette showing editor shortcuts above the Night Shift mixer](docs/images/command-palette.png) |
+| **Chord stamp** | **Quantize** |
+| ![C major seventh on the chord picker keyboard](docs/images/chord-stamp.png) | ![Quantize controls over the piano part in Afterglow](docs/images/quantize.png) |
 
 ## Features
 
@@ -65,8 +67,10 @@ web view.
 - **Performance.** Launch clips by lane and scene on the next bar, as
   triggers, gates or one-shots with follow actions, and record the
   performance as a new arrangement.
-- **Note tools.** Legato, chop, arpeggiate, strum, flam, humanize and
-  more, previewed live before they apply.
+- **[Chords](docs/GUIDE.md#chords).** Try inversions on the keyboard,
+  draw chords in key or turn selected notes into a reusable stamp.
+- **[Note tools](docs/GUIDE.md#timing).** Adjust timing and swing or
+  preview legato, chop, arpeggiate, strum, flam and humanize as you play.
 - **Recording.** Computer keyboard and MIDI keyboards (with MPE), note
   recording, and audio recording onto armed lanes with input monitoring,
   count-in, punch, loop takes and comping, plus an audio editor for

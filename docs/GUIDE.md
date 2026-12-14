@@ -101,6 +101,40 @@ offer straight divisions and triplets. Note length also offers dotted
 values. Changing the grid leaves existing notes untouched. Cmd/Ctrl+wheel
 zooms the Piano Roll. Shift+wheel scrolls a long step grid sideways.
 
+### Chords
+
+Open **Chord** in the Piano Roll and choose a shape. Try a new root on
+the keyboard or click **Listen** to hear it again. Change the inversion
+to put a different note in the bass. **Open** raises alternate voices
+by an octave. These previews stay out of recordings.
+
+Click **Done**, then point at an empty spot with **Draw** to see the
+notes. Click to place them. To try **Triad in scale**, set the scale to
+C major, press on C and drag to D. The chord changes from C–E–G to
+D–F–A. **Alt+Up/Down** moves selected notes one scale step. Choose
+**Single note** to stop stamping.
+
+To reuse a chord, select two or more different pitches and click
+**Chord** then **Use selection**. The lowest note becomes the root.
+**Custom** recalls that voicing in the current workspace.
+
+### Timing
+
+Click **Quantize** to snap note starts and lengths to the grid. Right-click
+it to adjust starts, lengths or both. With no notes selected, the tool
+works on the whole channel in the current pattern.
+
+At 50% **Strength**, a note moves halfway to the grid. **Swing** delays
+every second step. At 100% the first step lasts twice as long as the
+second. For an even triplet rhythm, set swing to zero and choose a grid
+marked **T**. In **Chop** and **Arpeggiate**, 1/16 gives four hits per
+quarter note and 1/16T gives six.
+
+Play the pattern to hear changes as you adjust the controls. **Apply**
+adds one edit to the undo history. **Cancel**, Escape or a click outside
+the panel discards the preview. Saving during a preview keeps the
+original notes.
+
 ## 808
 
 The 808 instrument is a tuned sub bass: a sine that drops onto its note for
