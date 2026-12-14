@@ -331,3 +331,64 @@ fn no_match_or_an_outside_click_never_selects_a_result_or_traps_text_focus() {
     assert!(!h.ui.text_focus() && !h.ui.any_popup());
     assert_eq!(h.session().selected_pattern(), pid);
 }
+
+#[test]
+fn splitting_a_trimmed_loop_preserves_the_render_after_reopening() {
+    let mut h = Harness::new();
+    let source = h.session().selected_pattern();
+    let clip = h.studio.session.doc.edit("Trim beat", |p| {
+        let arr = p.arrangement_mut();
+        arr.clips.truncate(1);
+        let c = &mut arr.clips[0];
+        c.offset = Time::new(1, 2);
+        c.length = Time::new(13, 2);
+        c.id
+    });
+    let before = h.session().project().clone();
+    h.studio.ws.playlist.selection.insert(clip);
+    crate::patterns::vary_selection(
+        &mut h.studio.session,
+        &mut h.studio.ws,
+        source,
+        crate::patterns::Variation::Split,
+    );
+    assert_eq!(h.studio.ws.playlist.selection.len(), 4);
+
+    let dir = std::env::temp_dir().join(format!("peel-split-{}", Id::new()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("split.peelproj");
+    peel_project::save(h.session().project(), &path).unwrap();
+    let loaded = peel_project::load(&path).unwrap();
+    assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+    let render = |p, name: &str| {
+        let settings = peel_session::ExportSettings {
+            path: dir.join(name),
+            bits: 32,
+            tail_seconds: 0.0,
+            ..Default::default()
+        };
+        let wav = peel_session::render_to_wav(
+            p,
+            &Default::default(),
+            &settings,
+            &Default::default(),
+            &Default::default(),
+        )
+        .unwrap();
+        peel_media::decode_file(wav).unwrap()
+    };
+    let original = render(&before, "original.wav");
+    let split = render(&loaded.project, "split.wav");
+    std::fs::remove_dir_all(dir).unwrap();
+    assert!(original.left().iter().any(|v| v.abs() > 0.01));
+    assert_eq!(original.frames(), split.frames());
+    assert_eq!(original.channel_count(), split.channel_count());
+    for (a, b) in original.channels.iter().zip(&split.channels) {
+        let difference = a
+            .iter()
+            .zip(b.iter())
+            .map(|(l, r)| (l - r).abs())
+            .fold(0.0, f32::max);
+        assert!(difference < 1e-6, "peak difference {difference}");
+    }
+}
