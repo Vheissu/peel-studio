@@ -334,6 +334,24 @@ impl NoteExpression {
 }
 
 impl Pattern {
+    /// An independent source for the same performance. The new notes still
+    /// address the original rack, but own their own expression curves.
+    pub fn duplicate(&self, name: String) -> Pattern {
+        let mut copy = self.clone();
+        copy.id = Id::new();
+        copy.name = name;
+        let mut curves: std::collections::HashMap<_, _> =
+            copy.expression.iter_mut().map(|e| (e.note, e)).collect();
+        for note in &mut copy.notes {
+            let id = Id::new();
+            if let Some(curve) = curves.get_mut(&note.id) {
+                curve.note = id;
+            }
+            note.id = id;
+        }
+        copy
+    }
+
     /// Removes expression for deleted notes and points beyond shortened notes.
     pub fn retain_expression(&mut self) {
         let lengths: std::collections::HashMap<_, _> =

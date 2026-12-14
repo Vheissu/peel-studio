@@ -2397,34 +2397,12 @@ fn place_clip_gesture(
 /// Gives one clip its own copy of a shared pattern. Returns the new
 /// pattern id.
 pub fn make_unique(s: &mut Session, clip: Id, pattern: Id) -> Option<Id> {
-    let src = s.project().pattern(pattern)?.as_ref().clone();
-    let existing: Vec<String> = s
-        .project()
-        .patterns
-        .iter()
-        .map(|p| p.name.clone())
-        .collect();
-    let mut n = 2;
-    let base = src
-        .name
-        .trim_end_matches(|c: char| c.is_ascii_digit())
-        .trim_end()
-        .to_string();
-    let mut name = format!("{base} {n}");
-    while existing.contains(&name) {
-        n += 1;
-        name = format!("{base} {n}");
-    }
-    let mut copy = src;
-    copy.id = Id::new();
-    copy.name = name;
-    let mut map = HashMap::new();
-    for note in &mut copy.notes {
-        let id = Id::new();
-        map.insert(note.id, id);
-        note.id = id;
-    }
-    copy.expression = crate::note_expr::remap(&copy.expression, &map);
+    let project = s.project();
+    let src = project.pattern(pattern)?;
+    let copy = src.duplicate(crate::util::next_name(
+        &src.name,
+        project.patterns.iter().map(|p| p.name.as_str()),
+    ));
     let new_id = copy.id;
     s.doc.edit("Make unique", |p| {
         p.patterns.push(std::sync::Arc::new(copy));

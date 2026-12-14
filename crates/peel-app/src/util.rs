@@ -12,6 +12,20 @@ pub const COLOR_NAMES: [&str; 12] = [
     "Slate",
 ];
 
+/// "Kick" gives "Kick 2", "Kick 2" gives "Kick 3": the first number not
+/// already in use.
+pub fn next_name<'a>(name: &str, taken: impl Iterator<Item = &'a str>) -> String {
+    let taken: std::collections::HashSet<&str> = taken.collect();
+    let base = match name.rsplit_once(' ') {
+        Some((base, n)) if !base.is_empty() && n.parse::<u32>().is_ok() => base,
+        _ => name,
+    };
+    (2u32..)
+        .map(|n| format!("{base} {n}"))
+        .find(|c| !taken.contains(c.as_str()))
+        .unwrap_or_else(|| name.to_string())
+}
+
 /// Document color to UI color.
 pub fn col(c: DocColor) -> Color {
     Color::from_rgb8(c.r, c.g, c.b)

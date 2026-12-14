@@ -963,28 +963,24 @@ pub fn pattern_picker(ui: &mut Ui, row: &mut Rect, studio: &mut Studio, width: f
 
 /// Creates a new pattern (optionally duplicating `from`). Returns its id.
 pub fn new_pattern(studio: &mut Studio, from: Option<&Pattern>) -> Id {
-    let n = studio.session.project().patterns.len();
-    let id = Id::new();
+    let project = studio.session.project();
+    let n = project.patterns.len();
     let pattern = match from {
-        Some(src) => {
-            let mut p = src.clone();
-            p.id = id;
-            p.name = format!("{} copy", src.name);
-            for note in &mut p.notes {
-                note.id = Id::new();
-            }
-            p
-        }
+        Some(src) => src.duplicate(crate::util::next_name(
+            &src.name,
+            project.patterns.iter().map(|p| p.name.as_str()),
+        )),
         None => Pattern {
             expression: Vec::new(),
             controllers: Vec::new(),
-            id,
+            id: Id::new(),
             name: format!("Pattern {}", n + 1),
             color: PALETTE[(n * 5 + 3) % PALETTE.len()],
             length: Time::beats(4),
             notes: vec![],
         },
     };
+    let id = pattern.id;
     let label = if from.is_some() {
         "Duplicate pattern"
     } else {

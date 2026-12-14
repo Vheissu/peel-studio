@@ -158,6 +158,37 @@ fn wheel(p: &Project) -> ControllerLane {
 }
 
 #[test]
+fn duplicate_pattern_keeps_expression_and_controllers_on_the_copy() {
+    let (mut p, note) = fixture();
+    let lane = wheel(&p);
+    let source = p.pattern_mut(p.patterns[0].id).unwrap();
+    source.controllers.push(lane);
+    // A note without curves before the one that has them.
+    source.notes.insert(
+        0,
+        Note::new(source.notes[0].channel, Time::ZERO, Time::beats(1), 62, 0.5),
+    );
+    let copy = source.duplicate("Lead 2".into());
+    assert_ne!(source.id, copy.id);
+    assert_eq!(copy.controllers, source.controllers);
+    for (a, b) in source.notes.iter().zip(&copy.notes) {
+        assert_ne!(a.id, b.id);
+        assert_eq!(Note { id: b.id, ..*a }, *b);
+    }
+    let new_note = copy.notes[1].id;
+    assert_eq!(copy.expression_for(note), None);
+    assert_eq!(
+        copy.expression_for(new_note),
+        Some(&NoteExpression {
+            note: new_note,
+            ..source.expression_for(note).unwrap().clone()
+        })
+    );
+    p.patterns.push(Arc::new(copy));
+    assert!(validate(&p).iter().all(|i| !i.is_error()));
+}
+
+#[test]
 fn controller_lanes_roundtrip_and_hold_each_value() {
     let (mut p, _) = fixture();
     let lane = wheel(&p);

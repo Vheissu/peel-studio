@@ -1,7 +1,7 @@
 //! Channel Rack: one row per instrument with a step grid for the selected
 //! pattern. Steps are ordinary notes, so the Piano Roll edits the same data.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::Path;
 
 use peel_document::{Channel, Id, Note, PALETTE, Time};
@@ -11,7 +11,7 @@ use peel_ui::{Align, Color, CursorIcon, MenuItem, Rect, Ui, icons, vec2};
 
 use crate::browser::BrowserItem;
 use crate::studio::current_pattern;
-use crate::util::{SCROLLBAR, col, db_to_fader, fader_to_db, ink_on};
+use crate::util::{SCROLLBAR, col, db_to_fader, fader_to_db, ink_on, next_name};
 use crate::workspace::{DockTab, Focus, RACK_STEPS, Workspace, rhythm_of};
 
 const ROW_H: f32 = 22.0;
@@ -1429,20 +1429,6 @@ pub fn add_sample_channel(s: &mut Session, path: &Path) -> Option<Id> {
         new_id = Some(template::add_channel(p, &name, n * 5 + 2, dev, 60));
     });
     new_id
-}
-
-/// "Kick" gives "Kick 2", "Kick 2" gives "Kick 3": the first number not
-/// already used by another channel.
-fn next_name<'a>(name: &str, taken: impl Iterator<Item = &'a str>) -> String {
-    let taken: HashSet<&str> = taken.collect();
-    let base = match name.rsplit_once(' ') {
-        Some((base, n)) if !base.is_empty() && n.parse::<u32>().is_ok() => base,
-        _ => name,
-    };
-    (2u32..)
-        .map(|n| format!("{base} {n}"))
-        .find(|c| !taken.contains(c.as_str()))
-        .unwrap_or_else(|| name.to_string())
 }
 
 /// Copies a channel: its instrument and settings, and its mixer track with
