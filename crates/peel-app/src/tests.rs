@@ -321,6 +321,49 @@ fn command_key(h: &mut Harness, ch: &str, code: peel_ui::KeyCode) {
 }
 
 #[test]
+fn pattern_and_playlist_lengths_follow_seven_eight() {
+    let mut h = Harness::new();
+    h.click(W::new("sig"));
+    h.click(W::new("sig-menu").with(("item", 4usize)));
+    h.click(W::new("pattern-add"));
+    let pid = h.session().selected_pattern();
+    let length = |h: &Harness| h.session().project().pattern(pid).unwrap().length;
+    let bar = Time::new(7, 2);
+    assert_eq!(length(&h), bar);
+    assert_eq!(
+        crate::util::format_bars(bar, h.session().project().time_signature),
+        "1 bar"
+    );
+    h.click(W::new("rack-len-plus"));
+    assert_eq!(length(&h), bar.mul_int(2));
+    h.click(W::new("rack-len-minus"));
+    assert_eq!(length(&h), bar);
+    h.click(W::new("pl-snap"));
+    h.click(W::new("pl-snap-menu").with(("item", 0usize)));
+    let canvas = h.rect(W::new("pl-canvas"));
+    let lane = canvas.y + h.studio.ws.playlist.lane_h * 4.5;
+    h.click_at(vec2(canvas.x + h.studio.ws.playlist.zoom_x * 4.25, lane));
+    let clip = h.session().project().arrangement().clips.last().unwrap();
+    assert_eq!((clip.start, clip.length), (bar, bar));
+    let channel = h.session().project().channels[0].id;
+    h.studio.ws.selected_channel = Some(channel);
+    h.click(W::new(("dock-tab", "Piano roll")));
+    h.studio.ws.clipboard = vec![peel_document::Note::new(
+        channel,
+        Time::ZERO,
+        Time::beats(4),
+        60,
+        0.8,
+    )];
+    let roll = h.rect(W::new("roll-canvas"));
+    h.move_to(vec2(roll.x + 5.0, roll.y + 5.0));
+    command_key(&mut h, "v", peel_ui::KeyCode::KeyV);
+    assert_eq!(length(&h), bar.mul_int(2));
+    h.studio.session.doc.undo();
+    assert_eq!(length(&h), bar);
+}
+
+#[test]
 fn make_unique_gives_a_clip_its_own_pattern() {
     let mut h = Harness::new();
     // Paint a second Beat clip so the pattern is shared.

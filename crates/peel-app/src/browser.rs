@@ -951,7 +951,7 @@ fn samples(ui: &mut Ui, r: Rect, query: &str, s: &mut Session, ws: &mut Workspac
 
 fn patterns(ui: &mut Ui, r: Rect, query: &str, s: &mut Session, ws: &mut Workspace) {
     let t = ui.theme.clone();
-    let list: Vec<(Id, String, peel_document::Color, usize, f64)> = s
+    let list: Vec<(Id, String, peel_document::Color, usize, peel_document::Time)> = s
         .project()
         .patterns
         .iter()
@@ -962,7 +962,7 @@ fn patterns(ui: &mut Ui, r: Rect, query: &str, s: &mut Session, ws: &mut Workspa
                 p.name.clone(),
                 p.color,
                 s.project().pattern_usage(p.id),
-                p.length.as_f64(),
+                p.length,
             )
         })
         .collect();
@@ -1007,7 +1007,7 @@ fn patterns(ui: &mut Ui, r: Rect, query: &str, s: &mut Session, ws: &mut Workspa
         cells.cut_left(10.0);
         let info = format!(
             "{}  ×{}",
-            crate::util::format_length(peel_document::Time::from_f64(len, 4)),
+            crate::util::format_bars(len, s.project().time_signature),
             uses
         );
         let info_w = ui.measure(&info, t.caption).x;

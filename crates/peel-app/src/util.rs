@@ -52,6 +52,62 @@ pub fn format_position(beat: f64, sig: TimeSignature) -> String {
     format!("{}.{}.{}", bar as i64 + 1, b as i64 + 1, sub as i64 + 1)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GridLine {
+    Bar(i128),
+    Beat,
+    Step,
+}
+
+/// Draw the snap grid and meter independently. A triplet grid can skip a
+/// bar line in 7/8. Thin out the subdivisions first as the view zooms out.
+pub fn grid_lines(
+    sig: TimeSignature,
+    scroll: f32,
+    end: f64,
+    zoom: f32,
+    step: Time,
+    mut draw: impl FnMut(f64, GridLine),
+) {
+    let bar = sig.bar_length();
+    let beat = sig.beat_length();
+    let start = Time::from_f64(scroll.max(0.0) as f64, 960);
+    let pulse = if zoom * beat.as_f64() as f32 >= 10.0 {
+        beat
+    } else {
+        bar
+    };
+    if zoom * step.as_f64() as f32 >= 6.0 && !step.rem_euclid(pulse).is_zero() {
+        let mut b = start.floor_to(step);
+        while b.as_f64() <= end {
+            if !b.rem_euclid(pulse).is_zero() {
+                draw(b.as_f64(), GridLine::Step);
+            }
+            b += step;
+        }
+    }
+    let mut b = start.floor_to(pulse);
+    while b.as_f64() <= end {
+        let line = if b.rem_euclid(bar).is_zero() {
+            GridLine::Bar(b.checked_div(bar).unwrap_or(Time::ZERO).floor_int())
+        } else {
+            GridLine::Beat
+        };
+        draw(b.as_f64(), line);
+        b += pulse;
+    }
+}
+
+/// A pattern's loop length in bars of the project meter.
+pub fn format_bars(length: Time, sig: TimeSignature) -> String {
+    let bar = sig.bar_length();
+    if length == bar {
+        return "1 bar".into();
+    }
+    let bars = format!("{:.2}", length.as_f64() / bar.as_f64());
+    format!("{} bars", bars.trim_end_matches('0').trim_end_matches('.'))
+}
+
 /// Musical length label for a grid or note length.
 pub fn format_length(t: Time) -> String {
     // Exact rational matches: triplets never pass through floats.
@@ -142,6 +198,24 @@ mod tests {
         for db in [-48.0f32, -12.0, -6.0, 0.0, 3.0, 6.0] {
             assert!((fader_to_db(db_to_fader(db)) - db).abs() < 0.05, "{db}");
         }
+    }
+
+    #[test]
+    fn triplet_grid_keeps_seven_eight_downbeats_and_never_doubles_lines() {
+        let sig = TimeSignature {
+            numerator: 7,
+            denominator: 8,
+        };
+        let mut lines = Vec::new();
+        grid_lines(sig, 0.0, 7.0, 100.0, Time::new(1, 3), |b, line| {
+            lines.push((b, line))
+        });
+        assert!(lines.contains(&(3.5, GridLine::Bar(1))));
+        assert!(lines.contains(&(7.0, GridLine::Bar(2))));
+        assert!(lines.contains(&(0.5, GridLine::Beat)));
+        assert!(lines.contains(&(1.0 / 3.0, GridLine::Step)));
+        lines.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert!(lines.windows(2).all(|pair| pair[0].0 < pair[1].0));
     }
 
     #[test]

@@ -184,7 +184,8 @@ pub struct PlaylistView {
     pub scroll_beats: f32,
     pub scroll_y: f32,
     pub lane_h: f32,
-    pub snap: Time,
+    /// None snaps to a bar, following meter changes and undo.
+    pub snap: Option<Time>,
     pub tool: Tool,
     pub selection: HashSet<Id>,
     /// Copied clips and their lane indices at copy time; separate from note copies.
@@ -329,7 +330,7 @@ impl Default for Workspace {
                 scroll_beats: 0.0,
                 scroll_y: 0.0,
                 lane_h: 44.0,
-                snap: Time::beats(1),
+                snap: Some(Time::beats(1)),
                 tool: Tool::Draw,
                 selection: HashSet::new(),
                 clipboard: Vec::new(),

@@ -232,7 +232,7 @@ pub fn draw(ui: &mut Ui, r: Rect, s: &mut Session, ws: &mut Workspace) {
         scroll_y: ws.playlist.scroll_y,
     };
 
-    lanes_bg(ui, &v, &arr.tracks, s);
+    lanes_bg(ui, &v, &arr.tracks, s, snap_time(s, ws));
     ruler(ui, top, &v, s);
     markers(ui, top, &v, s);
     if let Some(mut tr) = tempo_r {
@@ -251,7 +251,7 @@ pub fn draw(ui: &mut Ui, r: Rect, s: &mut Session, ws: &mut Workspace) {
         && let Some((item, p)) = ui.take_drop::<BrowserItem>(lanes_r)
     {
         let lane = v.lane_at(p.y);
-        let beat = Time::from_f64(v.beat(p.x).max(0.0), 960).floor_to(ws.playlist.snap);
+        let beat = Time::from_f64(v.beat(p.x).max(0.0), 960).floor_to(snap_time(s, ws));
         if let Some(track) = arr.tracks.get(lane.max(0) as usize).map(|t| t.id) {
             match item {
                 BrowserItem::Pattern(pid) => place_clip(s, track, beat, pid),
@@ -267,7 +267,7 @@ pub fn draw(ui: &mut Ui, r: Rect, s: &mut Session, ws: &mut Workspace) {
     if let Some(p) = ui.pointer().filter(|p| lanes_r.contains(*p)) {
         let files = ui.take_dropped_files(lanes_r);
         let lane = v.lane_at(p.y).max(0) as usize;
-        let beat = Time::from_f64(v.beat(p.x).max(0.0), 960).floor_to(ws.playlist.snap);
+        let beat = Time::from_f64(v.beat(p.x).max(0.0), 960).floor_to(snap_time(s, ws));
         for (i, path) in files
             .iter()
             .filter(|f| peel_media::is_audio_file(f))
@@ -419,33 +419,38 @@ fn header(ui: &mut Ui, r: Rect, s: &mut Session, ws: &mut Workspace) {
     }
     row.cut_left(4.0);
     let snap_r = row.cut_left(64.0);
+    let label = |value: Option<Time>| value.map_or_else(|| "1 bar".into(), format_length);
     let sresp = ui.value_button(
         W::new("pl-snap"),
         snap_r,
         icons::MAGNET,
-        &format_length(ws.playlist.snap),
+        &label(ws.playlist.snap),
         "Grid",
         false,
     );
     if sresp.clicked {
         ui.open_popup(W::new("pl-snap-menu"), snap_r);
     }
-    let snaps = [
-        Time::beats(4),
-        Time::beats(1),
-        Time::new(1, 2),
-        Time::new(1, 4),
-    ];
-    let items: Vec<MenuItem> = snaps
-        .iter()
-        .map(|x| MenuItem::new(format_length(*x)).checked(*x == ws.playlist.snap))
-        .collect();
-    if let Some(i) = ui.menu(
-        W::new("pl-snap-menu"),
-        vec2(snap_r.x, snap_r.bottom() + 4.0),
-        &items,
-    ) {
-        ws.playlist.snap = snaps[i];
+    if ui.is_popup_open(W::new("pl-snap-menu")) {
+        let snaps: Vec<_> = std::iter::once(None)
+            .chain(
+                crate::workspace::STRAIGHT[2..]
+                    .iter()
+                    .chain(&crate::workspace::TRIPLETS)
+                    .map(|r| Some(r.len)),
+            )
+            .collect();
+        let items: Vec<MenuItem> = snaps
+            .iter()
+            .map(|x| MenuItem::new(label(*x)).checked(*x == ws.playlist.snap))
+            .collect();
+        if let Some(i) = ui.menu(
+            W::new("pl-snap-menu"),
+            vec2(snap_r.x, snap_r.bottom() + 4.0),
+            &items,
+        ) {
+            ws.playlist.snap = snaps[i];
+        }
     }
     // Selected pattern chip (what painting places).
     let pid = current_pattern(s);
@@ -463,7 +468,7 @@ fn header(ui: &mut Ui, r: Rect, s: &mut Session, ws: &mut Workspace) {
     }
 }
 
-fn lanes_bg(ui: &mut Ui, v: &View, tracks: &[Track], s: &Session) {
+fn lanes_bg(ui: &mut Ui, v: &View, tracks: &[Track], s: &Session, snap: Time) {
     let t = ui.theme.clone();
     let c = v.lanes;
     ui.scene.push_clip(c);
@@ -485,23 +490,22 @@ fn lanes_bg(ui: &mut Ui, v: &View, tracks: &[Track], s: &Session) {
         ui.scene.hline(c.x, c.right(), y + v.lane_h, t.line);
     }
     let sig = s.project().time_signature;
-    let bar = sig.bar_length().as_f64();
-    let step = if v.zoom_x >= 14.0 { 1.0 } else { bar };
-    let mut b = (v.scroll as f64 / step).floor() * step;
-    while v.x(b) <= c.right() {
-        let x = v.x(b);
-        let is_bar = (b / bar).fract().abs() < 1e-6;
-        let bar_idx = (b / bar).round() as i64;
-        let color = if is_bar && bar_idx % 4 == 0 {
-            t.grid_bar.alpha(1.6)
-        } else if is_bar {
-            t.grid_bar
-        } else {
-            t.grid_step
-        };
-        ui.scene.vline(x, c.y, c.bottom(), color);
-        b += step;
-    }
+    crate::util::grid_lines(
+        sig,
+        v.scroll,
+        v.beat(c.right()),
+        v.zoom_x,
+        snap,
+        |pos, line| {
+            let color = match line {
+                crate::util::GridLine::Bar(n) if n % 4 == 0 => t.grid_bar.alpha(1.6),
+                crate::util::GridLine::Bar(_) => t.grid_bar,
+                crate::util::GridLine::Beat => t.grid_beat,
+                crate::util::GridLine::Step => t.grid_step,
+            };
+            ui.scene.vline(v.x(pos), c.y, c.bottom(), color);
+        },
+    );
     if let Some((a, e)) = s.project().arrangement().loop_range {
         let (x0, x1) = (v.x(a.as_f64()), v.x(e.as_f64()));
         ui.scene.rect(
@@ -810,6 +814,10 @@ fn markers(ui: &mut Ui, r: Rect, v: &View, s: &mut Session) {
             });
         }
     }
+}
+
+fn snap_time(s: &Session, ws: &Workspace) -> Time {
+    ws.playlist.snap.unwrap_or_else(|| bar_time(s))
 }
 
 fn bar_time(s: &Session) -> Time {
@@ -1182,7 +1190,7 @@ fn paste_clips(s: &mut Session, ws: &mut Workspace, at: Time, lane: usize) {
     }
     // Near the bottom, shift the entire group up rather than collapsing its lanes.
     let lane = lane.min(tracks.len() - height);
-    let at = at.max(Time::ZERO).floor_to(ws.playlist.snap);
+    let at = at.max(Time::ZERO).floor_to(snap_time(s, ws));
     let mut copies: Vec<Clip> = copied
         .iter()
         .map(|(c, source_lane)| Clip {
@@ -1330,7 +1338,7 @@ fn clips(
         }
     }
 
-    let snap = ws.playlist.snap;
+    let snap = snap_time(s, ws);
     let pid = current_pattern(s);
     if resp.pressed
         && let Some(p) = pointer

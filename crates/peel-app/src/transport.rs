@@ -1,7 +1,7 @@
 //! Top bar: project, View, history, transport, time, master meter and
 //! Export. Also the pattern picker the dock header uses.
 
-use peel_document::{Id, PALETTE, Pattern, Time};
+use peel_document::{Id, PALETTE, Pattern};
 use peel_media::AudioFormat;
 use peel_session::PlayMode;
 use peel_ui::Id as W;
@@ -703,25 +703,44 @@ fn time(ui: &mut Ui, r: Rect, studio: &mut Studio, fit: Fit) {
     if sresp.clicked {
         ui.open_popup(W::new("sig-menu"), sig_r);
     }
-    let sigs = [(4u8, 4u8), (3, 4), (6, 8), (5, 4), (7, 8), (2, 4)];
-    let items: Vec<MenuItem> = sigs
-        .iter()
-        .map(|(n, d)| {
-            MenuItem::new(format!("{n}/{d}")).checked(sig.numerator == *n && sig.denominator == *d)
-        })
-        .collect();
-    if let Some(i) = ui.menu(
-        W::new("sig-menu"),
-        vec2(sig_r.x, sig_r.bottom() + 4.0),
-        &items,
-    ) {
-        let (n, d) = sigs[i];
-        studio.session.doc.edit("Change time signature", |p| {
-            p.time_signature = peel_document::TimeSignature {
-                numerator: n,
-                denominator: d,
-            };
-        });
+    if ui.is_popup_open(W::new("sig-menu")) {
+        let sigs = [
+            (4u8, 4u8),
+            (3, 4),
+            (6, 8),
+            (5, 4),
+            (7, 8),
+            (2, 4),
+            (2, 2),
+            (3, 8),
+            (5, 8),
+            (9, 8),
+            (11, 8),
+            (12, 8),
+            (15, 16),
+        ];
+        let items: Vec<MenuItem> = sigs
+            .iter()
+            .map(|(n, d)| {
+                MenuItem::new(format!("{n}/{d}"))
+                    .checked(sig.numerator == *n && sig.denominator == *d)
+            })
+            .collect();
+        if let Some(i) = ui.menu(
+            W::new("sig-menu"),
+            vec2(sig_r.x, sig_r.bottom() + 4.0),
+            &items,
+        ) {
+            let (n, d) = sigs[i];
+            if (n, d) != (sig.numerator, sig.denominator) {
+                studio.session.doc.edit("Change time signature", |p| {
+                    p.time_signature = peel_document::TimeSignature {
+                        numerator: n,
+                        denominator: d,
+                    };
+                });
+            }
+        }
     }
     ui.divider_v(row.cut_left(13.0));
 
@@ -976,7 +995,7 @@ pub fn new_pattern(studio: &mut Studio, from: Option<&Pattern>) -> Id {
             id: Id::new(),
             name: format!("Pattern {}", n + 1),
             color: PALETTE[(n * 5 + 3) % PALETTE.len()],
-            length: Time::beats(4),
+            length: project.time_signature.bar_length(),
             notes: vec![],
         },
     };

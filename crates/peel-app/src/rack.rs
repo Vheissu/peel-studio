@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use peel_document::{Channel, Id, Note, PALETTE, Time};
+use peel_document::{Channel, Id, Note, PALETTE, Time, TimeSignature};
 use peel_session::{PlayMode, Session, template};
 use peel_ui::Id as W;
 use peel_ui::{Align, Color, CursorIcon, MenuItem, Rect, Ui, icons, vec2};
@@ -63,24 +63,30 @@ pub(crate) struct StepLayout {
     pub w: f32,
     /// Width of the whole grid.
     pub width: f32,
-    /// Steps per quarter note.
+    /// Whole steps per counted beat.
     per_beat: i64,
     /// Steps per lighter sub-pulse inside a beat (0 for none).
     per_pulse: i64,
-    /// Beats in a bar.
-    beats: i64,
+    /// Beat colours are shared by all rows, even when a beat contains
+    /// a fractional number of steps.
+    colors: Vec<usize>,
 }
 
 impl StepLayout {
-    pub fn new(step: Time, length: Time, bar: Time, avail: f32) -> StepLayout {
+    pub fn new(step: Time, length: Time, sig: TimeSignature, avail: f32) -> StepLayout {
         let count = step_count(length, step);
-        let beat = Time::beats(1);
+        let bar = sig.bar_length();
+        let beat = sig.beat_length();
+        let mut colors = Vec::with_capacity(count);
         let gaps: Vec<f32> = (0..count)
             .map(|i| {
                 let pos = step.mul_int(i as i64);
+                let in_bar = pos.rem_euclid(bar);
+                let index = in_bar.checked_div(beat).unwrap_or(Time::ZERO).floor_int();
+                colors.push((index % 4) as usize);
                 if i == 0 {
                     0.0
-                } else if pos.rem_euclid(bar).is_zero() {
+                } else if in_bar.is_zero() {
                     BAR_GAP
                 } else if pos.rem_euclid(beat).is_zero() {
                     BEAT_GAP
@@ -108,9 +114,6 @@ impl StepLayout {
         } else {
             0
         };
-        let beats = bar
-            .checked_div(beat)
-            .map_or(4, |q| q.floor_int().max(1) as i64);
         StepLayout {
             step,
             xs,
@@ -118,7 +121,7 @@ impl StepLayout {
             width: x,
             per_beat,
             per_pulse,
-            beats,
+            colors,
         }
     }
 
@@ -154,7 +157,7 @@ impl StepLayout {
     /// Which of the four key colors a step takes: its beat of the bar,
     /// so a bar reads red, orange, yellow, cream like a drum machine's keys.
     fn key_color(&self, i: usize) -> usize {
-        ((i as i64 / self.per_beat) % self.beats % 4) as usize
+        self.colors[i]
     }
 
     /// The step starts a sub-pulse inside the beat (a sixteenth in a
@@ -219,7 +222,7 @@ pub fn draw(ui: &mut Ui, r: Rect, tools: Rect, s: &mut Session, ws: &mut Workspa
         return;
     };
     let channels: Vec<Channel> = s.project().channels.clone();
-    let bar = s.project().time_signature.bar_length();
+    let sig = s.project().time_signature;
     // Channels the step grid shows (all hits on the root key); the rest
     // show a preview that opens the piano roll.
     let rows: Vec<(Vec<Note>, bool)> = channels
@@ -251,7 +254,7 @@ pub fn draw(ui: &mut Ui, r: Rect, tools: Rect, s: &mut Session, ws: &mut Workspa
     // end of the scroll.
     let grid_x = (body.x + LEAD).round();
     let grid_w = (body.right() - grid_x - 8.0).floor().max(80.0);
-    let layout_for = |step: Time| StepLayout::new(step, pattern.length, bar, grid_w);
+    let layout_for = |step: Time| StepLayout::new(step, pattern.length, sig, grid_w);
     let old_step = ws.rack_step;
 
     {
@@ -409,7 +412,7 @@ pub fn draw(ui: &mut Ui, r: Rect, tools: Rect, s: &mut Session, ws: &mut Workspa
         view_w: grid_w,
         scroll: ws.rack_scroll_x,
     };
-    step_ruler(ui, ruler, &grid, bar);
+    step_ruler(ui, ruler, &grid, sig);
 
     ui.scene.push_clip(body);
     let paint_id = W::new("rack-paint");
@@ -708,14 +711,15 @@ fn step_menu(current: Time) -> (Vec<MenuItem>, Vec<Option<Time>>) {
 }
 
 /// Bar numbers over the steps, scrolled with them.
-fn step_ruler(ui: &mut Ui, ruler: Rect, grid: &StepGrid, bar: Time) {
+fn step_ruler(ui: &mut Ui, ruler: Rect, grid: &StepGrid, sig: TimeSignature) {
+    let bar = sig.bar_length();
     let t = ui.theme.clone();
     let view = grid.view(ruler.y, ruler.h);
     ui.scene.push_clip(view);
     let l = grid.layout;
     for i in grid.visible() {
         let pos = l.pos(i);
-        if !pos.rem_euclid(Time::beats(1)).is_zero() {
+        if !pos.rem_euclid(sig.beat_length()).is_zero() {
             continue;
         }
         let x = grid.cell(i, ruler.y, ruler.h).x;
@@ -805,7 +809,8 @@ fn header_tools(
     let t = ui.theme.clone();
     let mut row = tools;
     // Pattern length: shorter, the length, longer, in one well.
-    let bars = (pattern.length.as_f64() / 4.0).max(0.25);
+    let sig = s.project().time_signature;
+    let bar = sig.bar_length();
     let well = row.cut_right(28.0 * 2.0 + 56.0 + 4.0);
     ui.well(well);
     let mut len_row = well.shrink(2.0);
@@ -816,13 +821,7 @@ fn header_tools(
         false,
         None,
     );
-    let label = if bars == 1.0 {
-        "1 bar".to_string()
-    } else if bars.fract() == 0.0 {
-        format!("{bars:.0} bars")
-    } else {
-        format!("{bars} bars")
-    };
+    let label = crate::util::format_bars(pattern.length, sig);
     let len_r = len_row.cut_right(56.0);
     ui.text(len_r, &label, t.label, t.text_dim, Align::Center);
     let len_resp = ui.interact(W::new("rack-len-label"), len_r);
@@ -838,19 +837,18 @@ fn header_tools(
     ui.name(&minus, "Shorten pattern");
     ui.tooltip(&plus, "Lengthen pattern by a bar");
     ui.tooltip(&minus, "Shorten pattern");
-    let mut new_len = None;
-    if plus.clicked {
-        new_len = Some((pattern.length + Time::beats(4)).min(Time::beats(64)));
-    }
-    if minus.clicked && pattern.length > Time::beats(4) {
-        new_len = Some(pattern.length - Time::beats(4));
+    let length = pattern.length;
+    let next = if plus.clicked {
+        (length + bar).min(bar.mul_int(16)).max(length)
     } else if minus.clicked {
-        new_len = Some(Time::beats(2).max(pattern.length.div_int(2)));
-    }
-    if let Some(len) = new_len {
+        (length - bar).max(bar.div_int(2)).min(length)
+    } else {
+        length
+    };
+    if next != length {
         s.doc.edit("Change pattern length", |p| {
             if let Some(pt) = p.pattern_mut(pid) {
-                pt.length = len;
+                pt.length = next;
             }
         });
     }
@@ -2037,26 +2035,38 @@ pub(crate) mod tests {
     #[test]
     fn step_keys_take_their_color_from_the_beat_of_the_bar() {
         let bar = Time::beats(4);
-        let colors = |step: Time, length: Time, bar: Time| -> Vec<usize> {
-            let l = crate::rack::StepLayout::new(step, length, bar, 2000.0);
+        let colors = |step: Time, length: Time, numerator, denominator| -> Vec<usize> {
+            let sig = peel_document::TimeSignature {
+                numerator,
+                denominator,
+            };
+            let l = crate::rack::StepLayout::new(step, length, sig, 2000.0);
             (0..l.count()).map(|i| l.key_color(i)).collect()
         };
         // Sixteenths in 4/4: four keys of each color, starting again at
         // the next bar.
-        let two_bars = colors(Time::new(1, 4), Time::beats(8), bar);
+        let two_bars = colors(Time::new(1, 4), Time::beats(8), 4, 4);
         let one: Vec<usize> = (0..16).map(|i| i / 4).collect();
         assert_eq!(two_bars[..16], one[..]);
         assert_eq!(two_bars[16..], one[..]);
         // Sixteenth triplets: six keys to a beat.
-        let triplets = colors(Time::new(1, 6), bar, bar);
+        let triplets = colors(Time::new(1, 6), bar, 4, 4);
         assert_eq!(triplets.len(), 24);
         assert!(triplets.iter().enumerate().all(|(i, &c)| c == i / 6));
         // 3/4 uses three colors and restarts on every bar line.
-        let waltz = colors(Time::new(1, 4), Time::beats(6), Time::beats(3));
+        let waltz = colors(Time::new(1, 4), Time::beats(6), 3, 4);
         assert_eq!(waltz[8..12], [2, 2, 2, 2]);
         assert_eq!(waltz[12..16], [0, 0, 0, 0]);
+        let seven = colors(Time::new(1, 4), Time::beats(7), 7, 8);
+        assert_eq!(&seven[..14], &[0, 0, 1, 1, 2, 2, 3, 3, 0, 0, 1, 1, 2, 2]);
+        assert_eq!(&seven[..14], &seven[14..]);
+        // Eighth triplets don't divide the counted eighth evenly.
+        assert_eq!(
+            colors(Time::new(1, 3), Time::beats(3), 6, 8),
+            [0, 0, 1, 2, 2, 3, 0, 0, 1]
+        );
         // A fifth beat wraps onto the first color.
-        let five = colors(Time::new(1, 4), Time::beats(5), Time::beats(5));
+        let five = colors(Time::new(1, 4), Time::beats(5), 5, 4);
         assert_eq!(five[16..20], [0, 0, 0, 0]);
     }
 

@@ -1,9 +1,7 @@
 //! Piano Roll: edits one channel's notes in the selected pattern, with
 //! other channels shown as ghost notes for harmonic context.
 
-use std::collections::HashSet;
-
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use peel_document::{Channel, ExpressionPoint, Id, Note, Pattern, Time};
 use peel_session::{PlayMode, Session};
@@ -782,26 +780,21 @@ fn grid(
     // Vertical lines follow the grid (thinned out when zoomed far out),
     // walked in exact time so triplet lines never drift: bars strongest,
     // then beats, then grid lines.
-    let bar = s.project().time_signature.bar_length();
-    let step = if v.zoom_x >= 20.0 {
-        line_spacing(snap, v.zoom_x)
-    } else {
-        bar
-    };
-    let first = Time::from_f64(v.scroll.max(0.0) as f64, 960).floor_to(step);
-    let end = v.beat(c.right());
-    let mut b = first;
-    while b.as_f64() <= end {
-        let color = if b.rem_euclid(bar).is_zero() {
-            t.grid_bar
-        } else if b.rem_euclid(Time::beats(1)).is_zero() {
-            t.grid_beat
-        } else {
-            t.grid_step
-        };
-        ui.scene.vline(v.x(b.as_f64()), c.y, c.bottom(), color);
-        b += step;
-    }
+    crate::util::grid_lines(
+        s.project().time_signature,
+        v.scroll,
+        v.beat(c.right()),
+        v.zoom_x,
+        line_spacing(snap, v.zoom_x),
+        |pos, line| {
+            let color = match line {
+                crate::util::GridLine::Bar(_) => t.grid_bar,
+                crate::util::GridLine::Beat => t.grid_beat,
+                crate::util::GridLine::Step => t.grid_step,
+            };
+            ui.scene.vline(v.x(pos), c.y, c.bottom(), color);
+        },
+    );
     // Shade beyond the pattern end.
     let xe = v.x(pattern.length.as_f64());
     if xe < c.right() {
@@ -871,9 +864,8 @@ fn ruler(ui: &mut Ui, r: Rect, v: &View, pattern: &Pattern, s: &mut Session, pid
         && let Some(p) = ui.pointer()
     {
         let beat = v.beat(p.x).max(0.25);
-        let len = Time::from_f64(beat, 4)
-            .round_to(Time::beats(1))
-            .max(Time::beats(1));
+        let pulse = s.project().time_signature.beat_length();
+        let len = Time::from_f64(beat, 960).round_to(pulse).max(pulse);
         if len != pattern.length {
             s.doc.edit_gesture(id.0, "Change pattern length", |p| {
                 if let Some(pt) = p.pattern_mut(pid) {
@@ -1099,12 +1091,8 @@ fn edit_canvas(
             } else {
                 "Add note"
             };
-            let added = notes.clone();
             s.doc.edit_gesture(st.gesture, label, |p| {
-                if let Some(pt) = p.pattern_mut(pid) {
-                    pt.notes.extend(added);
-                    pt.sort_notes();
-                }
+                insert_notes(p, pid, notes.clone(), Vec::new());
             });
             ws.roll.selection = notes.iter().map(|n| n.id).collect();
             ws.roll.focus_note = Some(anchor.id);
@@ -1118,15 +1106,6 @@ fn edit_canvas(
             }
             for n in &notes {
                 s.live_note(ch.id, n.key, 0.0, false);
-            }
-            // Lengthen the pattern if the note lands past its end.
-            if anchor.end() > pattern.length {
-                let bars = anchor.end().ceil_to(Time::beats(4));
-                s.doc.edit_gesture(st.gesture, label, |p| {
-                    if let Some(pt) = p.pattern_mut(pid) {
-                        pt.length = bars;
-                    }
-                });
             }
         }
         *ui.state::<DragState>(drag_id) = st;
@@ -1497,6 +1476,28 @@ fn velocity_lane(
     }
 }
 
+/// Drawing, pasting and duplicating all extend a loop to a whole bar.
+fn insert_notes(
+    project: &mut peel_document::Project,
+    pid: Id,
+    notes: Vec<Note>,
+    curves: Vec<peel_document::NoteExpression>,
+) {
+    let bar = project.time_signature.bar_length();
+    if let Some(pt) = project.pattern_mut(pid) {
+        if let Some(end) = notes.iter().map(Note::end).max()
+            && end > pt.length
+        {
+            pt.length = end.ceil_to(bar);
+        }
+        pt.notes.extend(notes);
+        pt.sort_notes();
+        if !curves.is_empty() {
+            crate::note_expr::insert(pt, curves);
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn keyboard_shortcuts(
     ui: &mut Ui,
@@ -1552,18 +1553,9 @@ fn keyboard_shortcuts(
             })
             .collect();
         let curves = crate::note_expr::remap(&ws.clipboard_expr, &map);
-        let needed = copies.iter().map(|n| n.end()).max().unwrap_or(Time::ZERO);
-        let len = pattern.length;
         ws.roll.selection = copies.iter().map(|n| n.id).collect();
         s.doc.edit(format!("Paste {} notes", copies.len()), |p| {
-            if let Some(pt) = p.pattern_mut(pid) {
-                pt.notes.extend(copies);
-                pt.sort_notes();
-                if needed > len {
-                    pt.length = needed.ceil_to(Time::beats(4));
-                }
-                crate::note_expr::insert(pt, curves);
-            }
+            insert_notes(p, pid, copies, curves);
         });
         return;
     }
@@ -1667,17 +1659,8 @@ fn keyboard_shortcuts(
             &map,
         );
         let new_ids: HashSet<Id> = copies.iter().map(|n| n.id).collect();
-        let needed = copies.iter().map(|n| n.end()).max().unwrap_or(Time::ZERO);
-        let len = pattern.length;
         s.doc.edit("Duplicate notes", |p| {
-            if let Some(pt) = p.pattern_mut(pid) {
-                pt.notes.extend(copies);
-                pt.sort_notes();
-                if needed > len {
-                    pt.length = needed.ceil_to(Time::beats(4));
-                }
-                crate::note_expr::insert(pt, curves);
-            }
+            insert_notes(p, pid, copies, curves);
         });
         ws.roll.selection = new_ids;
     }
