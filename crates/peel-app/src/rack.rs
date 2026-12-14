@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use peel_document::{Channel, Id, Note, PALETTE, Time, TimeSignature};
+use peel_document::{Channel, Id, Note, PALETTE, Pattern, Time, TimeSignature};
 use peel_session::{PlayMode, Session, template};
 use peel_ui::Id as W;
 use peel_ui::{Align, Color, CursorIcon, MenuItem, Rect, Ui, icons, vec2};
@@ -167,15 +167,58 @@ impl StepLayout {
     }
 }
 
+/// Just the fields a row draws. The session can change during a frame,
+/// and a channel's full device state may include a large plugin snapshot.
+struct RackRow<'a> {
+    id: Id,
+    name: String,
+    device: &'static str,
+    color: peel_document::Color,
+    root_key: u8,
+    muted: bool,
+    gain_db: f32,
+    pan: f32,
+    notes: Vec<&'a Note>,
+    steps: bool,
+}
+
+/// Group the notes once, preserving their order within each channel.
+fn rack_rows<'a>(channels: &[Channel], pattern: &'a Pattern) -> Vec<RackRow<'a>> {
+    let mut notes_by_channel: HashMap<Id, Vec<&Note>> = HashMap::new();
+    for note in &pattern.notes {
+        notes_by_channel.entry(note.channel).or_default().push(note);
+    }
+    channels
+        .iter()
+        .map(|ch| {
+            let notes = notes_by_channel.remove(&ch.id).unwrap_or_default();
+            let steps = notes.iter().all(|n| is_hit(n, ch.root_key));
+            RackRow {
+                id: ch.id,
+                name: ch.name.clone(),
+                device: peel_devices::descriptor(&ch.device.type_id)
+                    .map_or("Missing device", |d| d.name),
+                color: ch.color,
+                root_key: ch.root_key,
+                muted: ch.muted,
+                gain_db: ch.gain_db,
+                pan: ch.pan,
+                notes,
+                steps,
+            }
+        })
+        .collect()
+}
+
 /// One channel's hits sorted by step: the hit on the step itself, and the
 /// offsets of any between it and the next.
-struct RowHits {
-    on: Vec<Option<Note>>,
+struct RowHits<'a> {
+    on: Vec<Option<&'a Note>>,
     between: Vec<Vec<f32>>,
 }
 
-impl RowHits {
-    fn new(notes: &[Note], l: &StepLayout) -> RowHits {
+impl<'a> RowHits<'a> {
+    fn new(notes: &[&'a Note], l: &StepLayout) -> Self {
         let mut on = vec![None; l.count()];
         let mut between = vec![Vec::new(); l.count()];
         for n in notes {
@@ -195,17 +238,6 @@ impl RowHits {
     }
 }
 
-/// The step size that shows every hit in `rows` on a step, coarsest first.
-fn step_fitting(rows: &[Vec<Note>]) -> Option<Time> {
-    let mut sizes: Vec<Time> = RACK_STEPS.iter().map(|r| r.len).collect();
-    sizes.sort_by(|a, b| b.cmp(a));
-    sizes.into_iter().find(|&step| {
-        rows.iter()
-            .flatten()
-            .all(|n| n.start.rem_euclid(step).is_zero())
-    })
-}
-
 pub fn draw(ui: &mut Ui, r: Rect, tools: Rect, s: &mut Session, ws: &mut Workspace) {
     let t = ui.theme.clone();
     // Cmd+D copies the selected channel while the pointer is over the rack.
@@ -221,28 +253,21 @@ pub fn draw(ui: &mut Ui, r: Rect, tools: Rect, s: &mut Session, ws: &mut Workspa
     let Some(pattern) = s.project().pattern(pid).cloned() else {
         return;
     };
-    let channels: Vec<Channel> = s.project().channels.clone();
+    let rows = rack_rows(&s.project().channels, &pattern);
     let sig = s.project().time_signature;
-    // Channels the step grid shows (all hits on the root key); the rest
-    // show a preview that opens the piano roll.
-    let rows: Vec<(Vec<Note>, bool)> = channels
+    // Offer the coarsest division that puts every drum hit on a step.
+    let hits = rows
         .iter()
-        .map(|ch| {
-            let notes: Vec<Note> = pattern.notes_for(ch.id).copied().collect();
-            let steps = notes.iter().all(|n| is_hit(n, ch.root_key));
-            (notes, steps)
-        })
-        .collect();
-    let step_rows: Vec<Vec<Note>> = rows
-        .iter()
-        .filter(|(_, steps)| *steps)
-        .map(|(n, _)| n.clone())
-        .collect();
-    let fits_now = step_rows
-        .iter()
-        .flatten()
-        .all(|n| n.start.rem_euclid(ws.rack_step).is_zero());
-    let hint = (!fits_now).then(|| step_fitting(&step_rows));
+        .filter(|row| row.steps)
+        .flat_map(|row| &row.notes);
+    let fits = |step| hits.clone().all(|n| n.start.rem_euclid(step).is_zero());
+    let hint = (!fits(ws.rack_step)).then(|| {
+        RACK_STEPS
+            .iter()
+            .map(|r| r.len)
+            .filter(|&step| fits(step))
+            .max()
+    });
 
     let mut body = r.shrink2(6.0, 4.0);
     // The step ruler stays put above the rows: the step size over the name
@@ -351,7 +376,7 @@ pub fn draw(ui: &mut Ui, r: Rect, tools: Rect, s: &mut Session, ws: &mut Workspa
     } else {
         0.0
     };
-    let content_h = channels.len() as f32 * (ROW_H + ROW_GAP) + ROW_H + 8.0 + graph_h;
+    let content_h = rows.len() as f32 * (ROW_H + ROW_GAP) + ROW_H + 8.0 + graph_h;
     let mut offset = vec2(0.0, ws.rack_scroll);
     ui.scroll_area(
         W::new("rack-scroll"),
@@ -417,7 +442,7 @@ pub fn draw(ui: &mut Ui, r: Rect, tools: Rect, s: &mut Session, ws: &mut Workspa
     ui.scene.push_clip(body);
     let paint_id = W::new("rack-paint");
     let mut y = body.y - offset.y;
-    for (ch, (notes, as_steps)) in channels.iter().zip(&rows) {
+    for ch in &rows {
         let row = Rect {
             x: body.x,
             y,
@@ -521,8 +546,8 @@ pub fn draw(ui: &mut Ui, r: Rect, tools: Rect, s: &mut Session, ws: &mut Workspa
             s.doc.end_gesture();
         }
 
-        if *as_steps {
-            let hits = RowHits::new(notes, &layout);
+        if ch.steps {
+            let hits = RowHits::new(&ch.notes, &layout);
             step_row(ui, &grid, row, ch, &hits, playing_step, paint_id, s, pid);
             if let Some(g) = graph_row {
                 velocity_graph(ui, g, &grid, ch, &hits, s, pid);
@@ -533,7 +558,7 @@ pub fn draw(ui: &mut Ui, r: Rect, tools: Rect, s: &mut Session, ws: &mut Workspa
                 w: layout.width.min(grid_w),
                 ..row
             };
-            note_preview(ui, preview, ch, notes, pattern.length, ws);
+            note_preview(ui, preview, ch, pattern.length, sig, ws);
         }
     }
 
@@ -566,30 +591,6 @@ pub fn draw(ui: &mut Ui, r: Rect, tools: Rect, s: &mut Session, ws: &mut Workspa
             .outline(body.expand(2.0), t.radius_m, 2.0, t.focus.alpha(0.6));
     }
 
-    // Add: a whole kit in one step, a single instrument, or a sample.
-    enum Add {
-        Kit(usize),
-        Instrument(&'static str),
-        Sample,
-    }
-    let mut items = vec![MenuItem::Heading("Kits".into())];
-    let mut actions: Vec<Option<Add>> = vec![None];
-    for (i, kit) in KITS.iter().enumerate() {
-        items.push(MenuItem::new(kit.name));
-        actions.push(Some(Add::Kit(i)));
-    }
-    items.push(MenuItem::Separator);
-    actions.push(None);
-    items.push(MenuItem::Heading("Instruments".into()));
-    actions.push(None);
-    for d in peel_devices::instruments() {
-        items.push(MenuItem::new(d.name));
-        actions.push(Some(Add::Instrument(d.type_id)));
-    }
-    items.push(MenuItem::Separator);
-    actions.push(None);
-    items.push(MenuItem::new("Sampler from file…"));
-    actions.push(Some(Add::Sample));
     // Drawn after the grid so the menu, not the steps under it, gets the click.
     if !ws.rack_drop.is_empty() {
         let n = ws.rack_drop.len();
@@ -620,6 +621,44 @@ pub fn draw(ui: &mut Ui, r: Rect, tools: Rect, s: &mut Session, ws: &mut Workspa
             ws.rack_drop.clear();
         }
     }
+    if ui.is_popup_open(W::new("rack-add-menu")) {
+        add_menu(ui, add_r, s, ws);
+    }
+
+    if !ui.input.down[0] {
+        let st = ui.state::<PaintState>(paint_id);
+        if st.active {
+            st.active = false;
+            s.doc.end_gesture();
+        }
+    }
+}
+
+fn add_menu(ui: &mut Ui, add_r: Rect, s: &mut Session, ws: &mut Workspace) {
+    // Add: a whole kit in one step, a single instrument, or a sample.
+    enum Add {
+        Kit(usize),
+        Instrument(&'static str),
+        Sample,
+    }
+    let mut items = vec![MenuItem::Heading("Kits".into())];
+    let mut actions: Vec<Option<Add>> = vec![None];
+    for (i, kit) in KITS.iter().enumerate() {
+        items.push(MenuItem::new(kit.name));
+        actions.push(Some(Add::Kit(i)));
+    }
+    items.push(MenuItem::Separator);
+    actions.push(None);
+    items.push(MenuItem::Heading("Instruments".into()));
+    actions.push(None);
+    for d in peel_devices::instruments() {
+        items.push(MenuItem::new(d.name));
+        actions.push(Some(Add::Instrument(d.type_id)));
+    }
+    items.push(MenuItem::Separator);
+    actions.push(None);
+    items.push(MenuItem::new("Sampler from file…"));
+    actions.push(Some(Add::Sample));
     if let Some(i) = ui.menu(
         W::new("rack-add-menu"),
         vec2(add_r.x, add_r.bottom() + 4.0),
@@ -636,14 +675,6 @@ pub fn draw(ui: &mut Ui, r: Rect, tools: Rect, s: &mut Session, ws: &mut Workspa
         };
         if let Some(id) = added {
             select(ws, id);
-        }
-    }
-
-    if !ui.input.down[0] {
-        let st = ui.state::<PaintState>(paint_id);
-        if st.active {
-            st.active = false;
-            s.doc.end_gesture();
         }
     }
 }
@@ -891,7 +922,7 @@ fn header_tools(
 fn channel_button(
     ui: &mut Ui,
     r: Rect,
-    ch: &Channel,
+    ch: &RackRow<'_>,
     selected: bool,
     s: &mut Session,
     ws: &mut Workspace,
@@ -935,8 +966,7 @@ fn channel_button(
     if resp.hovered {
         ui.set_cursor(CursorIcon::Pointer);
     }
-    let dev = peel_devices::descriptor(&ch.device.type_id).map_or("Missing device", |d| d.name);
-    ui.tooltip(&resp, dev);
+    ui.tooltip(&resp, ch.device);
     if resp.pressed {
         select(ws, ch.id);
     }
@@ -948,11 +978,31 @@ fn channel_button(
         select(ws, ch.id);
         ui.open_popup(menu_id, r);
     }
+    if ui.is_popup_open(menu_id) {
+        channel_menu(ui, r, ch, s, ws);
+    }
+    if let Some(name) = crate::rename::show(ui, W::new(("rename-channel-popup", ch.id)))
+        && name != ch.name
+    {
+        s.doc.edit("Rename channel", |p| {
+            if let Some(c) = p.channel_mut(ch.id) {
+                c.name = name.clone();
+                let track = c.track;
+                if let Some(t) = p.mixer.track_mut(track) {
+                    t.name = name;
+                }
+            }
+        });
+    }
+}
+
+fn channel_menu(ui: &mut Ui, r: Rect, ch: &RackRow<'_>, s: &mut Session, ws: &mut Workspace) {
+    let menu_id = W::new(("rack-menu", ch.id));
     let mut items = vec![
         MenuItem::new("Piano roll").shortcut("F7"),
         MenuItem::new("Instrument"),
         MenuItem::new("Rename channel"),
-        MenuItem::new("Duplicate").shortcut("Cmd+D"),
+        MenuItem::new("Duplicate").shortcut(peel_ui::Shortcut::cmd('d').label()),
         MenuItem::new("Duplicate without notes"),
         MenuItem::new("Clear notes in pattern"),
         MenuItem::Separator,
@@ -1006,20 +1056,6 @@ fn channel_button(
             _ => {}
         }
     }
-    if let Some(name) = crate::rename::show(ui, W::new(("rename-channel-popup", ch.id))) {
-        let cid = ch.id;
-        s.doc.edit("Rename channel", |p| {
-            if let Some(c) = p.channel_mut(cid) {
-                c.name = name.clone();
-                let track = c.track;
-                if let Some(t) = p.mixer.track_mut(track) {
-                    t.name = name;
-                }
-            }
-        });
-    }
-    // Tiny tag showing the instrument in a strong ink on selection.
-    let _ = ink_on(c);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1027,8 +1063,8 @@ fn step_row(
     ui: &mut Ui,
     grid: &StepGrid,
     row: Rect,
-    ch: &Channel,
-    hits: &RowHits,
+    ch: &RackRow<'_>,
+    hits: &RowHits<'_>,
     playing: Option<usize>,
     paint_id: W,
     s: &mut Session,
@@ -1167,7 +1203,15 @@ fn step_row(
 
 /// Turns the step at `pos` on (a hit one step long) or off. Hits between
 /// steps are never touched.
-fn set_step(s: &mut Session, pid: Id, ch: &Channel, pos: Time, len: Time, on: bool, gesture: u64) {
+fn set_step(
+    s: &mut Session,
+    pid: Id,
+    ch: &RackRow<'_>,
+    pos: Time,
+    len: Time,
+    on: bool,
+    gesture: u64,
+) {
     let cid = ch.id;
     let key = ch.root_key;
     let label = if on { "Add steps" } else { "Remove steps" };
@@ -1188,9 +1232,9 @@ fn set_step(s: &mut Session, pid: Id, ch: &Channel, pos: Time, len: Time, on: bo
 fn note_preview(
     ui: &mut Ui,
     grid: Rect,
-    ch: &Channel,
-    notes: &[Note],
+    ch: &RackRow<'_>,
     length: Time,
+    sig: TimeSignature,
     ws: &mut Workspace,
 ) {
     let t = ui.theme.clone();
@@ -1200,27 +1244,30 @@ fn note_preview(
     let hot = ui.animate_bool(id, resp.hovered);
     ui.scene
         .rect(r, t.radius_s, t.well.mix(t.control, hot * 0.4));
-    let (lo, hi) = notes
+    let (lo, hi) = ch
+        .notes
         .iter()
         .fold((127u8, 0u8), |(lo, hi), n| (lo.min(n.key), hi.max(n.key)));
     let span = (hi as f32 - lo as f32 + 1.0).max(8.0);
     let len = length.as_f64().max(0.25) as f32;
     let c = col(ch.color);
     ui.scene.push_clip(r);
-    for beat in 1..(len.ceil() as i32) {
-        let x = r.x + r.w * beat as f32 / len;
-        ui.scene.vline(
-            x,
-            r.y + 3.0,
-            r.bottom() - 3.0,
-            if beat % 4 == 0 {
-                t.grid_bar
-            } else {
-                t.grid_beat
-            },
-        );
+    let zoom = r.w / len;
+    let bar = sig.bar_length();
+    if zoom * bar.as_f64() as f32 >= 4.0 {
+        crate::util::grid_lines(sig, 0.0, len as f64, zoom, bar, |pos, line| {
+            if pos > 0.0 {
+                let x = r.x + pos as f32 * zoom;
+                let ink = if matches!(line, crate::util::GridLine::Bar(_)) {
+                    t.grid_bar
+                } else {
+                    t.grid_beat
+                };
+                ui.scene.vline(x, r.y + 3.0, r.bottom() - 3.0, ink);
+            }
+        });
     }
-    for n in notes {
+    for n in &ch.notes {
         let x0 = r.x + r.w * n.start.as_f64() as f32 / len;
         let w = (r.w * n.length.as_f64() as f32 / len).max(2.0);
         let y = r.bottom() - 4.0 - (r.h - 10.0) * ((n.key - lo) as f32 + 0.5) / span;
@@ -1238,8 +1285,7 @@ fn note_preview(
     ui.scene.pop_clip();
     ui.tooltip(&resp, "Open in the piano roll");
     if resp.clicked {
-        ws.selected_channel = Some(ch.id);
-        ws.focus = Some(Focus::Channel(ch.id));
+        select(ws, ch.id);
         ws.dock = DockTab::PianoRoll;
     }
     if resp.hovered {
@@ -1566,8 +1612,8 @@ fn velocity_graph(
     ui: &mut Ui,
     row: Rect,
     grid: &StepGrid,
-    ch: &Channel,
-    hits: &RowHits,
+    ch: &RackRow<'_>,
+    hits: &RowHits<'_>,
     s: &mut Session,
     pid: Id,
 ) {
