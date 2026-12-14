@@ -6045,3 +6045,5 @@ fn a_box_dragged_in_the_spectrum_reduces_that_band() {
     assert!(!h.studio.ws.sample.spectrum && h.studio.ws.sample.band.is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+mod patterns;

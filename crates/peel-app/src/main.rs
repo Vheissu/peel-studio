@@ -22,6 +22,7 @@ mod midi;
 mod mixer;
 mod note_expr;
 mod note_tools;
+mod patterns;
 mod perform;
 mod piano_roll;
 mod pitch_editor;

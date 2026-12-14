@@ -985,10 +985,7 @@ pub fn new_pattern(studio: &mut Studio, from: Option<&Pattern>) -> Id {
     let project = studio.session.project();
     let n = project.patterns.len();
     let pattern = match from {
-        Some(src) => src.duplicate(crate::util::next_name(
-            &src.name,
-            project.patterns.iter().map(|p| p.name.as_str()),
-        )),
+        Some(src) => crate::patterns::duplicate(project, src),
         None => Pattern {
             expression: Vec::new(),
             controllers: Vec::new(),

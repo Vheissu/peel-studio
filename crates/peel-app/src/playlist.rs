@@ -9,6 +9,7 @@ use peel_ui::Id as W;
 use peel_ui::{Align, Color, CursorIcon, MenuItem, Rect, Ui, icons, vec2};
 
 use crate::browser::BrowserItem;
+use crate::patterns::{self, Variation};
 use crate::studio::current_pattern;
 use crate::util::{SCROLLBAR, col, format_length, ink_on};
 use crate::workspace::{DockTab, Focus, Tool, Workspace};
@@ -71,7 +72,8 @@ struct DragState {
 enum ClipAction {
     None,
     Open,
-    Unique,
+    Vary(Variation),
+    SelectLinked,
     Rename,
     Mute,
     Duplicate,
@@ -1595,7 +1597,7 @@ fn clips(
                         (
                             MenuItem::new("Make unique")
                                 .enabled(s.project().pattern_usage(pattern) > 1),
-                            ClipAction::Unique,
+                            ClipAction::Vary(Variation::Unique),
                         ),
                         (MenuItem::new("Rename pattern"), ClipAction::Rename),
                     ]);
@@ -1689,6 +1691,28 @@ fn clips(
                 ClipContent::Automation { .. } => {}
             }
         }
+        if let ClipContent::Pattern { pattern } = c.content
+            && !selected.is_empty()
+            && selected.iter().all(|other| other.content == c.content)
+            && let Some(pt) = s.project().pattern(pattern)
+        {
+            entries.push((MenuItem::Separator, ClipAction::None));
+            entries.push((
+                MenuItem::new("Select linked clips"),
+                ClipAction::SelectLinked,
+            ));
+            if multiple {
+                entries.push((
+                    MenuItem::new("Make selection unique")
+                        .enabled(s.project().pattern_usage(pattern) > selected.len()),
+                    ClipAction::Vary(Variation::Unique),
+                ));
+            }
+            entries.push((
+                MenuItem::new("Split by channel").enabled(patterns::channels(pt).len() > 1),
+                ClipAction::Vary(Variation::Split),
+            ));
+        }
         let items: Vec<MenuItem> = entries.iter().map(|(item, _)| item.clone()).collect();
         if let Some(choice) = ui.menu(menu_id, at, &items) {
             match entries[choice].1 {
@@ -1715,11 +1739,15 @@ fn clips(
                         ws.dock = DockTab::Rack;
                     }
                 }
-                ClipAction::Unique => {
-                    if let ClipContent::Pattern { pattern } = c.content
-                        && let Some(new) = make_unique(s, c.id, pattern)
-                    {
-                        s.select_pattern(new);
+                ClipAction::Vary(action) => {
+                    if let ClipContent::Pattern { pattern } = c.content {
+                        patterns::vary_selection(s, ws, pattern, action);
+                    }
+                }
+                ClipAction::SelectLinked => {
+                    if let ClipContent::Pattern { pattern } = c.content {
+                        s.select_pattern(pattern);
+                        patterns::select_clips(s, ws, pattern);
                     }
                 }
                 ClipAction::Rename => {
@@ -2400,25 +2428,6 @@ fn place_clip_gesture(
         p.arrangement_mut().clips.push(clip)
     });
     Some(out)
-}
-
-/// Gives one clip its own copy of a shared pattern. Returns the new
-/// pattern id.
-pub fn make_unique(s: &mut Session, clip: Id, pattern: Id) -> Option<Id> {
-    let project = s.project();
-    let src = project.pattern(pattern)?;
-    let copy = src.duplicate(crate::util::next_name(
-        &src.name,
-        project.patterns.iter().map(|p| p.name.as_str()),
-    ));
-    let new_id = copy.id;
-    s.doc.edit("Make unique", |p| {
-        p.patterns.push(std::sync::Arc::new(copy));
-        if let Some(c) = p.arrangement_mut().clips.iter_mut().find(|c| c.id == clip) {
-            c.content = ClipContent::Pattern { pattern: new_id };
-        }
-    });
-    Some(new_id)
 }
 
 /// Draws an audio clip with its waveform from the cached peak pyramid.
