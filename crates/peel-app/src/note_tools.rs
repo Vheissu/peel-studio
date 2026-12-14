@@ -44,7 +44,7 @@ const DIVISIONS: [Rhythm; 6] = [
 #[derive(Clone, PartialEq)]
 struct Settings {
     tool: usize,
-    grid: usize,
+    grid: Time,
     target: usize,
     strength: f32,
     swing: f32,
@@ -75,7 +75,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             tool: 0,
-            grid: 1,
+            grid: STRAIGHT[4].len,
             target: 0,
             strength: 1.0,
             swing: 0.0,
@@ -165,7 +165,7 @@ impl Settings {
             },
             QUANTIZE => Tool::Quantize(Quantize {
                 loop_end,
-                grid: division(self.grid),
+                grid: self.grid,
                 strength: self.strength,
                 swing: self.swing,
                 target: [
@@ -236,7 +236,7 @@ pub fn select(ui: &mut Ui, tool: usize) {
 pub fn select_quantize(ui: &mut Ui, grid: Time) {
     let settings = &mut ui.state::<State>(PANEL).settings;
     settings.tool = QUANTIZE;
-    settings.grid = DIVISIONS.iter().position(|r| r.len == grid).unwrap_or(1);
+    settings.grid = grid;
 }
 
 pub fn is_open(ui: &Ui) -> bool {
@@ -395,7 +395,7 @@ pub fn panel(ui: &mut Ui, s: &mut Session, ws: &mut Workspace) {
     }
 }
 
-/// A labelled segmented row. Returns the row's remaining space.
+/// A labelled segmented row.
 fn choice(
     ui: &mut Ui,
     body: &mut Rect,
@@ -415,6 +415,47 @@ fn choice(
         Align::Start,
     );
     ui.segmented(W::new(("note-tool-choice", id)), row, options, value);
+}
+
+/// Switching to triplets keeps the note value where possible. Triplets
+/// run from quarters to thirty-seconds, a subset of the straight values.
+fn quantize_grid(ui: &mut Ui, body: &mut Rect, grid: &mut Time) {
+    let triplet = TRIPLETS.iter().position(|r| r.len == *grid);
+    let mut kind = usize::from(triplet.is_some());
+    let mut index = triplet.map_or_else(
+        || STRAIGHT.iter().position(|r| r.len == *grid).unwrap_or(4),
+        |i| i + 2,
+    );
+    choice(
+        ui,
+        body,
+        "quant-kind",
+        "Grid",
+        &["Straight", "Triplet"],
+        &mut kind,
+    );
+    if kind == 0 {
+        choice(
+            ui,
+            body,
+            "quant-straight",
+            "Step",
+            &STRAIGHT.map(|r| r.short),
+            &mut index,
+        );
+        *grid = STRAIGHT[index].len;
+    } else {
+        index = index.saturating_sub(2).min(TRIPLETS.len() - 1);
+        choice(
+            ui,
+            body,
+            "quant-triplet",
+            "Step",
+            &TRIPLETS.map(|r| r.short),
+            &mut index,
+        );
+        *grid = TRIPLETS[index].len;
+    }
 }
 
 /// A knob for `value` in `lo..=hi`.
@@ -712,7 +753,7 @@ fn tool_settings(ui: &mut Ui, mut body: Rect, s: &mut Settings) {
             );
         }
         QUANTIZE => {
-            choice(ui, &mut body, "quant-grid", "Grid", &divisions, &mut s.grid);
+            quantize_grid(ui, &mut body, &mut s.grid);
             choice(
                 ui,
                 &mut body,
@@ -749,7 +790,7 @@ fn tool_settings(ui: &mut Ui, mut body: Rect, s: &mut Settings) {
                 hint(
                     ui,
                     body,
-                    "Swing delays every second step. At 100% the pair plays as a long and a short triplet.",
+                    "Swing delays every second step. At 100% the first step lasts twice as long.",
                 );
             }
         }
@@ -789,6 +830,28 @@ fn reseed(ui: &mut Ui, r: Rect, s: &mut Settings) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn quantize_preserves_every_piano_roll_grid() {
+        let mut ui = Ui::new();
+        let screen = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 320.0,
+            h: 230.0,
+        };
+        for (i, step) in STRAIGHT.into_iter().chain(TRIPLETS).enumerate() {
+            ui.begin_frame(screen, 1.0, i as f64);
+            select_quantize(&mut ui, step.len);
+            let mut settings = ui.state::<State>(PANEL).settings.clone();
+            tool_settings(&mut ui, screen, &mut settings);
+            let Tool::Quantize(q) = settings.tool(Time::beats(4)) else {
+                panic!()
+            };
+            assert_eq!(q.grid, step.len, "{}", step.short);
+            ui.end_frame();
+        }
+    }
+
     #[test]
     fn repeat_rates_are_note_values_in_quarter_note_time() {
         let notes = [Note::new(Id::new(), Time::ZERO, Time::beats(1), 60, 0.7)];

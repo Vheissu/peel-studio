@@ -142,7 +142,34 @@ fn right_click_quantize_previews_only_the_selection_and_escape_discards_it() {
         (untouched.start, untouched.length),
         (Time::new(41, 20), Time::new(3, 8))
     );
+    let length = |h: &Harness| {
+        h.session()
+            .playback_pattern(pid)
+            .unwrap()
+            .notes
+            .iter()
+            .find(|n| n.id == note)
+            .unwrap()
+            .length
+    };
+    h.click(W::new(("note-tool-choice", "quant-kind")).with(1usize));
+    assert_eq!(length(&h), Time::new(1, 3));
+    h.frame();
+    h.click(W::new(("note-tool-choice", "quant-triplet")).with(0usize));
+    assert_eq!(length(&h), Time::new(2, 3));
     named_key(&mut h, NamedKey::Escape, KeyCode::Escape);
     assert_eq!(h.session().project(), &before);
     assert_eq!(h.session().playback_pattern(pid), before.pattern(pid));
+
+    h.studio.ws.roll.snap = Time::new(2, 3);
+    h.move_to(h.rect(W::new("roll-quantize")).center());
+    h.press(1);
+    h.release(1);
+    h.frames(2);
+    assert_eq!(length(&h), Time::new(2, 3));
+    h.click(W::new("note-tool-apply"));
+    assert_eq!(length(&h), Time::new(2, 3));
+    assert_eq!(h.session().doc.revision(), before.revision + 1);
+    h.studio.session.doc.undo();
+    assert_eq!(h.session().project().pattern(pid), before.pattern(pid));
 }
