@@ -8,16 +8,17 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use peel_compose::{ArpOrder, StrumDirection, Tool};
+use peel_compose::{ArpOrder, Quantize, QuantizeTarget, StrumDirection, Tool};
 use peel_document::{Id, Note, Time};
 use peel_session::Session;
 use peel_ui::{Align, Id as W, Rect, Ui};
 
 use crate::inspector::knob_cell;
-use crate::workspace::Workspace;
+use crate::workspace::{Rhythm, STRAIGHT, TRIPLETS, Workspace};
 
 const PANEL: W = W(0x6e07_e700_0015);
-const TOOLS: [&str; 10] = [
+const QUANTIZE: usize = 10;
+const TOOLS: [&str; 11] = [
     "Legato",
     "Articulate",
     "Chop",
@@ -28,14 +29,25 @@ const TOOLS: [&str; 10] = [
     "Velocity",
     "Flip",
     "Tidy",
+    "Quantize",
 ];
-const DIVISIONS: [(i64, i64); 4] = [(1, 32), (1, 16), (1, 8), (1, 4)];
-const DIVISION_LABELS: [&str; 4] = ["1/32", "1/16", "1/8", "1/4"];
+const DIVISIONS: [Rhythm; 6] = [
+    STRAIGHT[5],
+    STRAIGHT[4],
+    STRAIGHT[3],
+    STRAIGHT[2],
+    TRIPLETS[2],
+    TRIPLETS[1],
+];
 
 /// Tool settings, kept between uses.
 #[derive(Clone, PartialEq)]
 struct Settings {
     tool: usize,
+    grid: usize,
+    target: usize,
+    strength: f32,
+    swing: f32,
     gap: usize,
     gate: f32,
     chop_division: usize,
@@ -63,6 +75,10 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             tool: 0,
+            grid: 1,
+            target: 0,
+            strength: 1.0,
+            swing: 0.0,
             gap: 0,
             gate: 0.5,
             chop_division: 1,
@@ -89,12 +105,11 @@ impl Default for Settings {
 }
 
 fn division(i: usize) -> Time {
-    let (n, d) = DIVISIONS[i.min(DIVISIONS.len() - 1)];
-    Time::new(n, d)
+    DIVISIONS[i].len
 }
 
 impl Settings {
-    fn tool(&self) -> Tool {
+    fn tool(&self, loop_end: Time) -> Tool {
         match self.tool {
             0 => Tool::Legato {
                 gap: if self.gap == 0 {
@@ -148,6 +163,17 @@ impl Settings {
                 time: self.flip != 1,
                 pitch: self.flip != 0,
             },
+            QUANTIZE => Tool::Quantize(Quantize {
+                loop_end,
+                grid: division(self.grid),
+                strength: self.strength,
+                swing: self.swing,
+                target: [
+                    QuantizeTarget::Starts,
+                    QuantizeTarget::Lengths,
+                    QuantizeTarget::Both,
+                ][self.target],
+            }),
             _ => Tool::Tidy,
         }
     }
@@ -207,14 +233,20 @@ pub fn select(ui: &mut Ui, tool: usize) {
     ui.state::<State>(PANEL).settings.tool = tool.min(TOOLS.len() - 1);
 }
 
+pub fn select_quantize(ui: &mut Ui, grid: Time) {
+    let settings = &mut ui.state::<State>(PANEL).settings;
+    settings.tool = QUANTIZE;
+    settings.grid = DIVISIONS.iter().position(|r| r.len == grid).unwrap_or(1);
+}
+
 pub fn is_open(ui: &Ui) -> bool {
     ui.is_popup_open(PANEL)
 }
 
 fn preview(ui: &mut Ui, s: &mut Session, ws: &mut Workspace) {
     let st = ui.state::<State>(PANEL);
-    let tool = st.settings.tool();
     let Some(a) = st.active.as_ref() else { return };
+    let tool = st.settings.tool(a.source.length);
     let (notes, curves) = peel_compose::apply_with_expression(&a.original, &a.original_expr, &tool);
     let gone: HashSet<Id> = a.original.iter().map(|n| n.id).collect();
     let mut pt = (*a.source).clone();
@@ -232,7 +264,7 @@ fn preview(ui: &mut Ui, s: &mut Session, ws: &mut Workspace) {
 fn finish(ui: &mut Ui, s: &mut Session, ws: &mut Workspace, keep: bool) {
     let state = ui.state::<State>(PANEL);
     let Some(a) = state.active.take() else { return };
-    s.finish_note_preview(keep.then(|| state.settings.tool().name()));
+    s.finish_note_preview(keep.then(|| state.settings.tool(a.source.length).name()));
     if !keep && a.source.id == s.selected_pattern() {
         ws.roll.selection = a.selection;
     }
@@ -290,7 +322,7 @@ pub fn panel(ui: &mut Ui, s: &mut Session, ws: &mut Workspace) {
         let mut list = body.cut_left(124.0);
         body.cut_left(14.0);
         for (i, name) in TOOLS.iter().enumerate() {
-            let row = list.cut_top(27.0);
+            let row = list.cut_top(26.0);
             let id = W::new(("note-tool", i));
             let resp = ui.interact_button(id, row, name);
             let on = settings.tool == i;
@@ -439,6 +471,7 @@ fn beats(v: f32) -> String {
 
 fn tool_settings(ui: &mut Ui, mut body: Rect, s: &mut Settings) {
     let t = ui.theme.clone();
+    let divisions = DIVISIONS.map(|r| r.short);
     match s.tool {
         0 => {
             choice(
@@ -473,7 +506,7 @@ fn tool_settings(ui: &mut Ui, mut body: Rect, s: &mut Settings) {
                 &mut body,
                 "chop",
                 "Every",
-                &DIVISION_LABELS,
+                &divisions,
                 &mut s.chop_division,
             );
             let c = knob_row(&mut body, 1);
@@ -496,7 +529,7 @@ fn tool_settings(ui: &mut Ui, mut body: Rect, s: &mut Settings) {
                 &mut body,
                 "arp-step",
                 "Step",
-                &DIVISION_LABELS,
+                &divisions,
                 &mut s.arp_step,
             );
             choice(
@@ -580,7 +613,7 @@ fn tool_settings(ui: &mut Ui, mut body: Rect, s: &mut Settings) {
                 &mut body,
                 "flam-space",
                 "Spacing",
-                &DIVISION_LABELS[..3],
+                &divisions[..3],
                 &mut s.flam_spacing,
             );
             let c = knob_row(&mut body, 1);
@@ -678,6 +711,48 @@ fn tool_settings(ui: &mut Ui, mut body: Rect, s: &mut Settings) {
                 "Time plays the notes backwards; pitch mirrors them around their middle.",
             );
         }
+        QUANTIZE => {
+            choice(ui, &mut body, "quant-grid", "Grid", &divisions, &mut s.grid);
+            choice(
+                ui,
+                &mut body,
+                "quant-target",
+                "Adjust",
+                &["Starts", "Lengths", "Both"],
+                &mut s.target,
+            );
+            let cells = knob_row(&mut body, 2);
+            let (strength, swing) = (pct(s.strength), pct(s.swing));
+            knob(
+                ui,
+                cells[0],
+                "strength",
+                "Strength",
+                &mut s.strength,
+                0.0,
+                1.0,
+                1.0,
+                &strength,
+            );
+            if s.target != 1 {
+                knob(
+                    ui,
+                    cells[1],
+                    "swing",
+                    "Swing",
+                    &mut s.swing,
+                    0.0,
+                    1.0,
+                    0.0,
+                    &swing,
+                );
+                hint(
+                    ui,
+                    body,
+                    "Swing delays every second step. At 100% the pair plays as a long and a short triplet.",
+                );
+            }
+        }
         _ => {
             ui.text_wrapped(
                 body.min(),
@@ -708,5 +783,32 @@ fn reseed(ui: &mut Ui, r: Rect, s: &mut Settings) {
             .seed
             .wrapping_mul(6364136223846793005)
             .wrapping_add(1442695040888963407);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn repeat_rates_are_note_values_in_quarter_note_time() {
+        let notes = [Note::new(Id::new(), Time::ZERO, Time::beats(1), 60, 0.7)];
+        for (grid, expected) in [8, 4, 2, 1, 6, 3].into_iter().enumerate() {
+            for tool in [2, 3] {
+                let settings = Settings {
+                    tool,
+                    chop_division: grid,
+                    arp_step: grid,
+                    ..Default::default()
+                };
+                let out = peel_compose::apply(&notes, &settings.tool(Time::beats(4)));
+                assert_eq!(
+                    out.len(),
+                    expected,
+                    "{} {}",
+                    TOOLS[tool],
+                    DIVISIONS[grid].short
+                );
+            }
+        }
     }
 }

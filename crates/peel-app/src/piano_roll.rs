@@ -537,7 +537,10 @@ fn header(
         None,
     );
     ui.name(&q, "Quantize");
-    ui.tooltip(&q, "Quantize to the grid (selection, or all notes)");
+    ui.tooltip(&q, "Quantize to grid · Right-click for strength and swing");
+    if q.secondary_clicked {
+        crate::note_tools::select_quantize(ui, ws.roll.snap);
+    }
     row.cut_right(if tight { 4.0 } else { 6.0 });
     let tools = [
         (Tool::Draw, icons::PENCIL, "Draw"),
@@ -561,7 +564,11 @@ fn header(
     }
     HeaderActions {
         quantize: q.clicked,
-        note_tools: nt.clicked.then_some(nt.rect),
+        note_tools: if q.secondary_clicked {
+            Some(q.rect)
+        } else {
+            nt.clicked.then_some(nt.rect)
+        },
     }
 }
 
@@ -1564,12 +1571,17 @@ fn keyboard_shortcuts(
         } else {
             sel.iter().map(|n| n.id).collect()
         };
-        let grid = ws.roll.snap;
+        let quantize = peel_compose::Quantize {
+            grid: ws.roll.snap,
+            target: peel_compose::QuantizeTarget::Both,
+            strength: 1.0,
+            swing: 0.0,
+            loop_end: pattern.length,
+        };
         s.doc.edit("Quantize notes", |p| {
             if let Some(pt) = p.pattern_mut(pid) {
                 for n in pt.notes.iter_mut().filter(|n| targets.contains(&n.id)) {
-                    n.start = n.start.round_to(grid).max(Time::ZERO);
-                    n.length = n.length.round_to(grid).max(grid);
+                    quantize.apply(n);
                 }
                 pt.sort_notes();
                 crate::note_expr::prune(pt);

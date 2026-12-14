@@ -435,3 +435,37 @@ fn shortened_and_deleted_notes_do_not_leave_dangling_expression() {
     assert_eq!(curves.len(), out.len());
     assert!(out.iter().all(|n| curves.iter().any(|e| e.note == n.id)));
 }
+
+#[test]
+fn quantize_controls_strength_swing_and_loop_boundaries() {
+    let mut q = Quantize {
+        grid: Time::new(1, 4),
+        strength: 0.5,
+        swing: 0.0,
+        target: QuantizeTarget::Starts,
+        loop_end: Time::beats(4),
+    };
+    let mut n = note((3, 16), (3, 8), 61);
+    q.apply(&mut n);
+    assert_eq!(n.start, Time::new(7, 32));
+    assert_eq!(n.length, Time::new(3, 8));
+    q.strength = 1.0;
+    q.swing = 1.0;
+    q.apply(&mut n);
+    assert_eq!(n.start, Time::new(1, 3));
+    q.apply(&mut n);
+    assert_eq!(n.start, Time::new(1, 3));
+    n.start = Time::new(399, 100);
+    q.apply(&mut n);
+    assert_eq!(n.start, Time::new(23, 6));
+    q.target = QuantizeTarget::Lengths;
+    q.grid = Time::new(1, 6);
+    q.apply(&mut n);
+    assert_eq!(n.start, Time::new(23, 6));
+    assert_eq!(n.length, Time::new(1, 3));
+    q.target = QuantizeTarget::Both;
+    q.strength = 0.0;
+    let original = n;
+    q.apply(&mut n);
+    assert_eq!(n, original);
+}

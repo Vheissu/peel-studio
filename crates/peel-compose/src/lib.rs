@@ -8,7 +8,10 @@
 //! Notes that a tool changes one-for-one keep their ids; notes it creates
 //! (chops, arpeggio steps, grace notes) get new ones.
 
-use std::collections::BTreeMap;
+mod quantize;
+pub use quantize::{Quantize, Target as QuantizeTarget};
+
+use std::collections::{BTreeMap, HashMap};
 
 use peel_document::{Id, Note, NoteExpression};
 use peel_time::Time;
@@ -36,12 +39,20 @@ pub enum StrumDirection {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Tool {
+    Quantize(Quantize),
     /// Extends every note to the next onset on its channel, less `gap`.
-    Legato { gap: Time },
+    Legato {
+        gap: Time,
+    },
     /// Scales note lengths (articulation): 0.5 is staccato, 1.0 unchanged.
-    Gate { amount: f32 },
+    Gate {
+        amount: f32,
+    },
     /// Cuts every note into repeats of `division`, each `gate` long.
-    Chop { division: Time, gate: f32 },
+    Chop {
+        division: Time,
+        gate: f32,
+    },
     /// Plays chords (notes sharing an onset) one note per `step` over the
     /// chord's length, through `octaves` octaves.
     Arpeggiate {
@@ -74,9 +85,15 @@ pub enum Tool {
         seed: u64,
     },
     /// Velocity times `multiply` plus `offset`, clamped to 0..=1.
-    Levels { multiply: f32, offset: f32 },
+    Levels {
+        multiply: f32,
+        offset: f32,
+    },
     /// Reverses the selection in time and/or mirrors it in pitch.
-    Flip { time: bool, pitch: bool },
+    Flip {
+        time: bool,
+        pitch: bool,
+    },
     /// Removes exact duplicates and trims same-pitch overlaps.
     Tidy,
 }
@@ -85,6 +102,7 @@ impl Tool {
     /// Short name for menus and undo labels.
     pub fn name(&self) -> &'static str {
         match self {
+            Tool::Quantize(_) => "Quantize notes",
             Tool::Legato { .. } => "Legato",
             Tool::Gate { .. } => "Articulate",
             Tool::Chop { .. } => "Chop",
@@ -103,6 +121,14 @@ impl Tool {
 /// sorted by onset.
 pub fn apply(notes: &[Note], tool: &Tool) -> Vec<Note> {
     let mut out = match tool {
+        Tool::Quantize(settings) => notes
+            .iter()
+            .copied()
+            .map(|mut n| {
+                settings.apply(&mut n);
+                n
+            })
+            .collect(),
         Tool::Legato { gap } => legato(notes, *gap),
         Tool::Gate { amount } => notes
             .iter()
@@ -186,17 +212,25 @@ pub fn apply_with_expression(
         _ => apply(notes, tool),
     };
     out.sort_by(|a, b| a.start.cmp(&b.start).then(a.key.cmp(&b.key)));
+    // Index once. A single chord can produce hundreds of short notes.
+    let lineage: HashMap<_, _> = lineage
+        .into_iter()
+        .map(|(id, source, at)| (id, (source, at)))
+        .collect();
+    let by_note: HashMap<_, _> = expression.iter().map(|e| (e.note, e)).collect();
     let curves = out
         .iter()
         .filter_map(|note| {
-            let (source, from) = lineage
-                .iter()
-                .find(|(id, _, _)| *id == note.id)
-                .map_or((note.id, Time::ZERO), |(_, source, from)| (*source, *from));
-            expression
-                .iter()
-                .find(|e| e.note == source)
-                .map(|e| e.slice(note.id, from, note.length))
+            if let Some(&(source, from)) = lineage.get(&note.id) {
+                return Some(by_note.get(&source)?.slice(note.id, from, note.length));
+            }
+            // Moving an intact note must not invent a point at offset zero or
+            // discard a recorded endpoint exactly on its release.
+            let mut curve = (*by_note.get(&note.id)?).clone();
+            for points in [&mut curve.pitch, &mut curve.pressure, &mut curve.timbre] {
+                points.retain(|point| point.offset <= note.length);
+            }
+            Some(curve)
         })
         .collect();
     (out, curves)
