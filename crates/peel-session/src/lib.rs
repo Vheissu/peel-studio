@@ -1383,6 +1383,14 @@ impl Session {
         }
     }
 
+    /// Play editor feedback on a project instrument without recording the key.
+    pub fn audition_key(&self, channel: Id, key: u8, velocity: f32, on: bool) -> bool {
+        self.project()
+            .channel(channel)
+            .and_then(|ch| self.devices.get(&ch.device.id))
+            .is_some_and(|device| self.io.bridge.audition_note(device.slot, key, velocity, on))
+    }
+
     /// Auditions an audio file on the preview route.
     pub fn preview_file(&mut self, path: &Path) {
         self.samples

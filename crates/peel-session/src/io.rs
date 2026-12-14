@@ -130,6 +130,13 @@ impl MidiBridge {
             .is_some_and(|live| live.note(slot, key, velocity, on))
     }
 
+    pub(crate) fn audition_note(&self, slot: u32, key: u8, velocity: f32, on: bool) -> bool {
+        let guard = self.live.lock().unwrap_or_else(PoisonError::into_inner);
+        guard
+            .as_ref()
+            .is_some_and(|live| live.audition_note(slot, key, velocity, on))
+    }
+
     fn handle_hardware(&self, event: &MidiEvent) {
         self.handle_inner(event, true);
     }

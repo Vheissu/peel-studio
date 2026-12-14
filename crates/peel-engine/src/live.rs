@@ -365,6 +365,24 @@ impl LiveInput {
         on: bool,
         midi_channel: Option<u8>,
     ) -> bool {
+        self.send_note(slot, key, velocity, on, midi_channel, true)
+    }
+
+    /// Editor feedback goes through the live queue (including its release
+    /// safeguards), but is never a performance to record.
+    pub fn audition_note(&self, slot: Slot, key: u8, velocity: f32, on: bool) -> bool {
+        self.send_note(slot, key, velocity, on, None, false)
+    }
+
+    fn send_note(
+        &self,
+        slot: Slot,
+        key: u8,
+        velocity: f32,
+        on: bool,
+        midi_channel: Option<u8>,
+        record: bool,
+    ) -> bool {
         if on && slot == LIVE_TARGET_NONE {
             return false;
         }
@@ -385,6 +403,9 @@ impl LiveInput {
             shared.stats.note_ons.fetch_add(1, Ordering::Relaxed);
         } else {
             shared.stats.note_offs.fetch_add(1, Ordering::Relaxed);
+        }
+        if !record {
+            return true;
         }
         if slot != LIVE_TARGET_NONE {
             let note = RecordedNote {

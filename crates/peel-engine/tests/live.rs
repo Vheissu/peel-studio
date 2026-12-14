@@ -307,6 +307,33 @@ fn the_sustain_store_is_bounded_across_instruments() {
 }
 
 #[test]
+fn editor_auditions_sound_without_entering_either_recording_queue() {
+    let mut off = rig(empty_plan(1), None);
+    let live = off.take_live_input().unwrap();
+    let mut recorded = off.take_recorded().unwrap();
+    off.send(EngineCommand::Play);
+    render_blocks(&mut off, BLOCK, BLOCK);
+    for key in [60, 64, 67] {
+        assert!(live.audition_note(0, key, 0.2, true));
+    }
+    assert!((level(&mut off) - 0.6).abs() < 1e-5);
+    for key in [60, 64, 67] {
+        assert!(live.audition_note(0, key, 0.0, false));
+    }
+    assert_eq!(level(&mut off), 0.0);
+    assert_eq!(recorded.drain_into(&mut Vec::new()), 0);
+    assert_eq!(recorded.drain_performance_into(&mut Vec::new()), 0);
+    assert!(live.note(0, 62, 0.8, true));
+    assert_eq!(recorded.drain_into(&mut Vec::new()), 1);
+    let mut performance = Vec::new();
+    recorded.drain_performance_into(&mut performance);
+    assert!(performance.iter().any(|e| matches!(
+        e.kind,
+        peel_engine::RecordedPerformanceKind::NoteOn { key: 62, .. }
+    )));
+}
+
+#[test]
 fn recorded_notes_carry_the_position_and_state_at_arrival() {
     let mut off = rig(
         plan(TempoMap::constant(120.0), &[], 1, Some((0.0, 64.0)), 64.0),
