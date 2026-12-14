@@ -445,7 +445,8 @@ audio file is written during recording, rather than kept only in memory.
 A manual recording offset can correct an interface's reported latency.
 
 The count-in control next to the metronome clicks one, two or four bars
-before a recording starts. The clicks sound even with the metronome off,
+before a recording starts. It follows the time signature. In 6/8 you hear
+six eighth notes per bar. The clicks sound even with the metronome off,
 the position readout counts down the beats left, and the take starts with
 the music, so nothing from the count reaches the clip. Playing without
 Record armed never counts in.

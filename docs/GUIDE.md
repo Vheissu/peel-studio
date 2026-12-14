@@ -62,15 +62,44 @@ a kick, snare, clap, closed and open hats and an 808 set to slide; Acoustic
 kit adds six pieces of the recorded kit. Each piece gets its own row and
 mixer track, and the whole kit is one undo step.
 
+## Navigation
+
+Press **Cmd/Ctrl+K** or choose View > Command palette. Type part of a
+command or a name from the project. Try `piano reverb` to open the reverb
+on the Piano strip in the Beat and melody template. Use the arrow keys
+and Enter to pick a result. Escape closes the palette.
+
+Type a marker name or `bar 12` to move the playhead in Song mode. For a
+more precise jump, `bar 12.3.2` goes to bar 12, beat 3, a quarter of the
+way through that beat. A number on its own still finds names like 808.
+
+## Patterns
+
+Press **Cmd/Ctrl+P**, click the pattern name above the rack or click the
+brush beside the Playlist grid. Search by pattern or channel name. Each
+row shows the notes in one loop and the number of clips that use it.
+Click the count to select those clips. If the pattern appears in another
+arrangement, pick the arrangement first. **Unused** finds patterns with
+no clips anywhere in the project.
+
+Use the **…** menu on a row to rename, recolour, reorder or duplicate the
+pattern. A duplicate has its own notes, expression curves and controller
+moves. It shares the instruments and starts with no clips. Deleting a
+pattern also removes its clips across all arrangements. The confirmation
+shows how many, and one Undo restores them all.
+
 ### Grids
 
-Step keys are colored by beat, four to a color, so the bar reads at a
-glance. **Steps** sets the drum grid; the bar count sets the pattern's
-length. Choose 1/32 or 1/64 for fast repeated kicks. The Piano Roll has
-separate **Grid** and **Note length** controls, with quarter notes, eighths,
-sixteenths, finer divisions and triplets. Note length also offers dotted
+The rack colours steps by beat. On a sixteenth-note grid, each beat gets
+four keys in 4/4 and two in 7/8. **Steps** sets the drum grid. The bar
+count sets the loop length. Choose 1/32 or 1/64 for fast repeated kicks.
+The Playlist grid offers straight divisions and triplets. Its **1 bar**
+setting follows changes to the time signature.
+
+The Piano Roll has separate **Grid** and **Note length** controls. Both
+offer straight divisions and triplets. Note length also offers dotted
 values. Changing the grid leaves existing notes untouched. Cmd/Ctrl+wheel
-zooms the Piano Roll; Shift+wheel scrolls a long step grid sideways.
+zooms the Piano Roll. Shift+wheel scrolls a long step grid sideways.
 
 ## 808
 
@@ -301,7 +330,18 @@ with its timing and lane spacing intact.
 
 Right-click an empty lane to paste at that grid position, or point at the
 destination and press Cmd/Ctrl+V. Cmd/Ctrl+A selects every arrangement clip.
-Copies share their source pattern; use Make unique to edit one independently.
+Copies share their source pattern. Right-click a clip and choose **Select
+linked clips** to see every use in the current arrangement.
+
+To change just the last two repeats of a chorus, select those clips and
+choose **Make selection unique**. They now share a new pattern. Earlier
+repeats keep the original. For a single clip, choose **Make unique**.
+
+**Split by channel** puts each part of a pattern on its own lane. The first
+part stays on the original lane and the rest go directly below it, in rack
+order. Select several repeats before splitting to keep their parts linked.
+Each clip keeps its timing, trim and mute state. You can still paint the
+original pattern or undo the whole split in one step.
 
 ## Perform
 

@@ -42,9 +42,11 @@ web view.
 
 ## Features
 
-- **Patterns.** A Channel Rack step sequencer and a Piano Roll edit the
-  same notes. Pattern clips in the Playlist stay linked until you make one
-  unique.
+- **Patterns.** The Channel Rack and Piano Roll edit the same notes. Search
+  by pattern or channel, find linked clips across arrangements, or split a
+  beat into separate lanes for each instrument.
+- **Command palette.** Press Cmd/Ctrl+K to find a command, open an effect
+  or jump to a marker. Type `bar 12` to go straight to the twelfth bar.
 - **21 instruments.** A recorded acoustic kit, recorded guitars and bass,
   synthesized drums, a tuned 808, Poly and Cross synths, electric and
   acoustic pianos, mallets, violin, zither, saxophone and a sampler.

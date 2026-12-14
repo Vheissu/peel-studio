@@ -110,7 +110,7 @@ apart, small type, flat square controls whose on state is a solid fill,
 clips and track headers filled with their color, and nothing lit,
 bevelled or shadowed. Peel Studio keeps its own orange for the on state,
 the playhead and the primary action, and its step keys colored by beat of
-the bar, four to a beat. The layout is a pattern-and-playlist workspace in
+the bar. The layout is a pattern-and-playlist workspace in
 the FL Studio mould: compact toolbars and continuous editing surfaces. The
 chrome stays quiet; clips, notes, lit steps, waveforms and the playhead
 are the brightest things on screen, and a channel's color identifies it
@@ -306,6 +306,17 @@ The preset row has previous and next buttons at editor width. They wrap
 through the factory presets, with each load as one undo step. Changed
 values show Edited and a Revert button; narrow panels put “edited” in the
 preset name and let the preset menu reload it.
+
+## Search
+
+The pattern picker reuses the Playlist's note layout. Drum parts have
+separate rows, and melodies follow pitch. A swatch and the preview carry
+the pattern colour. The current pattern has an orange name. The highlight
+shows which result Enter will open.
+
+The command palette uses the same search field and keyboard controls.
+The left column names the menu or type of project item. The right column
+shows the shortcut, instrument, mixer destination or song position.
 
 ## Step grid
 
